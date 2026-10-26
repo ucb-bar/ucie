@@ -2143,8 +2143,6 @@ object UcieController {
 }
 
 object UcieTL {
-  val dataBits = 256
-
   /** Width of the register port and every register block behind it, except the
     * mainband's. The registers are 64 bits apart, and a narrower port keeps the
     * async queues into the PHY test and TX sideband clocks small.
@@ -2163,55 +2161,6 @@ object UcieTL {
     * happens only when several masters access the registers at once.
     */
   val regsInFlight = 4
-
-  /** Bits in a framed TL packet: the wider of the two channel payloads plus the
-    * one-bit tag that says which channel it is. The mainband pads this out to
-    * `numLanes * Phy.SerdesRatio` bits; the sideband shifts exactly this many.
-    */
-  def frameBits(creditBits: Int): Int =
-    math.max(
-      new UcieTXA(creditBits).getWidth,
-      new UcieTXD(creditBits).getWidth
-    ) + 1
-}
-
-class UcieTLBundleA extends Bundle {
-  val opcode = UInt(3.W)
-  val param = UInt(3.W)
-  val size = UInt(4.W)
-  val address = UInt(64.W) // to
-  val mask = UInt((UcieTL.dataBits / 8).W)
-  val data = UInt(UcieTL.dataBits.W)
-  val source = UInt(8.W) // to
-  val corrupt = Bool()
-}
-
-class UcieTLBundleD extends Bundle {
-  // fixed fields during multibeat:
-  val opcode = UInt(3.W)
-  val param = UInt(2.W)
-  val size = UInt(4.W)
-  val data = UInt(UcieTL.dataBits.W)
-  val source = UInt(8.W) // to
-  val sink = UInt(1.W) // from
-  val denied = Bool() // implies corrupt iff *Data
-  val corrupt = Bool()
-}
-
-class UcieTXA(creditBits: Int = 5) extends Bundle {
-  val tl_valid = Bool()
-  val credit_valid = Bool()
-  val credit_a = UInt(creditBits.W)
-  val credit_d = UInt(creditBits.W)
-  val tl = new UcieTLBundleA
-}
-
-class UcieTXD(creditBits: Int = 5) extends Bundle {
-  val tl_valid = Bool()
-  val credit_valid = Bool()
-  val credit_a = UInt(creditBits.W)
-  val credit_d = UInt(creditBits.W)
-  val tl = new UcieTLBundleD
 }
 
 class UcieTL(
@@ -2624,7 +2573,7 @@ class UcieTL(
     // instead, one frame at a time. The link is in the chip clock domain with
     // the rest of the TL path. Its serializer runs on the TX sideband clock and
     // its deserializer on the RX sideband clock, each behind a queue.
-    val sbTlFrameBits = UcieTL.frameBits(params.creditBits)
+    val sbTlFrameBits = UcieTLFrame.frameBits(params.creditBits)
     val sbTl = withClockAndReset(childClock, childReset) {
       Module(new SidebandSerial(sbTlFrameBits, params.sbRxQueueDepth))
     }
@@ -2682,103 +2631,21 @@ class UcieTL(
       val managerPort = managerNode.in(0)._1
       val managerA = params.managerBuffer(managerPort.a)
 
-      val ucieClientTlD = Wire(new UcieTLBundleD)
-      val ucieManagerTlA = Wire(new UcieTLBundleA)
-
-      require(ucieClientTlD.opcode.getWidth >= clientTl.d.bits.opcode.getWidth)
-      require(ucieClientTlD.param.getWidth >= clientTl.d.bits.param.getWidth)
-      require(ucieClientTlD.size.getWidth >= clientTl.d.bits.size.getWidth)
-      require(ucieClientTlD.data.getWidth >= clientTl.d.bits.data.getWidth)
-      require(ucieClientTlD.source.getWidth >= clientTl.d.bits.source.getWidth)
-      require(ucieClientTlD.denied.getWidth >= clientTl.d.bits.denied.getWidth)
-      require(
-        ucieClientTlD.corrupt.getWidth >= clientTl.d.bits.corrupt.getWidth
+      // TL <-> frames and credit flow; the rest of this block moves its frames
+      // over whichever of the mainband, the controller and the sideband carries
+      // TileLink.
+      val protocol = Module(
+        new UcieTLProtocol(params, managerPort.params, clientTl.params)
       )
-      ucieClientTlD.opcode := clientTl.d.bits.opcode
-      ucieClientTlD.param := clientTl.d.bits.param
-      ucieClientTlD.size := clientTl.d.bits.size
-      ucieClientTlD.data := clientTl.d.bits.data
-      ucieClientTlD.source := clientTl.d.bits.source
-      ucieClientTlD.sink := clientTl.d.bits.sink(
-        ucieClientTlD.sink.getWidth - 1,
-        0
-      ) // Truncate since sink will always be 0
-      ucieClientTlD.denied := clientTl.d.bits.denied
-      ucieClientTlD.corrupt := clientTl.d.bits.corrupt
-
-      require(
-        ucieManagerTlA.opcode.getWidth >= managerA.bits.opcode.getWidth
-      )
-      require(ucieManagerTlA.param.getWidth >= managerA.bits.param.getWidth)
-      require(ucieManagerTlA.size.getWidth >= managerA.bits.size.getWidth)
-      require(
-        ucieManagerTlA.address.getWidth >= managerA.bits.address.getWidth
-      )
-      require(ucieManagerTlA.mask.getWidth >= managerA.bits.mask.getWidth)
-      require(ucieManagerTlA.data.getWidth >= managerA.bits.data.getWidth)
-      require(
-        ucieManagerTlA.source.getWidth >= managerA.bits.source.getWidth
-      )
-      require(
-        ucieManagerTlA.corrupt.getWidth >= managerA.bits.corrupt.getWidth
-      )
-      ucieManagerTlA.opcode := managerA.bits.opcode
-      ucieManagerTlA.param := managerA.bits.param
-      ucieManagerTlA.size := managerA.bits.size
-      ucieManagerTlA.address := managerA.bits.address
-      ucieManagerTlA.mask := managerA.bits.mask
-      ucieManagerTlA.data := managerA.bits.data
-      ucieManagerTlA.source := managerA.bits.source
-      ucieManagerTlA.corrupt := managerA.bits.corrupt
-
-      val creditBits = params.creditBits
-
-      // Credits to return to the partner: first half = A channel, second half = D channel.
-      val aCreditsToReturn = RegInit(0.U(creditBits.W))
-      val dCreditsToReturn = RegInit(0.U(creditBits.W))
-      val creditRetValid = Wire(Bool())
-      val creditRetTimer =
-        RegInit(0.U(params.creditRetTimerWidth.W)) // Arbitrary width for now
-      val creditsFull = Wire(Bool())
-      val aAvail = Wire(Bool())
-      val dAvail = Wire(Bool())
+      protocol.io.manager.a <> managerA
+      clientTl <> protocol.io.client
+      protocol.io.creditFlowEnable := regs.module.io.creditFlowEnable
       // Whether the selected TL path can take a frame this cycle.
       val txPathReady = Wire(Bool())
-
-      creditRetTimer := creditRetTimer + 1.U
-      creditsFull := aCreditsToReturn === 0.U && dCreditsToReturn === 0.U
-      creditRetValid := ((clientTl.d.fire ||
-        managerA.fire ||
-        creditRetTimer === (1 << params.creditRetTimerWidth - 1).U ||
-        aCreditsToReturn > params.creditRetThreshhold.U ||
-        dCreditsToReturn > params.creditRetThreshhold.U) &&
-        !creditsFull &&
-        (selUcie || selMbTl || selSbTl) &&
+      protocol.io.creditRetEnable := (selUcie || selMbTl || selSbTl) &&
         // Returning credits clears the counters whether or not the frame goes
         // out, so hold the return off until the selected path can take it.
-        txPathReady)
-
-      val ucieClientTxD = Wire(new UcieTXD(creditBits))
-      ucieClientTxD.tl_valid := clientTl.d.fire
-      ucieClientTxD.credit_valid := creditRetValid
-      ucieClientTxD.credit_a := aCreditsToReturn
-      ucieClientTxD.credit_d := dCreditsToReturn
-      dontTouch(ucieClientTxD.tl_valid)
-      dontTouch(ucieClientTxD.credit_valid)
-      dontTouch(ucieClientTxD.credit_a)
-      dontTouch(ucieClientTxD.credit_d)
-      ucieClientTxD.tl := ucieClientTlD
-
-      val ucieManagerTxA = Wire(new UcieTXA(creditBits))
-      ucieManagerTxA.tl_valid := managerA.fire
-      ucieManagerTxA.credit_valid := creditRetValid
-      ucieManagerTxA.credit_a := aCreditsToReturn
-      ucieManagerTxA.credit_d := dCreditsToReturn
-      dontTouch(ucieManagerTxA.tl_valid)
-      dontTouch(ucieManagerTxA.credit_valid)
-      dontTouch(ucieManagerTxA.credit_a)
-      dontTouch(ucieManagerTxA.credit_d)
-      ucieManagerTxA.tl := ucieManagerTlA
+        txPathReady
 
       val lastSeenAddr = RegInit(0.U(64.W))
       when(managerA.valid) {
@@ -2787,10 +2654,6 @@ class UcieTL(
       regs.module.io.lastSeenTLReq := lastSeenAddr
       regs.module.io.sbTlRxOverflow := sbTl.io.rxOverflow
 
-      val rxABuffer =
-        Module(new Queue(new UcieTLBundleA, params.tlBufferDepth))
-      val rxDBuffer =
-        Module(new Queue(new UcieTLBundleD, params.tlBufferDepth))
       val txTlFifo =
         Module(new AsyncQueue(new TxIO(params.numLanes), params.queueParams))
       // Only frames that carry something go in. The PHY end sends an idle
@@ -2798,19 +2661,13 @@ class UcieTL(
       // waits behind idle ones. Queuing idle frames would keep the queue full
       // whenever the bus clock is faster than the packet clock, and every
       // frame would wait through all of it.
-      val txValid = clientTl.d.fire || managerA.fire || creditRetValid
-      txTlFifo.io.enq.valid := selMbTl && txValid
+      txTlFifo.io.enq.valid := selMbTl && protocol.io.tx.valid
       txTlFifo.io.enq.bits.valid := "h0000ffff".U
       // Overwritten at the PHY end; see `tlTxWord`.
       txTlFifo.io.enq.bits.track := "h55555555".U
       txTlFifo.io.enq.bits.clkp := "h55555555".U
       txTlFifo.io.enq.bits.clkn := "haaaaaaaa".U
-      val txFramedData = Mux(
-        clientTl.d.valid,
-        Cat(ucieClientTxD.asUInt, 1.U),
-        Cat(ucieManagerTxA.asUInt, 0.U)
-      )
-      txTlFifo.io.enq.bits.data := txFramedData.asTypeOf(
+      txTlFifo.io.enq.bits.data := protocol.io.tx.bits.asTypeOf(
         txTlFifo.io.enq.bits.data
       )
 
@@ -2824,11 +2681,8 @@ class UcieTL(
         )
       )
 
-      val ucieTxBeat = (clientTl.d.valid && dAvail) ||
-        (managerA.valid && aAvail && !clientTl.d.valid) ||
-        creditRetValid
-      txAQ.io.enq.valid := selUcie && ucieTxBeat
-      txAQ.io.enq.bits.data := txFramedData.asTypeOf(txAQ.io.enq.bits.data)
+      txAQ.io.enq.valid := selUcie && protocol.io.tx.valid
+      txAQ.io.enq.bits.data := protocol.io.tx.bits.asTypeOf(txAQ.io.enq.bits.data)
       txAQ.io.enq_clock := childClock
       txAQ.io.enq_reset := childReset
       txAQ.io.deq_clock := phy.io.clkRst.sbClk
@@ -2840,15 +2694,13 @@ class UcieTL(
       // Sideband TX: the same framed data, offered only when there is
       // something to send, since the sideband has no idle frame to hide a beat
       // in. `sbTl.io.tx.ready` is a plain register, so its feedback into the
-      // offer through `creditRetValid` cannot form a combinational loop.
-      sbTl.io.tx.valid := selSbTl && ((clientTl.d.valid && dAvail) ||
-        (managerA.valid && aAvail && !clientTl.d.valid) ||
-        creditRetValid)
-      sbTl.io.tx.bits := txFramedData
+      // offer through `creditRetEnable` cannot form a combinational loop.
+      sbTl.io.tx.valid := selSbTl && protocol.io.tx.valid
+      sbTl.io.tx.bits := protocol.io.tx.bits
 
       // With no TL path selected there is nowhere for a beat to go, so hold
       // the channels off rather than accepting beats that would be dropped.
-      val txEnqReady = Mux(
+      protocol.io.tx.ready := Mux(
         selUcie,
         txAQ.io.enq.ready,
         Mux(
@@ -2858,23 +2710,7 @@ class UcieTL(
         )
       )
 
-      txPathReady := txEnqReady
-
-      clientTl.d.ready := txEnqReady && dAvail
-      managerA.ready := txEnqReady && aAvail && !clientTl.d.valid
-
-      when(rxABuffer.io.deq.fire) {
-        aCreditsToReturn := aCreditsToReturn + 1.U
-      }
-      when(creditRetValid) {
-        aCreditsToReturn := Mux(rxABuffer.io.deq.fire, 1.U, 0.U)
-      }
-      when(rxDBuffer.io.deq.fire) {
-        dCreditsToReturn := dCreditsToReturn + 1.U
-      }
-      when(creditRetValid) {
-        dCreditsToReturn := Mux(rxDBuffer.io.deq.fire, 1.U, 0.U)
-      }
+      txPathReady := protocol.io.tx.ready
 
       txTlFifo.io.enq_clock := childClock
       txTlFifo.io.enq_reset := childReset
@@ -2919,8 +2755,6 @@ class UcieTL(
       }
       // Replace decoupled IOs that need ready to be true with validIO
       validFramer.io.digital.ready := true.B
-      rxABuffer.io.enq.valid := false.B
-      rxDBuffer.io.enq.valid := false.B
 
       // chipFacing RX: ucieDigital's 512b (ucie mode) feeds the credit path,
       // crossing TX sideband clock -> childClock. Muxed with the tl-path
@@ -2960,47 +2794,9 @@ class UcieTL(
         Mux(selUcie, rxAQ.io.deq.valid, validFramer.io.digital.valid)
       )
 
-      val tlBits = framedBits(framedBits.getWidth - 1, 1)
-      val rxIsD = framedBits.asUInt(0)
-      val rxFrameA = tlBits.asTypeOf(new UcieTXA(creditBits))
-      val rxFrameD = tlBits.asTypeOf(new UcieTXD(creditBits))
-      val rxTlValid = Mux(rxIsD, rxFrameD.tl_valid, rxFrameA.tl_valid)
-      rxABuffer.io.enq.bits := rxFrameA.tl
-      rxDBuffer.io.enq.bits := rxFrameD.tl
-      when(framedValid && rxTlValid) {
-        when(rxIsD) {
-          rxDBuffer.io.enq.valid := true.B
-        }.otherwise {
-          rxABuffer.io.enq.valid := true.B
-        }
-      }
-
-      clientTl.a <> rxABuffer.io.deq.map(bits => {
-        val tlBundleA = Wire(chiselTypeOf(clientTl.a.bits))
-        tlBundleA.opcode := bits.opcode
-        tlBundleA.param := bits.param
-        tlBundleA.size := bits.size
-        tlBundleA.address := bits.address
-        tlBundleA.mask := bits.mask
-        tlBundleA.data := bits.data
-        tlBundleA.source := bits.source
-        tlBundleA.corrupt := bits.corrupt
-        tlBundleA
-      })
-      val rxD = rxDBuffer.io.deq.map(bits => {
-        val tlBundleD = Wire(chiselTypeOf(managerPort.d.bits))
-        tlBundleD.opcode := bits.opcode
-        tlBundleD.param := bits.param
-        tlBundleD.size := bits.size
-        tlBundleD.data := bits.data
-        tlBundleD.source := bits.source
-        tlBundleD.sink := bits.sink
-        tlBundleD.denied := bits.denied
-        tlBundleD.corrupt := bits.corrupt
-        tlBundleD
-      })
-      val managerD = params.managerBuffer(rxD)
-      managerPort.d <> managerD
+      protocol.io.rx.valid := framedValid
+      protocol.io.rx.bits := framedBits(protocol.frameBits - 1, 0)
+      managerPort.d <> params.managerBuffer(protocol.io.manager.d)
       dontTouch(managerPort.d.bits.opcode)
 
       // A TL frame as it goes on the lanes: data and valid from the queue,
@@ -3091,29 +2887,6 @@ class UcieTL(
         phy.io.tx.clkp := regs.module.io.test.txClkP
         phy.io.tx.clkn := regs.module.io.test.txClkN
       }
-
-      val rxCreditValid =
-        framedValid && Mux(rxIsD, rxFrameD.credit_valid, rxFrameA.credit_valid)
-
-      val aCreditCounter = Module(
-        new CreditCounter(params.creditCounterSize, params.tlBufferDepth)
-      )
-      aCreditCounter.io.used := managerA.fire
-      aCreditCounter.io.ret.valid := rxCreditValid
-      aCreditCounter.io.ret.bits :=
-        Mux(rxIsD, rxFrameD.credit_a, rxFrameA.credit_a)
-      aCreditCounter.io.mode := regs.module.io.creditFlowEnable
-      aAvail := aCreditCounter.io.avail
-
-      val dCreditCounter = Module(
-        new CreditCounter(params.creditCounterSize, params.tlBufferDepth)
-      )
-      dCreditCounter.io.used := clientTl.d.fire
-      dCreditCounter.io.ret.valid := rxCreditValid
-      dCreditCounter.io.ret.bits :=
-        Mux(rxIsD, rxFrameD.credit_d, rxFrameA.credit_d)
-      dCreditCounter.io.mode := regs.module.io.creditFlowEnable
-      dAvail := dCreditCounter.io.avail
     }
   }
 }
