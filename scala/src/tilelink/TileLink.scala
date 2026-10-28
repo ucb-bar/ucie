@@ -2640,12 +2640,9 @@ class UcieTL(
       protocol.io.manager.a <> managerA
       clientTl <> protocol.io.client
       protocol.io.creditFlowEnable := regs.module.io.creditFlowEnable
-      // Whether the selected TL path can take a frame this cycle.
-      val txPathReady = Wire(Bool())
-      protocol.io.creditRetEnable := (selUcie || selMbTl || selSbTl) &&
-        // Returning credits clears the counters whether or not the frame goes
-        // out, so hold the return off until the selected path can take it.
-        txPathReady
+      // The protocol only clears owed credits when the frame carrying them is
+      // taken, so returns need no gating on the path's ready.
+      protocol.io.creditRetEnable := selUcie || selMbTl || selSbTl
 
       val lastSeenAddr = RegInit(0.U(64.W))
       when(managerA.valid) {
@@ -2693,8 +2690,7 @@ class UcieTL(
 
       // Sideband TX: the same framed data, offered only when there is
       // something to send, since the sideband has no idle frame to hide a beat
-      // in. `sbTl.io.tx.ready` is a plain register, so its feedback into the
-      // offer through `creditRetEnable` cannot form a combinational loop.
+      // in.
       sbTl.io.tx.valid := selSbTl && protocol.io.tx.valid
       sbTl.io.tx.bits := protocol.io.tx.bits
 
@@ -2709,8 +2705,6 @@ class UcieTL(
           Mux(selSbTl, sbTl.io.tx.ready, false.B)
         )
       )
-
-      txPathReady := protocol.io.tx.ready
 
       txTlFifo.io.enq_clock := childClock
       txTlFifo.io.enq_reset := childReset
