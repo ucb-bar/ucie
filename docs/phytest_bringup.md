@@ -1375,11 +1375,9 @@ cell as is, and what the silicon delay line does with one is not known.
 ## 8. Latency, and the forwarded clock postamble
 
 Measured in simulation (TileLinkSpec's latency test). Setup: behavioral lanes at 16 GT/s, looped
-back with no channel delay; forwarded clock centred on the data; gated bursts with no preamble, as
-in UCIe. The analog lanes add their own delays. The RX figures assume the behavioral RX tile
-(limitation 17). **These figures were measured with the earlier behavioral delay line**, which had
-no fixed delay and centred at 29 taps. The current one centres at 51 taps. They haven't been
-rerun yet.
+back with no channel delay; forwarded clock centred on the data (global delay 51 taps); gated
+bursts with no preamble, as in UCIe. The analog lanes add their own delays. The RX figures assume
+the behavioral RX tile (limitation 17).
 
 ### 8.1 Latency
 
@@ -1424,10 +1422,9 @@ at worst. The postamble starts right after the burst's last word.
 | Manual mode, at the worst alignment | 48 UI |
 
 - **Centre the forwarded clock before gating it.** With no preamble, the first edge after the gate
-  opens must sample the burst's first UI. An uncentred clock can miss it. With the earlier delay
-  line, the reset delay left the clock more than a UI behind the data, and a 4-packet burst lost
-  its first UI: about 1200 bit errors, against none centred. A preamble (`UCIE_TX_CLK_PREAMBLE`, in
-  packets) hides this. UCIe has none, and the register resets
+  opens must sample the burst's first UI. A clock more than a UI behind the data, modulo the TX
+  period, samples the next UI instead, and every burst loses its first UI. A preamble
+  (`UCIE_TX_CLK_PREAMBLE`, in packets) hides this. UCIe has none, and the register resets
   to 0.
 - **Use a whole number of packets.** A partial packet moves the RX word boundary by the postamble
   mod 32 UI, and PhyTest's RX doesn't re-frame (section 7). One packet (32 UI, the reset value) is

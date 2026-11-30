@@ -674,19 +674,20 @@ begin : repro
   end
 
   // 2. The direction the coarse delay is approached from must not matter.
-  // Training sweep 1 walks the global code up and finds code 12 clean; sweep
-  // 3 comes down to 12 from 32 and finds it dirty. Either direction matters
-  // (a delay line shortened under a running clock loses an edge), or
-  // something sweep 2 leaves behind does.
+  // Training sweep 1 walks the global code up and settles on code 28, the
+  // middle of the eye. Sweep 3 comes down to it from 48, in the next dirty
+  // band. If code 28 then reads dirty, either the direction matters (a delay
+  // line shortened under a running clock loses an edge), or something sweep
+  // 2 leaves behind does. The codes are where `models/eye` puts the eye.
   set_clk_en(0);
-  set_global_delay(12);
+  set_global_delay(28);
   set_clk_en(1);
   run_lfsr(`TRAIN_PACKETS);
   run_lfsr(`TRAIN_PACKETS);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, nom);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
-  $display("REPRO code 12 reached directly:   nominal errors %0d", nom);
+  $display("REPRO code 28 reached directly:   nominal errors %0d", nom);
   if (nom != 0) fails = fails + 1;
 
   // What sweeps 2 and 3 also do: set vref to the trained code and write every
@@ -697,7 +698,7 @@ begin : repro
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, nom);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
-  $display("REPRO code 12, vref 64:           nominal errors %0d", nom);
+  $display("REPRO code 28, vref 64:           nominal errors %0d", nom);
 
   set_clk_en(0);
   for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_tx_delay(l, 0);
@@ -707,22 +708,22 @@ begin : repro
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, nom);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
-  $display("REPRO code 12, vref 64 + trim 0:  nominal errors %0d", nom);
+  $display("REPRO code 28, vref 64 + trim 0:  nominal errors %0d", nom);
 
-  // Now the same code, approached downwards from 32, as sweep 3 does.
+  // Now the same code, approached downwards from 48, as sweep 3 does.
   set_clk_en(0);
-  set_global_delay(32);
+  set_global_delay(48);
   set_clk_en(1);
   run_lfsr(`TRAIN_PACKETS);
   set_clk_en(0);
-  set_global_delay(12);
+  set_global_delay(28);
   set_clk_en(1);
   run_lfsr(`TRAIN_PACKETS);
   run_lfsr(`TRAIN_PACKETS);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, nom);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
-  $display("REPRO code 12 reached from 32:    nominal errors %0d", nom);
+  $display("REPRO code 28 reached from 48:    nominal errors %0d", nom);
 
   // 3. A burst sent with the RX clock gated is not received. After ungating,
   // every packet is counted again. Everything on the RX divided clock stops
