@@ -14,6 +14,8 @@ class TxQueueWord(numLanes: Int) extends Bundle {
   // More data follows in the same run, so if the queue runs dry first, a word
   // is lost. Only PhyTest sets it.
   val continues = Bool()
+  // The run's first word. Only PhyTest sets it.
+  val first = Bool()
 }
 
 /** Puts a word on the TX lanes every packet, for whichever controller drives
@@ -68,7 +70,7 @@ class TxClkGater(numLanes: Int) extends Module {
     // The data, valid and track lanes of a word of its own.
     val fill = Input(new TxIO(numLanes))
     // Sticky: the queue was empty where a word with `continues` said more
-    // data would follow.
+    // data would follow, and the run then went on.
     val underflow = Output(Bool())
   })
 
@@ -92,6 +94,10 @@ class TxClkGater(numLanes: Int) extends Module {
   val waking = RegInit(false.B)
   val wakeCount = RegInit(0.U(16.W))
   val expectMore = RegInit(false.B)
+  // The queue ran dry where more of the run was due. That is an underflow
+  // only if the run then goes on: a run stopped by an FSM reset ends the same
+  // way, and the next word then starts a new run.
+  val dryMidRun = RegInit(false.B)
   val underflow = RegInit(false.B)
   io.underflow := underflow
 
@@ -193,6 +199,8 @@ class TxClkGater(numLanes: Int) extends Module {
   }
 
   when(sendData) {
+    when(dryMidRun && !io.in.bits.first) { underflow := true.B }
+    dryMidRun := false.B
     sinceData := 0.U
     gapLeft := Mux(io.in.bits.gapAfter, io.idlePackets, 0.U)
     expectMore := io.in.bits.continues
@@ -216,6 +224,6 @@ class TxClkGater(numLanes: Int) extends Module {
       waking := true.B
       wakeCount := wakeCount + 1.U
     }
-    when(!inGap && !io.in.valid && expectMore) { underflow := true.B }
+    when(!inGap && !io.in.valid && expectMore) { dryMidRun := true.B }
   }
 }

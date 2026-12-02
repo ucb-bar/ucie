@@ -411,5 +411,27 @@ class PhyTestFramingSpec extends AnyFunSpec with ChiselSim {
         }
       }
     }
+
+    it("should frame on the valid lane for a select code past track") {
+      // The TX sends valid on no extra lane for these codes, so the RX must
+      // frame on the valid lane. A run straddling two words checks that both
+      // words come from that lane.
+      val codes = Phy.trackValidLaneSel(numLanes) + 1 until
+        (1 << Phy.validLaneSelWidth(numLanes))
+      assert(codes.nonEmpty)
+      for (code <- codes) {
+        withClue(s"code $code: ") {
+          val r = run(
+            dataDelay = false,
+            alignedValid,
+            validLaneSel = code,
+            linkDelay = 30,
+            threshold = 4
+          )
+          assert(r.frameOffset == 30)
+          assertClean(r)
+        }
+      }
+    }
   }
 }

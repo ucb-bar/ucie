@@ -687,6 +687,11 @@ class UcieClkRegs(
     // low for TX, `rxClkEn` low for RX), then turn the clock back on. Every
     // divider then restarts on a common edge.
     //
+    // At /2 and /4 this and `ucieRst` also stop TxClk, through
+    // `txClkGenRstb`, which freezes the TX gate's synchronizer. So the TX gate
+    // must have shut before either is asserted: `clkEn` low for at least
+    // `gateDwell`. The generated `reset_dividers` and `reset_ucie` wait for it.
+    //
     // These reach the dividers as asynchronous resets, so release is clean
     // only with the divided clocks stopped. They live here on the chip clock,
     // not with the lane controls, so they stay writable while the UCIe main
@@ -753,14 +758,34 @@ class UcieClkRegs(
     val phaseChanges = txClkPhase =/= liveTxClkPhase ||
       clkPhaseSel =/= liveClkPhaseSel
 
+    // What an apply changes in each PLL: its enable, or a setting it runs on.
+    val pllEnables = Seq(live.pll8En, live.pll12En)
+    val pllChanges = Seq(
+      pending.pll8En =/= live.pll8En ||
+        pll8Cfg.asUInt =/= livePll8Cfg.asUInt ||
+        pll8Dcoarse =/= livePll8Dcoarse,
+      pending.pll12En =/= live.pll12En ||
+        pll12Cfg.asUInt =/= livePll12Cfg.asUInt
+    )
+    // Whether a clock on `bypass` and `src` divides PLL `i`.
+    def divides(bypass: Bool, src: UInt, i: Int): Bool =
+      !bypass && src === i.U
+
     // What an apply changes under the PHY test and TX sideband clocks: the
-    // bypass select, or the PLL select or ratio while the clock stays on its
-    // divider. On the bypass pin, those two are behind the mux and do nothing.
+    // bypass select, the PLL select or ratio while the clock stays on its
+    // divider, or the PLL it divides. On the bypass pin, the rest are behind
+    // the mux and do nothing.
+    def pllUnder(bypass: Bool, src: UInt): Bool =
+      (0 until 2)
+        .map(i => divides(bypass, src, i) && pllChanges(i))
+        .reduce(_ || _)
     val phyTestChanges = phyTestClkBypassEn =/= livePhyTestBypass ||
       (!phyTestClkBypassEn && (phyTestClkSrcSel =/= livePhyTestSrc ||
-        phyTestClkDiv =/= livePhyTestDiv))
+        phyTestClkDiv =/= livePhyTestDiv)) ||
+      pllUnder(livePhyTestBypass, livePhyTestSrc)
     val sbChanges = sbClkBypassEn =/= liveSbBypass ||
-      (!sbClkBypassEn && (sbClkSrcSel =/= liveSbSrc || sbClkDiv =/= liveSbDiv))
+      (!sbClkBypassEn && (sbClkSrcSel =/= liveSbSrc || sbClkDiv =/= liveSbDiv)) ||
+      pllUnder(liveSbBypass, liveSbSrc)
     // Whether an apply may move those fields now: their gate is shut, software
     // runs that gate, or they change nothing.
     val phyTestSafe = cfgGatePhyTest || !gatePhyTestOnApply || !phyTestChanges
@@ -769,9 +794,10 @@ class UcieClkRegs(
     // A PHY test or TX sideband clock reopened onto its divider must also
     // wait for the PLL it divides, which this apply may have just turned on.
     // The analog bypass pin has no lock and counts as ready (as for the UCIe
-    // main clock), and so does the spare code.
+    // main clock), and so does the spare code. So does a PLL that is off: its
+    // clock's gate stays shut (see `phyTestPllOff`), so nothing waits on it.
     def srcLocked(src: UInt): Bool = MuxLookup(src, true.B)(
-      Seq(0.U -> pllLockSync(0), 1.U -> pllLockSync(1))
+      (0 until 2).map(i => i.U -> (!pllEnables(i) || pllLockSync(i)))
     )
     val phyTestLocked = !cfgGatePhyTest || livePhyTestBypass ||
       srcLocked(livePhyTestSrc)
@@ -786,6 +812,14 @@ class UcieClkRegs(
         ClkUngateSrc.delay -> (applyCount >= ungateDelay)
       )
     )
+
+    // After an apply changes the settings of a PLL that stays on, its lock
+    // can take a while to drop, if the change upsets it at all. So the wait
+    // doesn't end in its first `gateDwell` cycles, and a lock lost in them
+    // holds the gates until it returns.
+    val pllSettling = RegInit(false.B)
+    val pllHolding = applyPhase === ClkApplyPhase.ungateWait &&
+      !gateDwellDone && pllSettling
 
     // Whether the tile is running the table's entry for the rate training has
     // settled on.
@@ -822,6 +856,7 @@ class UcieClkRegs(
       cfgGateSb := false.B
       cfgTxClkGenRst := false.B
       applyCount := 0.U
+      pllSettling := false.B
     }.otherwise {
       switch(applyPhase) {
         is(ClkApplyPhase.idle) {
@@ -863,10 +898,28 @@ class UcieClkRegs(
               // which gates to shut: copied now, it would switch that clock
               // with its gate open.
               applyReq := !(phyTestSafe && sbSafe)
-              live := pending
-              livePll8Cfg := pll8Cfg
-              livePll12Cfg := pll12Cfg
-              livePll8Dcoarse := pll8Dcoarse
+              // A PLL under a PHY test or sideband clock whose gate is open
+              // can't move either. Then nothing in the rate or the PLLs
+              // moves, so the main clock doesn't land on a PLL left behind,
+              // and the apply that follows moves it all.
+              val pllSafe = (0 until 2)
+                .map(i =>
+                  (phyTestSafe ||
+                    !divides(livePhyTestBypass, livePhyTestSrc, i)) &&
+                    (sbSafe || !divides(liveSbBypass, liveSbSrc, i))
+                )
+                .reduce(_ && _)
+              when(pllSafe) {
+                live := pending
+                livePll8Cfg := pll8Cfg
+                livePll12Cfg := pll12Cfg
+                livePll8Dcoarse := pll8Dcoarse
+                pllSettling := (live.pll8En && pending.pll8En &&
+                  (pll8Cfg.asUInt =/= livePll8Cfg.asUInt ||
+                    pll8Dcoarse =/= livePll8Dcoarse)) ||
+                  (live.pll12En && pending.pll12En &&
+                    pll12Cfg.asUInt =/= livePll12Cfg.asUInt)
+              }
               when(phyTestSafe) {
                 livePhyTestDiv := phyTestClkDiv
                 livePhyTestBypass := phyTestClkBypassEn
@@ -889,10 +942,11 @@ class UcieClkRegs(
         is(ClkApplyPhase.ungateWait) {
           // A phase alone has no new source to wait out.
           applyCount := applyCount + 1.U
-          when(!applyFull || ungateOk) {
+          when(!applyFull || (ungateOk && !pllHolding)) {
             when(applyFull) {
               ungateReq := false.B
             }
+            pllSettling := false.B
             cfgTxClkGenRst := false.B
             applyCount := 0.U
             applyPhase := ClkApplyPhase.rstOut
@@ -956,12 +1010,21 @@ class UcieClkRegs(
       )
 
     // Each output's FSM-mode value. The gates are software's enable, shut
-    // while an apply holds them. The PLL enables are exactly what was
-    // applied, even for a PLL the PHY test or TX sideband divider uses:
-    // turning that PLL off stops that clock with its gate open.
+    // while an apply holds them. The PLL enables are what was applied, even
+    // for a PLL the PHY test or TX sideband divider uses. An apply that turns
+    // that PLL off shuts that clock's gate while the clock still runs, and the
+    // gate stays shut while the PLL is off. A gate takes its enable on the
+    // clock it gates, so one left open on a stopped clock would pass the first
+    // edges of the PLL starting up again.
+    val phyTestPllOff = (0 until 2)
+      .map(i => divides(livePhyTestBypass, livePhyTestSrc, i) && !pllEnables(i))
+      .reduce(_ || _)
+    val sbPllOff = (0 until 2)
+      .map(i => divides(liveSbBypass, liveSbSrc, i) && !pllEnables(i))
+      .reduce(_ || _)
     val fsmClkEn = clkEn && !cfgGate
-    val fsmPhyTestClkEn = phyTestClkEn && !cfgGatePhyTest
-    val fsmSbClkEn = sbClkEn && !cfgGateSb
+    val fsmPhyTestClkEn = phyTestClkEn && !cfgGatePhyTest && !phyTestPllOff
+    val fsmSbClkEn = sbClkEn && !cfgGateSb && !sbPllOff
 
     // Into manual mode: every register takes what its output is, so the
     // outputs do not move when they switch over to the registers.
@@ -2415,6 +2478,7 @@ class UcieTL(
     txTestFifo.io.enq.bits.word := test.io.tx.bits
     txTestFifo.io.enq.bits.gapAfter := test.io.txGapAfter
     txTestFifo.io.enq.bits.continues := test.io.txContinues
+    txTestFifo.io.enq.bits.first := test.io.txFirst
     test.io.tx.ready := txTestFifo.io.enq.ready && txQueueRoom
 
     val txUcieFifo =
@@ -2961,6 +3025,7 @@ class UcieTL(
         q.word := w
         q.gapAfter := false.B
         q.continues := false.B
+        q.first := false.B
         q
       }
       txGater.io.in.valid := Mux(

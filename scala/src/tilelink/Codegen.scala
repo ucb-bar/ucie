@@ -1103,6 +1103,37 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     )
   }
 
+  /** Waits until the TX clock gate has taken a new `clkEn`.
+    *
+    * The gate takes its enable through flops on TxClk, so a change lands only
+    * after TX clock edges. `ucieRst` and `txDividerRst` stop TxClk at /2 and
+    * /4. If one lands while a shut is still on its way, the gate stays open.
+    * TxClk then restarts through it just as the lane dividers leave reset, and
+    * the lanes can end up a UI apart. So the reset helpers shut the gate and
+    * wait here first.
+    *
+    * Waits `clkCfgGateDwell` chip cycles, as an apply does. C has no timer, so
+    * it reads a register that many times. Each read takes at least a chip
+    * cycle.
+    */
+  def formatWaitTxGateFn(): String = {
+    val body = new StringBuilder
+    body.append(f.formatDeclare("dwell"))
+    body.append(f.formatDeclare("i"))
+    val dwellReg = f.formatConstantRef("clkCfgGateDwell")
+    body.append(
+      f.formatReadReg("regDrv", "dwell", dwellReg, declareVar = false)
+    )
+    body.append(f.formatAssign("i", f.formatLong(0)))
+    val loop = new StringBuilder
+    loop.append(
+      f.formatReadReg("regDrv", "dwell", dwellReg, declareVar = false)
+    )
+    loop.append(f.formatAssign("i", s"i + ${f.formatLong(1)}"))
+    body.append(f.formatWhileLoop("i < dwell", loop.toString))
+    f.formatFn("wait_tx_gate", body.toString)
+  }
+
   /** Restarts every clock divider, global and per tile, in both directions.
     *
     * `txDividerRst` and `rxDividerRst` are separate registers so each direction
@@ -1114,13 +1145,28 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * only in loopback.) The tile dividers take the reset with no clock, then
     * all restart on the first edge after the clocks return. That puts them in a
     * known phase with each other.
+    *
+    * It shuts the TX gate and waits for it first (see `wait_tx_gate`), then
+    * puts `clkEn` back as it was.
     */
   def formatResetDividersFn(): String = {
     val body = new StringBuilder
+    body.append(f.formatDeclare("en"))
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "en",
+        f.formatConstantRef("clkEn"),
+        declareVar = false
+      )
+    )
+    body.append(f.formatFnCall("set_clk_en", args = Seq(f.formatLong(0))))
+    body.append(f.formatFnCall("wait_tx_gate"))
     body.append(formatWriteNamedReg("txDividerRst", f.formatLong(1)))
     body.append(formatWriteNamedReg("rxDividerRst", f.formatLong(1)))
     body.append(formatWriteNamedReg("txDividerRst", f.formatLong(0)))
     body.append(formatWriteNamedReg("rxDividerRst", f.formatLong(0)))
+    body.append(f.formatFnCall("set_clk_en", args = Seq("en")))
     f.formatFn("reset_dividers", body.toString)
   }
 
@@ -1134,8 +1180,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     *
     * The PHY test and TX sideband clocks are not in the table; they keep the
     * rate their own registers set, whatever training picks. The PLL enables
-    * apply to the whole part, but an entry cannot turn off a PLL that either of
-    * those clocks divides: the clock register block keeps it running.
+    * apply to the whole part. An entry that turns off a PLL either of those
+    * clocks divides stops that clock, behind its gate.
     *
     * Fields are packed as the bundle declares them, most significant first:
     * UCIe main clock select, TX division, then the PLL8, PLL12, and X2
@@ -1279,11 +1325,31 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     *
     * It also resets everything in `UcieTLRegs`, so call it before configuring
     * that block, not after.
+    *
+    * It shuts the TX gate and waits for it before the reset (see
+    * `wait_tx_gate`). After it, it resets the TX dividers again behind the shut
+    * gate. That covers a gate that was open with TxClk stopped, as on the first
+    * release after chip reset. Then it puts `clkEn` back as it was.
     */
   def formatResetUcieFn(): String = {
     val body = new StringBuilder
+    body.append(f.formatDeclare("en"))
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "en",
+        f.formatConstantRef("clkEn"),
+        declareVar = false
+      )
+    )
+    body.append(f.formatFnCall("set_clk_en", args = Seq(f.formatLong(0))))
+    body.append(f.formatFnCall("wait_tx_gate"))
     body.append(formatWriteNamedReg("ucieRst", f.formatLong(1)))
     body.append(formatWriteNamedReg("ucieRst", f.formatLong(0)))
+    body.append(f.formatFnCall("wait_tx_gate"))
+    body.append(formatWriteNamedReg("txDividerRst", f.formatLong(1)))
+    body.append(formatWriteNamedReg("txDividerRst", f.formatLong(0)))
+    body.append(f.formatFnCall("set_clk_en", args = Seq("en")))
     f.formatFn("reset_ucie", body.toString)
   }
 
@@ -2557,6 +2623,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatWriteTxctlFn())
     sb.append(formatWriteRxctlFn())
     sb.append(formatSetClkEnFn())
+    sb.append(formatWaitTxGateFn())
     sb.append(formatSetRateCfgFn())
     sb.append(formatSetFreqSelAutoFn())
     sb.append(formatSetClkManualFn())
@@ -2653,6 +2720,7 @@ object GenUcieHeader {
     sb.append(cg.formatWriteRxctlFn())
     sb.append("\n")
     sb.append(cg.formatSetClkEnFn())
+    sb.append(cg.formatWaitTxGateFn())
     sb.append(cg.formatSetRateCfgFn())
     sb.append(cg.formatSetFreqSelAutoFn())
     sb.append(cg.formatSetClkManualFn())
