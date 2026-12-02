@@ -12,11 +12,14 @@ import testchipip.soc.{CanHaveChipletRouting, ChipletRoutingKey}
 trait CanHaveUcieRegs { this: BaseSubsystem with CanHaveChipletRouting =>
   d2d_ports.foreach { ports =>
     val cbus = locateTLBusWrapper(p(ChipletRoutingKey).get.controlBusWhere)
-    ports.collect { case link: UcieChipletLink => link }.foreach { link =>
-      cbus.coupleTo(s"${link.name}_control") {
-        link.regNode := TLWidthWidget(cbus.beatBytes) := TLBuffer() :=
-          TLFragmenter(cbus) := _
+    // A link without a PHY has no registers.
+    ports
+      .collect { case link: UcieChipletLink if link.params.phy => link }
+      .foreach { link =>
+        cbus.coupleTo(s"${link.name}_control") {
+          link.regNode := TLWidthWidget(cbus.beatBytes) := TLBuffer() :=
+            TLFragmenter(cbus) := _
+        }
       }
-    }
   }
 }

@@ -142,3 +142,41 @@ object UcieLinkModel {
     }
   }
 }
+
+/** The timing of the controller's RX clock crossing, from a slower clock into
+  * this one: frames are delivered only on cycles where the slower clock has an
+  * edge (`ratio` of them, from a free-running fixed-point phase), and a frame
+  * that arrives on a cycle without one waits for the next. At 800 MHz into
+  * 1 GHz that is 4 cycles in 5, so a frame due on the fifth lands next to the
+  * one after it, as in the RTL.
+  */
+class UcieRxCrossingModel(frameBits: Int, ratio: Double, depth: Int = 4,
+    fracBits: Int = 16) extends Module {
+  require(ratio > 0 && ratio <= 1)
+  val io = IO(new Bundle {
+    val in = Flipped(Valid(UInt(frameBits.W)))
+    val out = Valid(UInt(frameBits.W))
+  })
+  val one = BigInt(1) << fracBits
+  val inc = BigInt(math.round(ratio * one.toDouble))
+  val phase = RegInit(0.U((fracBits + 1).W))
+  val next = phase +& inc.U
+  val edge = next >= one.U
+  phase := Mux(edge, next - one.U, next)
+
+  val q = Module(new Queue(UInt(frameBits.W), depth))
+  q.io.enq.valid := io.in.valid
+  q.io.enq.bits := io.in.bits
+  assert(!io.in.valid || q.io.enq.ready, "UcieRxCrossingModel overflow")
+  q.io.deq.ready := edge
+  io.out.valid := q.io.deq.valid && edge
+  io.out.bits := q.io.deq.bits
+}
+
+object UcieRxCrossingModel {
+  def apply(in: Valid[UInt], ratio: Double): Valid[UInt] = {
+    val c = Module(new UcieRxCrossingModel(in.bits.getWidth, ratio))
+    c.io.in := in
+    c.io.out
+  }
+}
