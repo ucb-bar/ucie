@@ -973,7 +973,7 @@ same with time bounds.
 | Symptom | Cause |
 |---|---|
 | `UCIE_SB_TX_BUSY` never clears | No sideband clock at the sender: `UCIE_CLK_METER_SB` reads 0 (step 2). |
-| Nothing arrives | No sideband clock at the receiver. Check the partner's `sbTxClk` on an observation bump (`UCIE_DEBUG_MUX_SEL` = 0) and the bump wiring. Check `UCIE_SIDEBAND_MODE` = manual on both dies; other modes hold the tester in reset. |
+| Nothing arrives | No sideband clock at the receiver. Check the partner's `sbTxClkD0` on an observation bump (`UCIE_DEBUG_MUX_SEL` = 0): its sideband clock driver's first half-rate bit, high while the clock runs. Check the bump wiring. Check `UCIE_SIDEBAND_MODE` = manual on both dies; other modes hold the tester in reset. |
 | Packet shifted or corrupted | The receiver started mid-packet after a partner reset. `UCIE_SB_RX_RST` realigns it. If it persists, scope the sideband clock and data bumps. |
 
 ### Step 11: the gated forwarded clock
@@ -1288,7 +1288,7 @@ cell as is, and what the silicon delay line does with one is not known.
 | Register | What it does |
 |---|---|
 | `UCIE_DEBUG_DRIVERCTL` + 8·i | Pad drivers for the `mux0` and `mux1` bumps: `{pu[6], pd[6], en, en_b}`. On: `UCIE_ENABLE_DRIVER_CTL`. Off: `UCIE_DISABLE_DRIVER_CTL` (0x1). `enable_debug_drivers` sets both and the TX debug lane. Off out of reset and after `setup_ucie`. |
-| `UCIE_DEBUG_MUX_SEL` + 8·i | What bump `mux`i watches, each through its own 16:1 mux (`PhyTest.DebugMuxInputs`): 0 `sbTxClk`, 1 `txDivClk`, 2 `rxDivClk`, 3 `digitalBypassClk`, 4 `sidebandBypassClk`, 5 `refClk`, 6 bit 0 of RX data lane 0 before the shuffler, 7 bit 0 into TX data lane 0's serializer after the shuffler, 8 the full-rate TX clock, 9 the forwarded RX clock (`UCIE_DEBUG_MUX_SB_TX_CLK` to `UCIE_DEBUG_MUX_TEST_RX_PAD_CLK`). 10-15 give a constant 0. |
+| `UCIE_DEBUG_MUX_SEL` + 8·i | What bump `mux`i watches, each through its own 16:1 mux (`PhyTest.DebugMuxInputs`): 0 and 1 the two half-rate bits the sideband TX clock's driver serializes (`d0`, `d1`), 2 and 3 the same for sideband TX data, 4 the quadrature TX clock ÷16, 5 `txDivClk`, 6 `rxDivClk`, 7 `digitalBypassClk`, 8 `sidebandBypassClk`, 9 `refClk` (each after its clock receiver), 10 bit 0 of RX data lane 0 before the shuffler, 11 bit 0 into TX data lane 0's serializer after the shuffler, 12 the full-rate TX clock, 13 the RX clock, 14 and 15 the TX and RX clocks ÷256 (`UCIE_DEBUG_MUX_SB_TX_CLK_D0` to `UCIE_DEBUG_MUX_RX_CLK_DIV256`). |
 | TX debug lane: `UCIE_DEBUG_TXCTL_TILE`, `UCIE_DEBUG_TXCTL_SHUFFLER`, `UCIE_DEBUG_TXCTL_SAMPLE_NEGEDGE`, `UCIE_DEBUG_TX_TEST_MODE`, `_DATA_MODE`, `_LFSR_SEED`, `_FSM_RST`, `_EXECUTE`, `_MANUAL_REPEAT_PERIOD`, `_PACKETS_TO_SEND`, `UCIE_DEBUG_DATA` (16 × 64 bits = 32 packets, low half first), `UCIE_DEBUG_TX_TEST_STATE`, `UCIE_DEBUG_TX_PACKETS_SENT` | One TX lane on its own bump for a scope. Its shuffler resets like the other lanes', so a word goes out bit 0 first. A link built with `hasTxDebugLane = false` has no lane or bump; these registers read 0 and drop writes. |
 | `UCIE_SB_TX_PACKET`, `UCIE_SB_TX_SEND`, `UCIE_SB_TX_BUSY`, `UCIE_SB_RX_PACKET`, `UCIE_SB_RX_VALID`, `UCIE_SB_RX_POP`, `UCIE_SB_RX_OVERFLOW`, `UCIE_SB_RX_RST` | One 64-bit sideband packet each way, on the sideband clock, with `sidebandMode` = manual (`scala/src/phytest/SidebandTest.scala`). |
 
