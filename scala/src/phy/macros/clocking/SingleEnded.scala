@@ -164,15 +164,21 @@ class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
   io.tileRefClk := verilogBlackBox.io.tileRefClk
 
   io.txClkQDebugDivClk := verilogBlackBox.io.txClkQDebugDivClk
-  io.txDebugDivClk := verilogBlackBox.io.txDebugDivClk.asTypeOf(io.txDebugDivClk)
-  io.rxDebugDivClk := verilogBlackBox.io.rxDebugDivClk.asTypeOf(io.rxDebugDivClk)
+  io.txDebugDivClk := verilogBlackBox.io.txDebugDivClk.asTypeOf(
+    io.txDebugDivClk
+  )
+  io.rxDebugDivClk := verilogBlackBox.io.rxDebugDivClk.asTypeOf(
+    io.rxDebugDivClk
+  )
   verilogBlackBox.io.txClkQDiv16 := io.txClkQDiv16
   verilogBlackBox.io.txClkDiv16 := io.txClkDiv16
   verilogBlackBox.io.txClkDiv256 := io.txClkDiv256
   verilogBlackBox.io.rxClkDiv16 := io.rxClkDiv16
   verilogBlackBox.io.rxClkDiv256 := io.rxClkDiv256
 
-  io.muxTxClkQDiv16 := verilogBlackBox.io.muxTxClkQDiv16.asTypeOf(io.muxTxClkQDiv16)
+  io.muxTxClkQDiv16 := verilogBlackBox.io.muxTxClkQDiv16.asTypeOf(
+    io.muxTxClkQDiv16
+  )
   io.muxDigitalBypassClk := verilogBlackBox.io.muxDigitalBypassClk
     .asTypeOf(io.muxDigitalBypassClk)
   io.muxSidebandBypassClk := verilogBlackBox.io.muxSidebandBypassClk
@@ -180,8 +186,12 @@ class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
   io.muxRefClk := verilogBlackBox.io.muxRefClk.asTypeOf(io.muxRefClk)
   io.muxTxClk := verilogBlackBox.io.muxTxClk.asTypeOf(io.muxTxClk)
   io.muxRxClk := verilogBlackBox.io.muxRxClk.asTypeOf(io.muxRxClk)
-  io.muxTxClkDiv256 := verilogBlackBox.io.muxTxClkDiv256.asTypeOf(io.muxTxClkDiv256)
-  io.muxRxClkDiv256 := verilogBlackBox.io.muxRxClkDiv256.asTypeOf(io.muxRxClkDiv256)
+  io.muxTxClkDiv256 := verilogBlackBox.io.muxTxClkDiv256.asTypeOf(
+    io.muxTxClkDiv256
+  )
+  io.muxRxClkDiv256 := verilogBlackBox.io.muxRxClkDiv256.asTypeOf(
+    io.muxRxClkDiv256
+  )
 }
 
 class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
