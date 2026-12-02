@@ -10,8 +10,8 @@ import org.scalatest.funspec.AnyFunSpec
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
-/** The self-synchronizing check, the auto-seeded check, and the TX error
-  * injection that proves the checkers count.
+/** The self-synchronizing check, the auto-seeded check, the TX error injection
+  * that proves the checkers count, and the LFSRs out of reset.
   */
 class PhyTestSelfSyncSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
@@ -44,11 +44,12 @@ class PhyTestSelfSyncSpec extends AnyFunSpec with ChiselSim {
 
   describe("PhyTest error injection") {
     it("should count exactly the one flipped bit, on the lane it was sent on") {
+      // The loopback lane isn't the target, so it counts nothing either.
       val lane = 2
       simulate(new PhyTestRegLoopback(numLanes)) { c =>
         setupLfsr(c)
         val counts = run(c, injectLane = Some(lane))
-        for (l <- scoredLanes) {
+        for (l <- 0 until PhyTest.numTestLanes(numLanes)) {
           withClue(s"lane $l: ") {
             assert(counts(l) == (if (l == lane) 1 else 0))
           }
@@ -109,6 +110,27 @@ class PhyTestSelfSyncSpec extends AnyFunSpec with ChiselSim {
       }
     }
 
+    it("should score an inverted lane against its own stream") {
+      // The RX's seeds disagree with the TX's, so only self-sync can read
+      // the inverted lane clean. One flipped bit there still counts once per
+      // term.
+      val lane = 2
+      simulate(new PhyTestRegLoopback(numLanes)) { c =>
+        setupLfsr(c, rxSeed = lane => seed(lane + 7))
+        c.io.regs.txLaneInvert.poke((1 << lane).U)
+        c.io.regs.rxLaneInvert.poke((1 << lane).U)
+        c.io.regs.rxSelfSync.poke(true.B)
+        val counts = run(c, injectLane = Some(lane))
+        for (l <- patternLanes) {
+          withClue(s"lane $l: ") {
+            assert(
+              counts(l) == (if (l == lane) 1 + PhyTest.LfsrTaps.size else 0)
+            )
+          }
+        }
+      }
+    }
+
     it("should count a single bit error once per term of the recurrence") {
       val lane = 1
       simulate(new PhyTestRegLoopback(numLanes)) { c =>
@@ -123,6 +145,61 @@ class PhyTestSelfSyncSpec extends AnyFunSpec with ChiselSim {
           }
         }
       }
+    }
+  }
+
+  describe("PhyTest LFSRs out of reset") {
+
+    /** The first two data words on each pattern lane of a finite LFSR run, data
+      * lanes then track, each pair as one number. The reset seeds differ only
+      * in their low bits, which go out second, so every lane's first word is
+      * the same.
+      */
+    def firstWords(c: PhyTestRegLoopback): Seq[BigInt] = {
+      val r = c.io.regs
+      r.testTarget.poke(TestTarget.mainband)
+      r.mainbandMode.poke(BandMode.manual)
+      r.txTestMode.poke(TxTestMode.lfsr)
+      r.txDataMode.poke(DataMode.finite)
+      r.txPacketsToSend.poke(4.U)
+      r.txValid.poke(validWord.U)
+      r.txValidLaneSel.poke(Phy.defaultValidLaneSel(numLanes).U)
+      strobe(c, r.txExecute)
+      var waited = 0
+      while (c.io.tx.valid.peek().litValue == 0) {
+        c.clock.step()
+        waited += 1
+        assert(waited < 64, "no data word went out")
+      }
+      def words = c.io.tx.data.map(_.peek().litValue) :+
+        c.io.tx.track.peek().litValue
+      val first = words
+      c.clock.step()
+      assert(c.io.tx.valid.peek().litValue != 0, "the run stopped after a word")
+      first.zip(words).map { case (a, b) => (b << Phy.SerdesRatio) | a }
+    }
+
+    it("should send each lane's reset seed, as an FSM reset loads it") {
+      // A run started straight out of reset, with no FSM reset: the LFSRs'
+      // own reset value. The seed registers here read 0, so the LFSRs keep
+      // it.
+      var fromReset = Seq.empty[BigInt]
+      simulate(new PhyTestRegLoopback(numLanes)) { c =>
+        fromReset = firstWords(c)
+      }
+      var fromSeeds = Seq.empty[BigInt]
+      simulate(new PhyTestRegLoopback(numLanes)) { c =>
+        for (lane <- 0 until PhyTest.numTestLanes(numLanes)) {
+          c.io.regs.txLfsrSeed(lane).poke(PhyTest.defaultLfsrSeed(lane).U)
+        }
+        strobe(c, c.io.regs.txFsmRst)
+        fromSeeds = firstWords(c)
+      }
+      assert(fromReset == fromSeeds)
+      assert(
+        fromReset.distinct.size == fromReset.size,
+        "two lanes sent one stream"
+      )
     }
   }
 

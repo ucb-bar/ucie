@@ -70,6 +70,7 @@ class PhyTestRegLoopback(
   gater.io.in.bits.word := dut.io.tx.bits
   gater.io.in.bits.gapAfter := dut.io.txGapAfter
   gater.io.in.bits.continues := dut.io.txContinues
+  gater.io.in.bits.first := dut.io.txFirst
   dut.io.tx.ready := gater.io.in.ready
   gater.io.gate := io.regs.txClkGate
   gater.io.preamble := io.regs.txClkPreamble

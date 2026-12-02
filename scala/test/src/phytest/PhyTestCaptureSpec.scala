@@ -66,11 +66,39 @@ class PhyTestCaptureSpec extends AnyFunSpec with ChiselSim {
         drive(c, n, valid = 0)
         assert(packetsReceived(c) == n)
         for (p <- 0 until n; lane <- 0 until numLanes) {
-          c.io.regs.rxDataLane.poke(lane.U)
-          c.io.regs.rxDataOffset.poke(p.U)
-          c.clock.step()
           withClue(s"packet $p lane $lane: ") {
-            assert(c.io.regs.rxDataChunk.peek().litValue == word(p, lane))
+            assert(chunk(c, lane, p) == word(p, lane))
+          }
+        }
+      }
+    }
+  }
+
+  def chunk(c: PhyTest, lane: Int, entry: Int): BigInt = {
+    c.io.regs.rxDataLane.poke(lane.U)
+    c.io.regs.rxDataOffset.poke(entry.U)
+    c.clock.step()
+    c.io.regs.rxDataChunk.peek().litValue
+  }
+
+  describe("PhyTest capture end") {
+    it("should stop writing the capture SRAM when a finite run ends") {
+      val n = 4
+      simulate(new PhyTest(numLanes = numLanes)(true)) { c =>
+        setup(c, BandMode.manual)
+        c.io.regs.rxStartMode.poke(RxStartMode.immediate)
+        c.io.regs.rxDataMode.poke(DataMode.finite)
+        c.io.regs.rxPacketsToReceive.poke(n.U)
+        drive(c, n, valid = 0)
+        assert(packetsReceived(c) == n)
+        val before = (0 until numLanes).map(chunk(c, _, n))
+        // Past the count: nothing is counted or written.
+        drive(c, n, valid = 0)
+        assert(packetsReceived(c) == n)
+        for (lane <- 0 until numLanes) {
+          withClue(s"lane $lane: ") {
+            for (p <- 0 until n) assert(chunk(c, lane, p) == word(p, lane))
+            assert(chunk(c, lane, n) == before(lane))
           }
         }
       }
