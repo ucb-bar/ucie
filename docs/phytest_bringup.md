@@ -1250,7 +1250,8 @@ Caveats:
 **Error positions and lanes.** `rxErrPosMask` has a bit per packet UI, set once a nominal error hits
 that UI on lane `rxErrPosLane`. `rxLaneErrored` has a bit per lane, set at that lane's first
 nominal error. It holds the same information as "this lane's count is nonzero", in one read instead
-of 19, and it isn't frozen by `rxPauseCounters`.
+of 19, and it isn't frozen by `rxPauseCounters`. As with the counts, only the current target's lanes
+collect bits.
 
 **Error classes.** For the one lane `rxErrClassLane` names, four counters split its nominal errors
 two ways:
