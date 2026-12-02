@@ -572,13 +572,17 @@ object PhyTest {
   /** How many observation bumps there are (`mux0`, `mux1`), each with a mux and
     * a pad driver of its own. The TX data debug lane brings its own driver.
     */
-  val NumDebugDrivers = 2
+  val NumDebugDrivers = ClkDistNetwork.numDebugMuxes
 
   /** What both observation muxes can select, in select order, as `PhyDebugIO`
     * field names. Selects past the end of the list pick a tied-off input.
     */
   val DebugMuxInputs: Seq[String] = Seq(
-    "sbTxClk",
+    "sbTxClkD0",
+    "sbTxClkD1",
+    "sbTxDataD0",
+    "sbTxDataD1",
+    "txClkQDiv16",
     "txDivClk",
     "rxDivClk",
     "digitalBypassClk",
@@ -586,8 +590,10 @@ object PhyTest {
     "refClk",
     "rxDataLsb",
     "txDataLsb",
-    "testTxPadClk",
-    "testRxPadClk"
+    "txClk",
+    "rxClk",
+    "txClkDiv256",
+    "rxClkDiv256"
   )
 
   /** Packets in the TX data debug lane's manual pattern. The lane has no SRAM:
@@ -849,10 +855,12 @@ class PhyTest(
   // pair of `PhyTest.DebugMuxInputs` at once. Neither cell inverts, and
   // nothing here samples what they watch, so only the quasi-static selects
   // cross clock domains.
-  val debugMuxIns: Seq[Clock] = PhyTest.DebugMuxInputs.map { name =>
+  // An input the PHY delivers once per mux, on a branch of its own, is a `Vec`.
+  def debugMuxIns(mux: Int): Seq[Clock] = PhyTest.DebugMuxInputs.map { name =>
     io.debug.elements(name) match {
-      case c: Clock => c
-      case b: Bool  => b.asClock
+      case c: Clock  => c
+      case b: Bool   => b.asClock
+      case v: Vec[_] => v(mux).asInstanceOf[Clock]
       case other =>
         throw new IllegalArgumentException(
           s"debug mux input $name is a ${other.getClass.getSimpleName}"
@@ -863,7 +871,7 @@ class PhyTest(
   for (i <- 0 until PhyTest.NumDebugDrivers) {
     val mux = Module(new ClkMux)
     mux.suggestName(s"mux$i")
-    val muxOut = mux.connect(debugMuxIns, io.regs.debugMuxSel(i))
+    val muxOut = mux.connect(debugMuxIns(i), io.regs.debugMuxSel(i))
     val driver = Module(new PadDriver)
     driver.suggestName(s"mux${i}_driver")
     driver.io.din := muxOut.asBool

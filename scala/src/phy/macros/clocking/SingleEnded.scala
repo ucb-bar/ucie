@@ -93,11 +93,6 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   // tree delivers them as close to the PHY's lanes as the debug bumps' distance
   // allows.
   val testTxLaneClk = Output(Vec(ClkDistNetwork.numTestLanes, Clock()))
-  // The tester's two clock observation pad drivers, TX and RX. Buffered taps
-  // rather than the raw clocks, so the wire the router runs out to the pads
-  // does not load the network's roots.
-  val testTxPadClk = Output(Clock())
-  val testRxPadClk = Output(Clock())
 
   // The clocking tile's two bypass clocks, each from its own bump's clock
   // receiver. A physical network may buffer either.
@@ -105,10 +100,43 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   val digitalBypassClk = Input(Clock())
   val tileBypassClk = Output(Clock())
   val tileDigitalBypassClk = Output(Clock())
+  // The sideband bypass and reference clocks, from their receivers into the
+  // tile the same way.
+  val sidebandBypassClk = Input(Clock())
+  val refClk = Input(Clock())
+  val tileSidebandBypassClk = Output(Clock())
+  val tileRefClk = Output(Clock())
+
+  // The tester's observation dividers, which sit outside the network: the
+  // quadrature TX clock into its divide by 16, and the TX and RX clocks into
+  // the first and then the second of their two (divide by 256).
+  val txClkQDebugDivClk = Output(Clock())
+  val txDebugDivClk = Output(Vec(2, Clock()))
+  val rxDebugDivClk = Output(Vec(2, Clock()))
+  // What comes back out of them.
+  val txClkQDiv16 = Input(Clock())
+  val txClkDiv16 = Input(Clock())
+  val txClkDiv256 = Input(Clock())
+  val rxClkDiv16 = Input(Clock())
+  val rxClkDiv256 = Input(Clock())
+
+  // The clocks the tester's two observation muxes take from the network, one
+  // buffered branch per mux, so no wire out to a mux loads a root.
+  val muxTxClkQDiv16 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val muxDigitalBypassClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val muxSidebandBypassClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val muxRefClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val muxTxClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val muxRxClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val muxTxClkDiv256 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val muxRxClkDiv256 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
 }
 
 object ClkDistNetwork {
   val numTestLanes = 3
+
+  /** The tester's observation muxes, each with a pad driver and bump. */
+  val numDebugMuxes = 2
 }
 
 class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
@@ -126,12 +154,34 @@ class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
   io.rxLaneClk := verilogBlackBox.io.rxLaneClk.asTypeOf(io.rxLaneClk)
   io.testTxLaneClk := verilogBlackBox.io.testTxLaneClk
     .asTypeOf(io.testTxLaneClk)
-  io.testTxPadClk := verilogBlackBox.io.testTxPadClk
-  io.testRxPadClk := verilogBlackBox.io.testRxPadClk
   verilogBlackBox.io.bypassClk := io.bypassClk
   verilogBlackBox.io.digitalBypassClk := io.digitalBypassClk
   io.tileBypassClk := verilogBlackBox.io.tileBypassClk
   io.tileDigitalBypassClk := verilogBlackBox.io.tileDigitalBypassClk
+  verilogBlackBox.io.sidebandBypassClk := io.sidebandBypassClk
+  verilogBlackBox.io.refClk := io.refClk
+  io.tileSidebandBypassClk := verilogBlackBox.io.tileSidebandBypassClk
+  io.tileRefClk := verilogBlackBox.io.tileRefClk
+
+  io.txClkQDebugDivClk := verilogBlackBox.io.txClkQDebugDivClk
+  io.txDebugDivClk := verilogBlackBox.io.txDebugDivClk.asTypeOf(io.txDebugDivClk)
+  io.rxDebugDivClk := verilogBlackBox.io.rxDebugDivClk.asTypeOf(io.rxDebugDivClk)
+  verilogBlackBox.io.txClkQDiv16 := io.txClkQDiv16
+  verilogBlackBox.io.txClkDiv16 := io.txClkDiv16
+  verilogBlackBox.io.txClkDiv256 := io.txClkDiv256
+  verilogBlackBox.io.rxClkDiv16 := io.rxClkDiv16
+  verilogBlackBox.io.rxClkDiv256 := io.rxClkDiv256
+
+  io.muxTxClkQDiv16 := verilogBlackBox.io.muxTxClkQDiv16.asTypeOf(io.muxTxClkQDiv16)
+  io.muxDigitalBypassClk := verilogBlackBox.io.muxDigitalBypassClk
+    .asTypeOf(io.muxDigitalBypassClk)
+  io.muxSidebandBypassClk := verilogBlackBox.io.muxSidebandBypassClk
+    .asTypeOf(io.muxSidebandBypassClk)
+  io.muxRefClk := verilogBlackBox.io.muxRefClk.asTypeOf(io.muxRefClk)
+  io.muxTxClk := verilogBlackBox.io.muxTxClk.asTypeOf(io.muxTxClk)
+  io.muxRxClk := verilogBlackBox.io.muxRxClk.asTypeOf(io.muxRxClk)
+  io.muxTxClkDiv256 := verilogBlackBox.io.muxTxClkDiv256.asTypeOf(io.muxTxClkDiv256)
+  io.muxRxClkDiv256 := verilogBlackBox.io.muxRxClkDiv256.asTypeOf(io.muxRxClkDiv256)
 }
 
 class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
@@ -150,13 +200,33 @@ class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
     val rxLaneClk = Output(UInt(18.W))
 
     val testTxLaneClk = Output(UInt(ClkDistNetwork.numTestLanes.W))
-    val testTxPadClk = Output(Clock())
-    val testRxPadClk = Output(Clock())
 
     val bypassClk = Input(Clock())
     val digitalBypassClk = Input(Clock())
     val tileBypassClk = Output(Clock())
     val tileDigitalBypassClk = Output(Clock())
+    val sidebandBypassClk = Input(Clock())
+    val refClk = Input(Clock())
+    val tileSidebandBypassClk = Output(Clock())
+    val tileRefClk = Output(Clock())
+
+    val txClkQDebugDivClk = Output(Clock())
+    val txDebugDivClk = Output(UInt(2.W))
+    val rxDebugDivClk = Output(UInt(2.W))
+    val txClkQDiv16 = Input(Clock())
+    val txClkDiv16 = Input(Clock())
+    val txClkDiv256 = Input(Clock())
+    val rxClkDiv16 = Input(Clock())
+    val rxClkDiv256 = Input(Clock())
+
+    val muxTxClkQDiv16 = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
+    val muxDigitalBypassClk = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
+    val muxSidebandBypassClk = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
+    val muxRefClk = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
+    val muxTxClk = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
+    val muxRxClk = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
+    val muxTxClkDiv256 = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
+    val muxRxClkDiv256 = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
   })
 
   override val desiredName = layout.moduleName
