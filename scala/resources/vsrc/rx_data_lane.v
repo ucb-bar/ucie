@@ -128,12 +128,16 @@ module rx_data_lane (
   reg [31:0] outputReg;
   reg [7:0] wakeCtr;
   wire awake = (wakeCtr >= WAKE_CYCLES);
-  always @(negedge rstb) begin
+  // The reset is a level, as in a flop. `wait` also sees a reset that is
+  // already low when the simulation starts, which has no edge to trigger on.
+  always begin
+    wait (rstb === 1'b0);
     divClock <= 1'b0;
     ctr <= 3'b0;
     shiftReg <= 32'b0;
     outputReg <= 32'b0;
     wakeCtr <= 8'b0;
+    @(rstb);
   end
   always @(posedge clk) begin
     if (rstb) begin
