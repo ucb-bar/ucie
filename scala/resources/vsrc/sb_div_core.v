@@ -22,12 +22,19 @@ module sb_div_core(
   wire clk_in = (sb_src_sel == 2'd0) ? PLLclk_8G :
                 (sb_src_sel == 2'd1) ? PLLclk_12G : clk_bypass_analog;
 
+  // These flops have no reset. A real one powers up 0 or 1, so each reads an
+  // X on its own output as 0. Otherwise an X clock edge at time 0 would stick
+  // in an X-propagation run, since a divider never leaves X by itself.
+  function automatic hi(input v);
+    hi = (v === 1'b1);
+  endfunction
+
   // /5.
   reg d5_1 = 1'b0;
   reg d5_2 = 1'b0;
   reg clk_div5 = 1'b0;
   always @(posedge clk_in) begin
-    d5_1 <= !(clk_div5 | d5_2);
+    d5_1 <= !(hi(clk_div5) | hi(d5_2));
     d5_2 <= d5_1;
     clk_div5 <= d5_2;
   end
@@ -35,12 +42,12 @@ module sb_div_core(
   reg d3_q0 = 1'b0;
   reg clk_div15 = 1'b0;
   always @(posedge clk_div5) begin
-    d3_q0 <= !(d3_q0 | clk_div15);
+    d3_q0 <= !(hi(d3_q0) | hi(clk_div15));
     clk_div15 <= d3_q0;
   end
   // /10, a /2 off the /5.
   reg clk_div10 = 1'b0;
-  always @(posedge clk_div5) clk_div10 <= ~clk_div10;
+  always @(posedge clk_div5) clk_div10 <= !hi(clk_div10);
 
   wire clk_muxed = (sb_sel == 2'd0) ? clk_div5 :
                    (sb_sel == 2'd1) ? clk_div10 :

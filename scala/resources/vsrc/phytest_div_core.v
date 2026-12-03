@@ -27,24 +27,31 @@ module phytest_div_core(
   wire clk_in = (src_sel == 2'd0) ? PLLclk_8G :
                 (src_sel == 2'd1) ? PLLclk_12G : clk_bypass_analog;
 
+  // These flops have no reset. A real one powers up 0 or 1, so each reads an
+  // X on its own output as 0. Otherwise an X clock edge at time 0 would stick
+  // in an X-propagation run, since a divider never leaves X by itself.
+  function automatic hi(input v);
+    hi = (v === 1'b1);
+  endfunction
+
   // /3.
   reg d3_q0 = 1'b0;
   reg clk_div3 = 1'b0;
   always @(posedge clk_in) begin
-    d3_q0 <= !(d3_q0 | clk_div3);
+    d3_q0 <= !(hi(d3_q0) | hi(clk_div3));
     clk_div3 <= d3_q0;
   end
   // /6 and /12, off the /3.
   reg clk_div6 = 1'b0;
   reg clk_div12 = 1'b0;
-  always @(posedge clk_div3) clk_div6 <= ~clk_div6;
-  always @(posedge clk_div6) clk_div12 <= ~clk_div12;
+  always @(posedge clk_div3) clk_div6 <= !hi(clk_div6);
+  always @(posedge clk_div6) clk_div12 <= !hi(clk_div12);
   // /15, a /5 off the /3.
   reg d5_1 = 1'b0;
   reg d5_2 = 1'b0;
   reg clk_div15 = 1'b0;
   always @(posedge clk_div3) begin
-    d5_1 <= !(clk_div15 | d5_2);
+    d5_1 <= !(hi(clk_div15) | hi(d5_2));
     d5_2 <= d5_1;
     clk_div15 <= d5_2;
   end
@@ -52,9 +59,9 @@ module phytest_div_core(
   reg d8_0 = 1'b0;
   reg d8_1 = 1'b0;
   reg clk_div8 = 1'b0;
-  always @(posedge clk_in) d8_0 <= ~d8_0;
-  always @(posedge d8_0) d8_1 <= ~d8_1;
-  always @(posedge d8_1) clk_div8 <= ~clk_div8;
+  always @(posedge clk_in) d8_0 <= !hi(d8_0);
+  always @(posedge d8_0) d8_1 <= !hi(d8_1);
+  always @(posedge d8_1) clk_div8 <= !hi(clk_div8);
 
   wire clk_ratio = (sel[1:0] == 2'd0) ? clk_div6 :
                    (sel[1:0] == 2'd1) ? clk_div8 :

@@ -3046,6 +3046,11 @@ class UcieTL(
       // time, so the gate crosses into the packet clock through a
       // synchronizer. The rest are quasi-static registers shared by every
       // controller.
+      //
+      // The synchronizer resets to 0 (ungated), as both sources do, so the
+      // clock lanes are known when the TX clock first starts. The clock
+      // therefore runs through a TX datapath reset and for 2 words after it,
+      // even when gated.
       val testRegs = regs.module.io.test
       val gateNow = Mux(
         selUcie,
@@ -3055,7 +3060,9 @@ class UcieTL(
       txGater.io.gate := withClockAndReset(
         phy.io.clkRst.txDivClk,
         phy.io.clkRst.txDatapathRstSync.asAsyncReset
-      ) { freechips.rocketchip.util.SynchronizerShiftReg(gateNow, 2) }
+      ) {
+        freechips.rocketchip.util.AsyncResetSynchronizerShiftReg(gateNow, 2, 0)
+      }
       txGater.io.preamble := testRegs.txClkPreamble
       txGater.io.postamble := testRegs.txClkPostamble
       txGater.io.idlePackets := testRegs.txIdlePackets
