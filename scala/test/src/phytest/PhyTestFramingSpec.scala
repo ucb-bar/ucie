@@ -4,11 +4,11 @@ import chisel3._
 import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
 import chisel3.util._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
@@ -186,7 +186,7 @@ class PhyTestFramingSpec extends AnyFunSpec with ChiselSim {
   // The tester instantiates analog macros, whose behavioral models Verilator
   // lints at.
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   val numLanes = 4
   val packets = 256

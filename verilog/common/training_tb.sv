@@ -8,7 +8,7 @@
 // -- `PhaseSel` on the clocking tile's global delay line, which delays the
 // quadrature clock the forwarded clock lanes run on, and `vref_sel` on the
 // receiving tile's reference ladder -- and both are reachable from software
-// over MMIO, as `clkPhaseSel` and `rxctl_<lane>_vrefSel`. What each level
+// over MMIO, as `clkPhaseSel` and `rxctl_<lane>_vref`. What each level
 // owes this bench is that a wrong code fails and a right one does not, which is
 // what makes training something a test can observe. A purely digital model of
 // the same tiles passes at every code, which is why `scala/resources/vsrc` is
@@ -158,7 +158,7 @@ module training_tb;
 
     // AFE HANDOVER
     // The two halves of each receiving front end take turns, which is the
-    // sequence `RxAfeCtl` drives in the digital PHY. Both levels need it: at the
+    // sequence the delivered tile runs itself (`rx_afe_sequencer` in `rx.sv`). Both levels need it: at the
     // circuit level a half that is left evaluating leaks its sampling capacitor
     // away, and at the eye level a lane that is never handed a live half holds
     // its last decision forever.

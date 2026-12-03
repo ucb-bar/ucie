@@ -2,18 +2,18 @@ package edu.berkeley.cs.uciedigital.phytest
 
 import chisel3._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
 /** What starts the RX, what it runs under, and what the capture SRAM keeps. */
 class PhyTestCaptureSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   val numLanes = 4
   val wordMask = (BigInt(1) << Phy.SerdesRatio) - 1

@@ -7,12 +7,12 @@
 // data lane's deserializer, on the clock and on the data.
 //
 // With the replica in the data path the two arrive equally late, but for the
-// lane's own delay line, which sits on the data behind the replica: the data
-// lands `DCDL_DELAY_OFS` after the clock with no taps on, give or take the
-// mismatch between the arm and the replica, and each tap moves the data and
-// only the data by `DCDL_DELAY_STEP`. A data path with no replica arrives a
-// whole distribution delay early, and a delay line on the clock moves the
-// clock.
+// lane's own delay line, which sits on the clock between the arm and the
+// deserializer: the clock lands `DCDL_DELAY_OFS` after the data with no taps
+// on, give or take the mismatch between the arm and the replica, and each tap
+// moves the clock and only the clock by `DCDL_DELAY_STEP`. A data path with no
+// replica arrives a whole distribution delay early, and a delay line on the
+// data moves the data.
 //
 // Edges come once every handover period of the front ends, in the middle of a
 // quiet stretch of it, so no edge reaches a front end while it is changing
@@ -29,7 +29,7 @@ module rx_replica_tb;
     // Delay line codes to time, in taps.
     localparam int TAPS[5] = '{0, 8, 16, 24, 32};
 
-    // How far the data may land from `DCDL_DELAY_OFS` behind the clock: the
+    // How far the clock may land from `DCDL_DELAY_OFS` behind the data: the
     // arm and the replica are two independent draws of `CLK_DIST_DELAY_SIGMA`,
     // so this is several of their difference's sigma.
     localparam real SKEW_TOL = 3.0;
@@ -145,9 +145,9 @@ module rx_replica_tb;
             clk_edges++;
         end
     end
-    always @(rxdata.dout_delayed) begin
+    always @(rxdata.dout_replica) begin
         if (timing) begin
-            data_sum += $realtime - driven[rxdata.dout_delayed];
+            data_sum += $realtime - driven[rxdata.dout_replica];
             data_edges++;
         end
     end
@@ -195,26 +195,29 @@ module rx_replica_tb;
         rxdata_intf.rstb = 1'b0;
         #2000;
         rxdata_intf.rstb = 1'b1;
+        // The clock lane's gate passes the clock from about the fourth rising
+        // edge after it is enabled; time nothing before that.
+        repeat (4) @(cycle);
 
         foreach (TAPS[i]) begin
             time_code(TAPS[i], clk_at[i], data_at[i]);
-            $display("%2d taps: clock at %0.2f ps, data at %0.2f ps, data %0.2f ps behind",
-                     TAPS[i], clk_at[i], data_at[i], data_at[i] - clk_at[i]);
+            $display("%2d taps: clock at %0.2f ps, data at %0.2f ps, clock %0.2f ps behind",
+                     TAPS[i], clk_at[i], data_at[i], clk_at[i] - data_at[i]);
         end
 
-        skew = data_at[0] - clk_at[0];
+        skew = clk_at[0] - data_at[0];
         if (skew < `DCDL_DELAY_OFS - SKEW_TOL || skew > `DCDL_DELAY_OFS + SKEW_TOL)
-            $error("With no taps the data lands %0.2f ps behind the clock, expected %0.2f +- %0.2f",
+            $error("With no taps the clock lands %0.2f ps behind the data, expected %0.2f +- %0.2f",
                    skew, `DCDL_DELAY_OFS, SKEW_TOL);
         foreach (TAPS[i]) begin
-            moved = clk_at[i] - clk_at[0];
-            if (moved < -STEP_TOL || moved > STEP_TOL)
-                $error("%0d taps moved the clock by %0.2f ps; the delay line is on the data",
-                       TAPS[i], moved);
             moved = data_at[i] - data_at[0];
+            if (moved < -STEP_TOL || moved > STEP_TOL)
+                $error("%0d taps moved the data by %0.2f ps; the delay line is on the clock",
+                       TAPS[i], moved);
+            moved = clk_at[i] - clk_at[0];
             if (moved < TAPS[i] * `DCDL_DELAY_STEP - STEP_TOL
                     || moved > TAPS[i] * `DCDL_DELAY_STEP + STEP_TOL)
-                $error("%0d taps moved the data by %0.2f ps, expected %0.2f",
+                $error("%0d taps moved the clock by %0.2f ps, expected %0.2f",
                        TAPS[i], moved, TAPS[i] * `DCDL_DELAY_STEP);
         end
         $display("RX replica bench complete.");

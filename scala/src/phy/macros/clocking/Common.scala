@@ -67,9 +67,9 @@ object ClockingTile {
   val txClkDivWidth = 2
   val txClkPhaseWidth = 3
   val phyTestClkDivWidth = 3
-  val phyTestClkSrcSelWidth = 2
+  val phyTestClkSrcSelWidth = 1
   val sbClkDivWidth = 2
-  val sbClkSrcSelWidth = 2
+  val sbClkSrcSelWidth = 1
 
   /** Reset values of one PLL's loop settings registers (`UcieClkRegs`).
     * `Dcoarseb` is tied to the complement of `dcoarse`. `dbias` is the RDAC
@@ -150,9 +150,10 @@ class ClockingTileIO extends Bundle {
     */
   val X2En = Input(Bool())
 
-  /** Per-PLL lock. Low while the PLL is off, and after enable until it
-    * settles. An apply keeps the clock gate shut until lock. The X2 clock is
-    * ready when PLL8 is locked.
+  /** Per-PLL lock, tied high: the PLL cells have no lock output. So an apply
+    * that waits on lock (`clkCfgUngateSrc` 0) opens the clock gate as soon as
+    * the configuration moves. Software holds the gate across a PLL's wake-up
+    * with the delay or MMIO release instead.
     */
   val Pll8Lock = Output(Bool())
   val Pll12Lock = Output(Bool())
@@ -193,8 +194,8 @@ class ClockingTileIO extends Bundle {
     */
   val PhyTestClkDiv = Input(UInt(ClockingTile.phyTestClkDivWidth.W))
 
-  /** PHY test divider source: 0 PLL8, 1 PLL12, 2 and 3 the analog bypass pin
-    * (to run without a PLL).
+  /** PHY test divider source: 0 PLL8, 1 PLL12. To run without a PLL, use the
+    * bypass pin (`PhyTestClkBypassEn`).
     */
   val PhyTestClkSrcSel = Input(UInt(ClockingTile.phyTestClkSrcSelWidth.W))
 
@@ -250,12 +251,15 @@ class ClockingTileIO extends Bundle {
     */
   val ClkGateEdgeSel = Input(Bool())
 
-  /** Shared reset of the TX data and quadrature dividers. While held, both
-    * stop. On release, both restart on the same main clock edge, so TxClkQ's
-    * lead is the one `TxClkPhase` sets. The dividers are before the TX clock
-    * gate, so this does not reach the lanes.
+  /** Meant to reset the TX data and quadrature dividers, but drives nothing:
+    * `main_clk_sel_core` has no reset. The dividers run whenever the main clock
+    * does, so TxClkQ's lead is `TxClkPhase` give or take whole main clock
+    * periods.
     */
   val TxClkGenRstb = Input(AsyncReset())
+
+  /** Resets the PHY test and sideband dividers and the TX clock gate. */
+  val ClkTileRstb = Input(AsyncReset())
 
   /** 100 MHz ref clock the PLLs lock to. */
   val RefClk = Input(Clock())
@@ -270,9 +274,10 @@ class ClockingTileIO extends Bundle {
   val TxClk = Output(Clock())
 }
 
-/** The clocking tile behind `ClockingTileIO`. Each PLL and the analog bypass
-  * pin feed the TX clock generator and both dividers. Controls are translated
-  * here into each macro's pins and codes.
+/** The clocking tile behind `ClockingTileIO`. Each PLL feeds the TX clock
+  * generator and both dividers; the analog bypass pin feeds the TX clock
+  * generator only. Controls are translated here into each macro's pins and
+  * codes.
   */
 class ClockingTile(implicit includeDefaultModels: Boolean = false)
     extends RawModule {
@@ -280,6 +285,8 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   // Drives no macro. Kept so the X2 enable is visible here, ready for a
   // doubler that gets an enable.
   dontTouch(io.X2En)
+  // Drives nothing until `main_clk_sel_core` has a reset.
+  dontTouch(io.TxClkGenRstb)
 
   // A PLL is off with its RDAC at zero, and `reset` holds only its digital
   // loop, so the enable drives both.
@@ -298,14 +305,14 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   enable(pll8.io, io.Pll8En, io.Pll8Cfg)
   pll8.io.Dcoarse := io.Pll8Dcoarse
   pll8.io.Dcoarseb := ~io.Pll8Dcoarse
-  io.Pll8Lock := pll8.io.lock
+  io.Pll8Lock := true.B
   io.Pll8CodeFull := pll8.io.code_full
   io.Pll8CodeInt := pll8.io.code_int
 
   val pll12 = Module(new Pll12g)
   pll12.io.clk_ref := io.RefClk
   enable(pll12.io, io.Pll12En, io.Pll12Cfg)
-  io.Pll12Lock := pll12.io.lock
+  io.Pll12Lock := true.B
   io.Pll12CodeFull := pll12.io.code_full
   io.Pll12CodeInt := pll12.io.code_int
 
@@ -335,26 +342,28 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   txClkGen.io.TxClkQDiv4PhaseSel := txClkLag(2, 1)
   txClkGen.io.TxClkQDiv4PhaseS2DSel := !txClkLag(0)
   txClkGen.io.TxClkQDiv4PhaseS2DSel_B := txClkLag(0)
-  txClkGen.io.reset := !io.TxClkGenRstb.asBool
 
   // Global delay line on the TX quadrature clock, and the TX clock gate on
   // both clocks after it.
+  val txDelayLine = Module(new GlobalDelayline)
+  txDelayLine.io.Dctrl := io.PhaseSel
+  txDelayLine.io.Vin := txClkGen.io.TxClkQ
   val txClkGate = Module(new GlobalDelaylineGate)
-  txClkGate.io.Dctrl := io.PhaseSel
-  txClkGate.io.Vin := txClkGen.io.TxClkQ
-  txClkGate.io.VinData := txClkGen.io.TxClk
-  txClkGate.io.enable := io.ClkGateEn
-  txClkGate.io.edgeSel := io.ClkGateEdgeSel
-  io.TxClkQ := txClkGate.io.Vout
-  io.TxClk := txClkGate.io.VoutData
+  txClkGate.io.TxClk := txClkGen.io.TxClk
+  txClkGate.io.TxClkQ := txDelayLine.io.Vout
+  txClkGate.io.clkEn := io.ClkGateEn
+  txClkGate.io.clkGateEdgeSel := io.ClkGateEdgeSel
+  txClkGate.io.rst := !io.ClkTileRstb.asBool
+  io.TxClkQ := txClkGate.io.TxClkQ_out
+  io.TxClk := txClkGate.io.TxClk_out
 
   // PHY test divider. Its ratio codes run /6, /8, /15, /12; the bypass select
   // is the top bit, low for the bypass pin.
   val phyTestDiv = Module(new PhyTestDivCore)
   phyTestDiv.io.PLLclk_8G := pll8.io.clk_out
   phyTestDiv.io.PLLclk_12G := pll12.io.clk_out
-  phyTestDiv.io.clk_bypass_analog := io.BypassClk
-  phyTestDiv.io.src_sel := io.PhyTestClkSrcSel
+  // The cells' `PLL_sel` is high for PLL8; the source selects are 0 for PLL8.
+  phyTestDiv.io.PLL_sel := !io.PhyTestClkSrcSel(0)
   phyTestDiv.io.clk_bypass := io.DigBypassClk
   phyTestDiv.io.sel := Cat(
     !io.PhyTestClkBypassEn,
@@ -363,14 +372,14 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
     )
   )
   phyTestDiv.io.phyTestClkEn := io.PhyTestClkEn
+  phyTestDiv.io.rst := !io.ClkTileRstb.asBool
   io.PhyTestClk := phyTestDiv.io.PhyTestClk
 
   // TX sideband divider. Its codes run /5, /10, bypass, /15.
   val sbDiv = Module(new SbDivCore)
   sbDiv.io.PLLclk_8G := pll8.io.clk_out
   sbDiv.io.PLLclk_12G := pll12.io.clk_out
-  sbDiv.io.clk_bypass_analog := io.BypassClk
-  sbDiv.io.sb_src_sel := io.SbClkSrcSel
+  sbDiv.io.PLL_sel := !io.SbClkSrcSel(0)
   sbDiv.io.clk_bypass := io.SbBypassClk
   sbDiv.io.sb_sel := Mux(
     io.SbClkBypassEn,
@@ -378,13 +387,13 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
     MuxLookup(io.SbClkDiv, 1.U(2.W))(Seq(1.U -> 0.U, 3.U -> 3.U))
   )
   sbDiv.io.sbClkEn := io.SbClkEn
+  sbDiv.io.rst := !io.ClkTileRstb.asBool
   io.SbClk := sbDiv.io.SbClk
 }
 
-// The clocking tile's macros, with the cells' module and pin names. A pin
-// marked "not on the cell yet" must be added to the cell under that name.
+// The clocking tile's macros, with the cells' module and pin names.
 
-/** Pins shared by `8gpll_top` and `12gpll_top`: ref clock, digital loop reset
+/** Pins shared by `pll8g_top` and `pll12g_top`: ref clock, digital loop reset
   * and settings, and the RDAC (zero turns the PLL off). `ClockingTile` drives
   * the reset from the enable, and the rest from registers.
   */
@@ -399,9 +408,7 @@ class PllIO extends Bundle {
   val Dbias = Input(UInt(9.W))
   val code_full = Output(UInt(20.W))
   val code_int = Output(UInt(8.W))
-  // Not on the cell yet: the PLL's output, and its lock.
   val clk_out = Output(Clock())
-  val lock = Output(Bool())
 }
 
 class Pll8gIO extends PllIO {
@@ -409,8 +416,7 @@ class Pll8gIO extends PllIO {
   val Dcoarseb = Input(UInt(6.W))
 }
 
-// The 8 GHz PLL. The cell is `8gpll_top`, which is not a name Verilog can use
-// unescaped, nor one firtool will emit, so the cell has to be renamed to this.
+// The 8 GHz PLL.
 class Pll8g(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -422,7 +428,7 @@ class Pll8g(implicit includeDefaultModels: Boolean = false)
   }
 }
 
-// The 12 GHz PLL, `12gpll_top`, renamed for the same reason.
+// The 12 GHz PLL.
 class Pll12g(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -447,14 +453,12 @@ class MainClkSelCoreIO extends Bundle {
   val TxClkQDiv4PhaseSel = Input(UInt(2.W))
   val TxClkQDiv4PhaseS2DSel = Input(Bool())
   val TxClkQDiv4PhaseS2DSel_B = Input(Bool())
-  // Not on the cell yet: the shared reset of the four TX dividers, active high.
-  val reset = Input(Bool())
   val TxClk = Output(Clock())
   val TxClkQ = Output(Clock())
 }
 
 // TX clock generator: the X2 multiplier, the UCIe main clock mux, and the
-// TX data and quadrature dividers.
+// TX data and quadrature dividers. The cell has no reset.
 class MainClkSelCore(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -466,20 +470,37 @@ class MainClkSelCore(implicit includeDefaultModels: Boolean = false)
   }
 }
 
-class GlobalDelaylineGateIO extends Bundle {
+class GlobalDelaylineIO extends Bundle {
   val Dctrl = Input(UInt(ClockingTile.phaseSelWidth.W))
   val Vin = Input(Clock())
   val Vout = Output(Clock())
-  // Not on the delay line: the TX clock gate's enable and tap select, and the
-  // TX data clock the gate also stops.
-  val enable = Input(Bool())
-  val edgeSel = Input(Bool())
-  val VinData = Input(Clock())
-  val VoutData = Output(Clock())
 }
 
-// Global delay line on TxClkQ, then the TX clock gate on both TX clocks. The
-// cell name is a placeholder.
+// Global delay line on TxClkQ: one tap per set bit of `Dctrl`.
+class GlobalDelayline(implicit includeDefaultModels: Boolean = false)
+    extends BlackBox
+    with HasBlackBoxResource {
+  val io = IO(new GlobalDelaylineIO)
+  override val desiredName = "global_delayline_v6"
+
+  if (includeDefaultModels) {
+    addResource("/vsrc/global_delayline_v6.v")
+  }
+}
+
+class GlobalDelaylineGateIO extends Bundle {
+  val TxClk = Input(Clock())
+  // TxClkQ after the global delay line.
+  val TxClkQ = Input(Clock())
+  val TxClk_out = Output(Clock())
+  val TxClkQ_out = Output(Clock())
+  val clkEn = Input(Bool())
+  val clkGateEdgeSel = Input(Bool())
+  // Active high, asynchronous.
+  val rst = Input(Bool())
+}
+
+// The TX clock gate on both TX clocks, after the global delay line.
 class GlobalDelaylineGate(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -492,19 +513,19 @@ class GlobalDelaylineGate(implicit includeDefaultModels: Boolean = false)
 }
 
 class PhyTestDivCoreIO extends Bundle {
-  // Not on the cell yet: the source mux in front of the dividers, in place of
-  // the cell's `clk_in`. `src_sel` is coded as `PhyTestClkSrcSel`.
+  // `PLL_sel` high picks PLL8.
   val PLLclk_8G = Input(Clock())
   val PLLclk_12G = Input(Clock())
-  val clk_bypass_analog = Input(Clock())
-  val src_sel = Input(UInt(2.W))
+  val PLL_sel = Input(Bool())
   val clk_bypass = Input(Clock())
   val sel = Input(UInt(3.W))
   val phyTestClkEn = Input(Bool())
+  // Active high, asynchronous.
+  val rst = Input(Bool())
   val PhyTestClk = Output(Clock())
 }
 
-// PHY test divider: source mux, dividers, ratio and bypass muxes, and gate.
+// PHY test divider: PLL mux, dividers, ratio and bypass muxes, and gate.
 class PhyTestDivCore(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -517,19 +538,19 @@ class PhyTestDivCore(implicit includeDefaultModels: Boolean = false)
 }
 
 class SbDivCoreIO extends Bundle {
-  // Not on the cell yet: the source mux, as `phytest_div_core`'s.
+  // `PLL_sel` high picks PLL8.
   val PLLclk_8G = Input(Clock())
   val PLLclk_12G = Input(Clock())
-  val clk_bypass_analog = Input(Clock())
-  val sb_src_sel = Input(UInt(2.W))
+  val PLL_sel = Input(Bool())
   val clk_bypass = Input(Clock())
   val sb_sel = Input(UInt(2.W))
   val sbClkEn = Input(Bool())
+  // Active high, asynchronous.
+  val rst = Input(Bool())
   val SbClk = Output(Clock())
 }
 
-// TX sideband divider: source mux, dividers, the ratio and bypass mux, and
-// gate.
+// TX sideband divider: PLL mux, dividers, the ratio and bypass mux, and gate.
 class SbDivCore(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -576,8 +597,8 @@ class Esd(implicit includeDefaultModels: Boolean = false)
   }
 }
 
-// Die-to-die bump ESD clamp, the delivered `D2D_ESD`. Only the protected net
-// is connected here; the physical flow connects the supplies.
+// Die-to-die bump ESD clamp, the delivered `D2D_ESD_CDM30V`. Only the
+// protected net is connected here; the physical flow connects the supplies.
 class EsdRoutable(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -585,10 +606,10 @@ class EsdRoutable(implicit includeDefaultModels: Boolean = false)
     val D2D_signal = Input(Bool())
   })
 
-  override val desiredName = "D2D_ESD"
+  override val desiredName = "D2D_ESD_CDM30V"
 
   if (includeDefaultModels) {
-    addResource("/vsrc/D2D_ESD.v")
+    addResource("/vsrc/D2D_ESD_CDM30V.v")
   }
 }
 

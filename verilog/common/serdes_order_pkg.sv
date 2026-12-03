@@ -7,11 +7,9 @@
 // sends in UI `t` is `DataIN[tree_bit_order(t)]` -- the reversal of the
 // `SERDES_STAGES` index bits -- and an RX tile deserializes through the mirror
 // image, so `dout[j]` is the bit it received in UI `tree_bit_order(j)`. The
-// digital PHY cancels that with a per-lane shuffler in front of each
-// serializer and behind each deserializer; a testbench that wires tiles up
-// directly has to stand in for those shufflers itself, which is what
-// `shuffle` is for. See `tree_ser` in `common/tx.sv` and `Phy.treeBitOrder` in
-// `phy/Phy.scala`.
+// delivered tiles send and receive in plain order, so the `TX_EDIT4_DCC` and
+// `RX_EDIT_DCC` shims cancel the trees with `shuffle`, as does a testbench
+// that wires the tile models up directly. See `tree_ser` in `common/tx.sv`.
 package ucie_serdes_order;
 
     // Reversal of the `SERDES_STAGES` index bits. Its own inverse, so the same
@@ -23,7 +21,7 @@ package ucie_serdes_order;
         end
     endfunction
 
-    // What a lane's shuffler does out of reset: `dout[i] = din[bitrev(i)]`.
+    // `dout[i] = din[bitrev(i)]`.
     // Feed it a word in the order it should appear ON THE WIRE to get the
     // `DataIN` a tile wants, and feed it a tile's `dout` to get the word back
     // in wire order.

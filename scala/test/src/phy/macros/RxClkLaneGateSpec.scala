@@ -94,14 +94,8 @@ class RxClkLaneGateHarness extends RawModule {
   lane.io.clkin := stim.clkin
   lane.io.clk_gate_en := stim.clk_gate_en
   stim.clkout := lane.io.clkout
-  lane.io.zen := false.B
-  lane.io.zctl.foreach(_ := false.B)
-  lane.io.a_en := false.B
-  lane.io.a_pc := false.B
-  lane.io.b_en := false.B
-  lane.io.b_pc := false.B
-  lane.io.sel_a := false.B
-  lane.io.vref_sel.foreach(_ := false.B)
+  lane.io.RES_ON := 0.U
+  lane.io.VREF := 0.U
 }
 
 class RxClkLaneGateSpec extends AnyFunSpec {

@@ -1,6 +1,9 @@
 `timescale 1ps/100fs
 
-module dcc #(
+// An ideal duty-cycle corrector: a 50% clock at the input's period, after
+// `T_ON`. Nothing instantiates it yet. Not named `dcc`, which is the
+// delivered corrector model in the lane tiles (`scala/resources/vsrc/dcc.v`).
+module dcc_ideal #(
     parameter real T_ON = 20000.0   // turn-on time (ps)
 )(
     input  logic clk_in,

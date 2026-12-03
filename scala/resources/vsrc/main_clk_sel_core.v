@@ -16,16 +16,11 @@
 // with it low, half a main clock period later; and its rotate select takes
 // its output a whole number of main clock periods later still. So the
 // quadrature clock lags the data clock by 2 * rotate + !S2DSel main clock
-// half cycles. `S2DSel_B` is the select's complement, which the cell's
-// transmission gates need and this model ignores.
+// half cycles, give or take whole main clock periods. `S2DSel_B` is the
+// select's complement, which the cell's transmission gates need and this model
+// ignores.
 //
-// `reset` holds all four dividers, and is not on the cell yet. It releases on
-// a rising edge of the main clock, so the data dividers, and a quadrature one
-// on falling edges, first count half a period after it, and a quadrature
-// divider on rising edges a whole period after. That is what makes the lag
-// above exact rather than a cycle out either way; the cell has to release the
-// same way, synchronized to the main clock, for its lag to be. With no main
-// clock the dividers stay held.
+// The cell has no reset; the dividers start from fixed values for simulation.
 module main_clk_sel_core(
   input PLLclk_8G,
   input PLLclk_12G,
@@ -39,7 +34,6 @@ module main_clk_sel_core(
   input [1:0] TxClkQDiv4PhaseSel,
   input TxClkQDiv4PhaseS2DSel,
   input TxClkQDiv4PhaseS2DSel_B,
-  input reset,
   output TxClk,
   output TxClkQ
 );
@@ -71,26 +65,14 @@ module main_clk_sel_core(
                   (mainClkSel == 2'd1) ? PLLclk_8G :
                   (mainClkSel == 2'd2) ? x2 : clk_bypass;
 
-  // ---- The dividers' reset, released on a rising main clock edge ----
-  reg rst_q = 1'b1;
-  always @(posedge clk_main or posedge reset) begin
-    if (reset) rst_q <= 1'b1;
-    else rst_q <= 1'b0;
-  end
-
   // ---- TX data dividers, on the main clock's falling edges ----
   // The /4's Johnson counter is {Q1, Q0}: Q0 takes !Q1 and Q1 takes Q0, so Q1
   // is Q0 a main clock period later.
   reg data_d2 = 1'b0;
   reg [1:0] data_d4 = 2'b00;
-  always @(negedge clk_main or posedge rst_q) begin
-    if (rst_q) begin
-      data_d2 <= 1'b0;
-      data_d4 <= 2'b00;
-    end else begin
-      data_d2 <= ~data_d2;
-      data_d4 <= {data_d4[0], ~data_d4[1]};
-    end
+  always @(negedge clk_main) begin
+    data_d2 <= ~data_d2;
+    data_d4 <= {data_d4[0], ~data_d4[1]};
   end
 
   // ---- TX quadrature dividers, on whichever edge `S2DSel` picks ----
@@ -98,14 +80,8 @@ module main_clk_sel_core(
   wire q4_clk = TxClkQDiv4PhaseS2DSel ? ~clk_main : clk_main;
   reg q_d2 = 1'b0;
   reg [1:0] q_d4 = 2'b00;
-  always @(posedge q2_clk or posedge rst_q) begin
-    if (rst_q) q_d2 <= 1'b0;
-    else q_d2 <= ~q_d2;
-  end
-  always @(posedge q4_clk or posedge rst_q) begin
-    if (rst_q) q_d4 <= 2'b00;
-    else q_d4 <= {q_d4[0], ~q_d4[1]};
-  end
+  always @(posedge q2_clk) q_d2 <= ~q_d2;
+  always @(posedge q4_clk) q_d4 <= {q_d4[0], ~q_d4[1]};
 
   // The rotate selects: the /2's output or its complement, a period later;
   // the /4's Q0, Q1, !Q0 or !Q1, each a period after the one before.

@@ -658,6 +658,9 @@ begin : repro
   clean = 0;
   setup_ucie();
   seed_lfsrs();
+  // `VREF` resets to mid-scale, which the eye models put at VDD/2, where the
+  // eye is narrower. Start from training's reference instead.
+  for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_rx_vref(l, 64);
 
   // 1. Every packet sent is counted. `run_lfsr` gives up after a fixed number
   // of reads, so a burst that starts late shows a partial count: all packets
@@ -674,19 +677,20 @@ begin : repro
   end
 
   // 2. The direction the coarse delay is approached from must not matter.
-  // Training sweep 1 walks the global code up and finds code 12 clean; sweep
-  // 3 comes down to 12 from 32 and finds it dirty. Either direction matters
-  // (a delay line shortened under a running clock loses an edge), or
-  // something sweep 2 leaves behind does.
+  // Training sweep 1 once walked the global code up and found a code near the
+  // eye's low edge clean; sweep 3 came down to it from higher up and
+  // found it dirty. Either direction matters (a delay line shortened under a
+  // running clock loses an edge), or something sweep 2 leaves behind does.
+  // Code 24 is that code for the models' eye (20 to 40), approached from 40.
   set_clk_en(0);
-  set_global_delay(12);
+  set_global_delay(24);
   set_clk_en(1);
   run_lfsr(`TRAIN_PACKETS);
   run_lfsr(`TRAIN_PACKETS);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, nom);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
-  $display("REPRO code 12 reached directly:   nominal errors %0d", nom);
+  $display("REPRO code 24 reached directly:   nominal errors %0d", nom);
   if (nom != 0) fails = fails + 1;
 
   // What sweeps 2 and 3 also do: set vref to the trained code and write every
@@ -697,7 +701,7 @@ begin : repro
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, nom);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
-  $display("REPRO code 12, vref 64:           nominal errors %0d", nom);
+  $display("REPRO code 24, vref 64:           nominal errors %0d", nom);
 
   set_clk_en(0);
   for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_tx_delay(l, 0);
@@ -707,22 +711,22 @@ begin : repro
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, nom);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
-  $display("REPRO code 12, vref 64 + trim 0:  nominal errors %0d", nom);
+  $display("REPRO code 24, vref 64 + trim 0:  nominal errors %0d", nom);
 
-  // Now the same code, approached downwards from 32, as sweep 3 does.
+  // Now the same code, approached downwards from 40, as sweep 3 does.
   set_clk_en(0);
-  set_global_delay(32);
+  set_global_delay(40);
   set_clk_en(1);
   run_lfsr(`TRAIN_PACKETS);
   set_clk_en(0);
-  set_global_delay(12);
+  set_global_delay(24);
   set_clk_en(1);
   run_lfsr(`TRAIN_PACKETS);
   run_lfsr(`TRAIN_PACKETS);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, nom);
   `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
-  $display("REPRO code 12 reached from 32:    nominal errors %0d", nom);
+  $display("REPRO code 24 reached from 40:    nominal errors %0d", nom);
 
   // 3. A burst sent with the RX clock gated is not received. After ungating,
   // every packet is counted again. Everything on the RX divided clock stops
@@ -814,6 +818,14 @@ end
   */
 object TestDriverItems {
   val scoring: String = """
+// The `c`-th of `n` coarse phase codes in the order a sweep visits them: the
+// even codes, then the odd. A code's low bit picks the main clock edge the
+// TxClkQ divider counts on, and the divider has no reset, so changing that
+// bit can slip it a main clock period. This order changes it once.
+function automatic integer tx_phase_sweep_code(input integer c, input integer n);
+  return c < n / 2 ? 2 * c : 2 * (c - n / 2) + 1;
+endfunction
+
 // Which framing, if any, read clean for each scored lane at the last
 // measurement: 0 nominal, 1 a UI early, 2 a UI late, 3 real bit errors,
 // 4 the lane received nothing.
@@ -1000,24 +1012,6 @@ always @(negedge `CLOCKING_TILE.ClkGateEn) main_gate_shuts = main_gate_shuts + 1
 always @(negedge `CLOCKING_TILE.PhyTestClkEn) pt_gate_shuts = pt_gate_shuts + 1;
 always @(negedge `CLOCKING_TILE.SbClkEn) sb_gate_shuts = sb_gate_shuts + 1;
 
-// Times the PHY test or TX sideband gate opened onto a divider whose PLL had
-// not locked, a picosecond after it opened.
-integer unlocked_opens = 0;
-always @(posedge `CLOCKING_TILE.PhyTestClkEn) begin
-  #1;
-  if (!`CLOCKING_TILE.PhyTestClkBypassEn &&
-      !(`CLOCKING_TILE.PhyTestClkSrcSel ? `CLOCKING_TILE.Pll12Lock
-                                        : `CLOCKING_TILE.Pll8Lock))
-    unlocked_opens = unlocked_opens + 1;
-end
-always @(posedge `CLOCKING_TILE.SbClkEn) begin
-  #1;
-  if (!`CLOCKING_TILE.SbClkBypassEn &&
-      !(`CLOCKING_TILE.SbClkSrcSel ? `CLOCKING_TILE.Pll12Lock
-                                   : `CLOCKING_TILE.Pll8Lock))
-    unlocked_opens = unlocked_opens + 1;
-end
-
 // How many times each of the PHY test and TX sideband gates has been shut
 // since the last `mark_gate_shuts` or `check_gate_shuts`, against what `what`
 // should have done.
@@ -1101,9 +1095,10 @@ endtask
 /** Coarse eye at 4 Gb/s with the quadrature the divider makes.
   *
   * 8 GHz main clock /4: TXCLK at 2 GHz, 4 Gb/s a lane. The shifter then has
-  * eight positions of 62.5 ps (a quarter UI), covering two UI. Four fine points
-  * of 14 taps (15.2 ps) on the global delay line (64 taps, about 69 ps) leave
-  * 17 ps to the next coarse position: one grid of about 15.6 ps with no gaps.
+  * eight positions of 62.5 ps (a quarter UI), covering two UI, swept in
+  * `tx_phase_sweep_code` order. Four fine points of 14 taps (about 22 ps) on
+  * the global delay line reach just past the next coarse position, so no gap is
+  * wider than a fine step.
   *
   * The main clock must stay fast, since a coarse step is half its period.
   * 4 GHz /2 gives 125 ps steps the line cannot span, skipping half of every UI.
@@ -1126,13 +1121,13 @@ begin : eye_lowrate_div
   set_main_clk(3, 2);
 
   $display("Coarse eye at 4 Gb/s, quadrature from the /4 divider");
-  $display("  8 coarse positions of 62.5 ps (a quarter UI), 4 fine of 15.2 ps");
+  $display("  8 coarse positions of 62.5 ps (a quarter UI), 4 fine of 22 ps");
 
   row = "";
   open_points = 0;
   total_points = 0;
   for (int c = 0; c < 8; c++) begin
-    set_tx_phase(c);
+    set_tx_phase(tx_phase_sweep_code(c, 8));
     for (int fi = 0; fi < 4; fi++) begin
       set_clk_en(0);
       set_global_delay(fi * 14);
@@ -1287,7 +1282,7 @@ begin : eye
     open_points = 0;
     total_points = 0;
     for (int c = 0; c < coarse_positions; c++) begin
-      set_tx_phase(c);
+      set_tx_phase(tx_phase_sweep_code(c, coarse_positions));
       for (int fi = 0; fi < `TRAIN_EYE_FINE_POINTS; fi++) begin
         set_clk_en(0);
         set_global_delay(fi * `TRAIN_EYE_FINE_STEP);
@@ -1394,12 +1389,11 @@ manual_simple();
   *
   * Both clocks move from their bypass pins onto divided PLLs, then one change
   * is made at a time. Checks:
-  *  - each clock runs at its own registers' rate, whatever TX does;
-  *  - the clock gate stops TX and nothing else;
-  *  - a PLL either clock divides follows its enable, so turning it off stops
-  *    that clock;
-  *  - an apply holds a moved clock's gate shut until its PLL locks;
-  *  - each domain still answers over MMIO, as software needs.
+  *   - each clock runs at its own registers' rate, whatever TX does;
+  *   - the clock gate stops TX and nothing else;
+  *   - a PLL either clock divides follows its enable, so turning it off stops
+  *     that clock;
+  *   - each domain still answers over MMIO, as software needs.
   * Rates and pauses (gaps far longer than any period) are read by hierarchical
   * name off the clocking tile, since the register map shows neither.
   */
@@ -1413,9 +1407,9 @@ begin : clk_src_sel
 
   // 1. Off the bypass pins in one apply: PhyTest onto PLL12 /15, the sideband
   // onto PLL8 /10, 800 MHz each. `use_internal_clk` starts PLL12 for the PHY
-  // test clock; PLL8, for the sideband, takes its own write. The apply holds
-  // both gates shut until the PLLs lock, so no reset is needed; the block is
-  // reset anyway, as bring-up does.
+  // test clock; PLL8, for the sideband, takes its own write. The PLL models
+  // run as soon as they are enabled, so no reset is needed; the block is reset
+  // anyway, as bring-up does.
   `WRITE_UCIE(regDrv, `PLL8_EN, 64'h1);
   `WRITE_UCIE(regDrv, `SB_CLK_SRC_SEL, 64'h0);
   `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h2);
@@ -1526,9 +1520,8 @@ always @(posedge `CLK_TILE.TxClk) begin
 end
 
 // Throughout: while the clock gate is open, the main clock select, the TX
-// division and the PLL under the main clock must not change, and the gate
-// opens only on a locked PLL. Each is checked 1 ps after the change, so
-// signals that change with it have settled.
+// division and the PLL under the main clock must not change. Each is checked
+// 1 ps after the change, so signals that change with it have settled.
 bit watch = 0;
 bit pll8_was = 0, pll12_was = 0, x2_was = 0;
 always @(`CLK_TILE.MainClkSel or `CLK_TILE.TxClkDiv) begin
@@ -1547,27 +1540,6 @@ always @(`CLK_TILE.Pll8En or `CLK_TILE.Pll12En or `CLK_TILE.X2En) begin
   pll8_was = `CLK_TILE.Pll8En;
   pll12_was = `CLK_TILE.Pll12En;
   x2_was = `CLK_TILE.X2En;
-end
-always @(posedge `CLK_TILE.ClkGateEn) begin
-  #1;
-  if (watch && (`CLK_TILE.MainClkSel == 2'd0 && !`CLK_TILE.Pll8Lock ||
-                `CLK_TILE.MainClkSel == 2'd1 && !`CLK_TILE.Pll12Lock ||
-                `CLK_TILE.MainClkSel == 2'd2 && !`CLK_TILE.Pll8Lock))
-    $fatal(1, "the clock gate opened on a PLL that is not locked");
-end
-// The same for the PHY test and sideband gates, while their clock is on its
-// divider.
-always @(posedge `CLK_TILE.PhyTestClkEn) begin
-  #1;
-  if (watch && !`CLK_TILE.PhyTestClkBypassEn &&
-      !(`CLK_TILE.PhyTestClkSrcSel ? `CLK_TILE.Pll12Lock : `CLK_TILE.Pll8Lock))
-    $fatal(1, "the PhyTest gate opened on a PLL that is not locked");
-end
-always @(posedge `CLK_TILE.SbClkEn) begin
-  #1;
-  if (watch && !`CLK_TILE.SbClkBypassEn &&
-      !(`CLK_TILE.SbClkSrcSel ? `CLK_TILE.Pll12Lock : `CLK_TILE.Pll8Lock))
-    $fatal(1, "the sideband gate opened on a PLL that is not locked");
 end
 
 task clear_gaps;
@@ -2669,8 +2641,8 @@ tl_long();
   * PLL dividers, between PLLs, and back, the way bring-up does.
   *
   * Covers: the gate each apply shuts across a switch; each PLL following its
-  * enable, even under a divider that uses it; waiting for lock before a gate
-  * reopens; and each register block keeping its contents.
+  * enable, even under a divider that uses it; and each register block keeping
+  * its contents.
   *
   * Each apply must shut exactly the gates of the clocks it changes. Shuts are
   * counted, since a missing gate makes a runt pulse only if the switch falls
@@ -2723,7 +2695,6 @@ begin : pll_clocking
   sb_period(p);
   check_period("TX sideband clock on its bypass pin", p, 1250.0, fails);
   pulse_mon_en = 1;
-  unlocked_opens = 0;
   mark_gate_shuts();
 
   // PHY test clock onto PLL8 / 8, starting PLL8.
@@ -2734,8 +2705,7 @@ begin : pll_clocking
   phytest_period(p);
   check_period("PHY test clock on PLL8 / 8", p, 1000.0, fails);
 
-  // TX sideband clock onto PLL12 / 15, starting PLL12 in the same apply,
-  // which keeps the sideband gate shut until it locks.
+  // TX sideband clock onto PLL12 / 15, starting PLL12 in the same apply.
   `WRITE_UCIE(regDrv, `PLL12_EN, 64'h1);
   `WRITE_UCIE(regDrv, `SB_CLK_SRC_SEL, 64'h1);
   `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h3);
@@ -2792,8 +2762,7 @@ begin : pll_clocking
   check_period("TX sideband clock on PLL8 / 10", p, 1250.0, fails);
 
   // Back onto PLL12 at the same /10, 1.2 GHz: a change of PLL alone, with
-  // PLL12 enabled in the same apply. The gate has to shut for it and stay
-  // shut until PLL12 locks, though PLL8 already has.
+  // PLL12 enabled in the same apply. The gate has to shut for it.
   `WRITE_UCIE(regDrv, `SB_CLK_SRC_SEL, 64'h1);
   `WRITE_UCIE(regDrv, `PLL12_EN, 64'h1);
   apply_clk_cfg();
@@ -2825,11 +2794,6 @@ begin : pll_clocking
   end
 
   pulse_mon_en = 0;
-  $display("Gates opened onto an unlocked PLL: %0d", unlocked_opens);
-  if (unlocked_opens != 0) begin
-    $display("FAIL: a gate opened before the PLL under it locked");
-    fails = fails + 1;
-  end
   // Under the shortest half period either clock has, 416.7 ps at PLL12 / 10,
   // and far over a runt.
   check_pulses(400.0, fails);
@@ -3027,13 +2991,15 @@ end
   )
 }
 
-/** Steps the TX quadrature clock's coarse phase at /2 off an 8 GHz main clock.
+/** Sweeps the TX quadrature clock's coarse phase at /2 off an 8 GHz main clock,
+  * as bring-up software does: the even codes, then the odd.
   *
-  * The span is four half cycles, so each step should move TXCLKQ's edge
-  * 62.5 ps earlier relative to TXCLK, modulo the 250 ps TX period. Each phase
-  * has its own apply, which restarts the TX dividers under the gate, so this
-  * also checks the restart gives the requested phase, not one a main clock
-  * period off.
+  * The span is four half cycles of 62.5 ps in the 250 ps TX period. The divider
+  * has no reset, and a code's low bit picks the main clock edge it counts on,
+  * so changing that bit can slip it a main clock period. So the check is what a
+  * sweep relies on: within each half the step is a whole main clock period, and
+  * the two halves sit half a period apart, so the four codes reach all four
+  * half cycles.
   *
   * `clkGateEdgeSel` is written first. It starts no apply; the first phase's
   * apply must take it to the tile.
@@ -3050,6 +3016,8 @@ begin : tx_phase
   real a, step;
   real lead[4];
   integer fails;
+  integer c;
+  integer order[4] = '{0, 2, 1, 3};
   fails = 0;
 
   `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
@@ -3062,20 +3030,33 @@ begin : tx_phase
     $display("FAIL: clkGateEdgeSel reached the tile without an apply");
     fails = fails + 1;
   end
-  for (int c = 0; c < 4; c++) begin
+  for (int k = 0; k < 4; k++) begin
+    c = order[k];
     set_tx_phase(c);
     #20000;
     @(posedge `CLOCKING_TILE.TxClk) a = $realtime;
     @(posedge `CLOCKING_TILE.TxClkQ) lead[c] = $realtime - a;
     $display("Phase %0d: TXCLKQ rises %0.1f ps after TXCLK", c, lead[c]);
   end
-  for (int c = 1; c < 4; c++) begin
-    step = lead[c - 1] - lead[c];
+  // Within each half, the next rotate: a whole main clock period, which is
+  // half the TX period, so either way round.
+  for (int h = 0; h < 2; h++) begin
+    step = lead[h] - lead[h + 2];
     if (step < 0.0) step = step + 250.0;
-    if (step < 61.5 || step > 63.5) begin
-      $display("FAIL: phase %0d moved TXCLKQ %0.1f ps, not 62.5", c, step);
+    if (step < 124.0 || step > 126.0) begin
+      $display("FAIL: phases %0d and %0d are %0.1f ps apart, not 125",
+               h, h + 2, step);
       fails = fails + 1;
     end
+  end
+  // Across the halves: half a main clock period, give or take whole ones.
+  step = lead[0] - lead[1];
+  while (step < 0.0) step = step + 125.0;
+  while (step >= 125.0) step = step - 125.0;
+  if (step < 61.5 || step > 63.5) begin
+    $display("FAIL: the odd phases are %0.1f ps off the even ones, not 62.5",
+             step);
+    fails = fails + 1;
   end
   if (`CLOCKING_TILE.ClkGateEdgeSel !== 1'b1) begin
     $display("FAIL: the phase's apply did not carry clkGateEdgeSel");
@@ -3377,22 +3358,15 @@ endtask
   )
 }
 
-/** The PHY test and TX sideband dividers at every odd ratio, at the PHY test
-  * divider's /6 and /12, and off the analog bypass pin.
+/** The PHY test and TX sideband dividers at every ratio, each off both PLLs.
   *
   * Neither divider has a duty cycle corrector. Odd ratios come from the cells'
   * fast dividers (a /5 is high 2 source cycles of 5, a /3 high 1 of 3), and
   * both cells invert their output. So `PhyTestClk` at /15 is high 9 of 15, and
   * `SbClk` is high 3 of 5 at /5 and 10 of 15 at /15. Even ratios end in a /2
-  * and are 50%. The analog bypass pin runs at 5 GHz, neither PLL's rate, so
-  * the right period shows the select took the pin. With both clocks on the
-  * pin and both PLLs off, an apply finishes with no PLL locked.
+  * and are 50%.
   */
 class DividerDutyTestDriver extends SVTestDriver {
-
-  /** 5 GHz, so a period off the pin is no PLL's. */
-  override def bypassHalfPeriodPs: Double = 100.0
-
   setStimulus(
     "DividerDutyTestDriver",
     """
@@ -3422,55 +3396,31 @@ begin : divider_duty
   sb_duty(hi, lo);
   check_duty("TX sideband clock, PLL12 / 15", hi, lo, 1250.0, 2.0 / 3.0, fails);
 
-  // Off the analog bypass pin, at 5 GHz: even ratios and odd ones.
-  `WRITE_UCIE(regDrv, `SB_CLK_SRC_SEL, 64'h2);
+  // Even ratios: the sideband's /10 and the PHY test clock's /8, /6 and /12,
+  // off PLL12, and the PHY test clock's /15 off PLL12 too.
   `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h2);
   apply_clk_cfg();
   `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
   sb_duty(hi, lo);
-  check_duty("TX sideband clock, analog bypass / 10", hi, lo, 2000.0, 0.5, fails);
-  `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h1);
-  apply_clk_cfg();
-  sb_duty(hi, lo);
-  check_duty("TX sideband clock, analog bypass / 5", hi, lo, 1000.0, 0.6, fails);
-  `WRITE_UCIE(regDrv, `PHY_TEST_CLK_SRC_SEL, 64'h2);
+  check_duty("TX sideband clock, PLL12 / 10", hi, lo, 833.33, 0.5, fails);
+  `WRITE_UCIE(regDrv, `PHY_TEST_CLK_SRC_SEL, 64'h1);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'h4);
   apply_clk_cfg();
   `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, analog bypass / 8", hi, lo, 1600.0, 0.5, fails);
+  check_duty("PHY test clock, PLL12 / 8", hi, lo, 666.67, 0.5, fails);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'h3);
   apply_clk_cfg();
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, analog bypass / 6", hi, lo, 1200.0, 0.5, fails);
+  check_duty("PHY test clock, PLL12 / 6", hi, lo, 500.0, 0.5, fails);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'h5);
   apply_clk_cfg();
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, analog bypass / 12", hi, lo, 2400.0, 0.5, fails);
+  check_duty("PHY test clock, PLL12 / 12", hi, lo, 1000.0, 0.5, fails);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'h6);
   apply_clk_cfg();
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, analog bypass / 15", hi, lo, 3000.0, 0.6, fails);
-
-  // Both PLLs off with both clocks on the pin, and an apply on the pin
-  // finishes with neither PLL running.
-  `WRITE_UCIE(regDrv, `PLL8_EN, 64'h0);
-  `WRITE_UCIE(regDrv, `PLL12_EN, 64'h0);
-  `WRITE_UCIE(regDrv, `X2_EN, 64'h0);
-  apply_clk_cfg();
-  if (`CLOCKING_TILE.Pll8En !== 1'b0 || `CLOCKING_TILE.Pll12En !== 1'b0) begin
-    $display("FAIL: a PLL stayed on against its enable");
-    fails = fails + 1;
-  end
-  `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h3);
-  apply_clk_cfg();
-  `EXPECT_UCIE_MSG(regDrv, `CLK_CFG_BUSY, 64'h0, "apply on the pin waited for a PLL");
-  sb_duty(hi, lo);
-  check_duty("TX sideband clock, analog bypass / 15, no PLL", hi, lo, 3000.0,
-             2.0 / 3.0, fails);
-  phytest_duty(hi, lo);
-  check_duty("PHY test clock, analog bypass / 15, no PLL", hi, lo, 3000.0, 0.6,
-             fails);
+  check_duty("PHY test clock, PLL12 / 15", hi, lo, 1250.0, 0.6, fails);
 
   if (fails != 0) $fatal(1, "%0d divider duty checks failed", fails);
 end
@@ -3482,11 +3432,10 @@ end
 /** Each RX lane's sampling-delay trim, `rxctl_<lane>_dctrl`, from its own
   * register to its own lane.
   *
-  * The behavioural RX lane ignores `Dctrl` (only the analog models use it), so
-  * this checks the wiring: each lane's thermometer code reaches only that
-  * lane's pins, reads back, and resets to zero. Each lane gets a different tap
-  * count, so a code on the wrong lane shows. The two clock lanes have no delay
-  * line and are skipped.
+  * This checks the wiring: each lane's thermometer code reaches only that
+  * lane's tile pins, reads back, and resets to zero. Each lane gets a different
+  * tap count, so a code on the wrong lane shows. The two clock lanes have no
+  * delay line and are skipped.
   */
 class RxDelayTestDriver extends SVTestDriver {
   setStimulus(
@@ -3542,8 +3491,9 @@ end
 object RxDelayTestDriver {
   private val numLanes = UcieTLParams().numLanes
 
-  /** Every `rxctl` entry with a delay line, and the lane macro it drives: the
-    * PHY's data, valid and track lanes, then PhyTest's loopback receiver.
+  /** Every `rxctl` entry with a delay line, and the lane wrapper whose tile it
+    * drives: the PHY's data, valid and track lanes, then PhyTest's loopback
+    * receiver.
     */
   val lanes: Seq[(Int, String)] =
     (0 until numLanes).map(i => i -> s"SimTop.harness.ucieTL.phy.rxdata$i") ++
@@ -3558,15 +3508,14 @@ object RxDelayTestDriver {
   def items: String = {
     val cases = lanes
       .map { case (i, path) =>
-        val pins = (31 to 0 by -1).map(b => s"$path.Dctrl_$b").mkString(", ")
-        s"    $i: rx_dctrl = {$pins};"
+        s"    $i: rx_dctrl = $path.verilogBlackBox.Dctrl;"
       }
       .mkString("\n")
     val withLine = lanes.map(_._1).mkString(", ")
     s"""
 `define RX_LANES ${numLanes + 5}
 
-// The thermometer code on one lane's `Dctrl_*` pins.
+// The thermometer code on one lane's tile `Dctrl` pins.
 function automatic [31:0] rx_dctrl(input integer lane);
   case (lane)
 $cases
@@ -3585,6 +3534,231 @@ endfunction
 function automatic integer lane_taps(input integer lane);
   lane_taps = lane % 31 + 1;
 endfunction
+"""
+  }
+}
+
+/** The duty-cycle correctors through the register block and the real lanes.
+  *
+  * `DccSpec` checks the controller against the `dcc.v` model; this checks how
+  * it is wired: each controller lane drives the corrector of the tile its
+  * registers name, the masks select tiles, `dccClkActive` sees the divided
+  * clocks, results read back, and gating the TX clock mid-calibration pauses it
+  * rather than driving a code to its end. Every tile's model has a 50% input,
+  * so a calibrated code is near 0 and the RDAC near 63.
+  *
+  * It calibrates the lanes at the ends of the controller's order: the PHY's
+  * last TX lane, PhyTest's loopback and debug TX lanes, the PHY's last RX data
+  * lane and the loopback receiver. Short searches keep a lane to about a
+  * microsecond.
+  */
+class DccRegsTestDriver extends SVTestDriver {
+  import DccRegsTestDriver._
+  setStimulus(
+    "DccRegsTestDriver",
+    s"""
+begin : dcc
+  reg [63:0] v;
+  integer fails;
+  longint t0;
+  fails = 0;
+
+  setup_ucie();
+  #20000;
+  `READ_UCIE(regDrv, `DCC_CLK_ACTIVE, v);
+  if (v !== 64'h3) begin
+    $$display("FAIL: dccClkActive %h after setup_ucie, expected both divided clocks running", v);
+    fails = fails + 1;
+  end
+
+  `WRITE_UCIE(regDrv, `DCC_CAL_SEARCH, 64'h${search.toString(16)});
+  `WRITE_UCIE(regDrv, `DCC_CAL_TIMING, 64'h${timing.toString(16)});
+  `WRITE_UCIE(regDrv, `DCC_CAL_TX_MASK, 64'h${txMask.toString(16)});
+  `WRITE_UCIE(regDrv, `DCC_CAL_RX_MASK, 64'h${rxMask.toString(16)});
+  `WRITE_UCIE(regDrv, `DCC_MODE, 64'h1);
+
+  // 1. Calibrate the masked lanes. Only one tile senses at a time, and the
+  // tiles that do are exactly the masked ones.
+  dcc_seen = 0;
+  dcc_watch = 1;
+  `WRITE_UCIE(regDrv, `DCC_CAL_START, 64'h1);
+  t0 = $$time;
+  do begin
+    #5000;
+    `READ_UCIE(regDrv, `DCC_CAL_BUSY, v);
+  end while (v[0] && $$time - t0 < 400_000_000);
+  dcc_watch = 0;
+  if (v[0]) begin
+    $$display("FAIL: still calibrating after %0d ps", $$time - t0);
+    fails = fails + 1;
+  end
+  $$display("DCC calibration took %0d ns", ($$time - t0) / 1000);
+  if (dcc_seen !== ${numDcc}'h${expected.toString(16)}) begin
+    $$display("FAIL: tiles that sensed %h, expected %h", dcc_seen, ${numDcc}'h${expected
+        .toString(16)});
+    fails = fails + 1;
+  end
+  if (dcc_multi != 0) begin
+    $$display("FAIL: %0d samples with more than one tile sensing", dcc_multi);
+    fails = fails + 1;
+  end
+  check_results(fails);
+
+  // 2. Again, with the TX clock gated partway through. The controller pauses
+  // with nothing sensing, and finishes once the clock is back.
+  `WRITE_UCIE(regDrv, `DCC_CAL_START, 64'h1);
+  #1_000_000;
+  set_clk_en(0);
+  #3_000_000;
+  `READ_UCIE(regDrv, `DCC_CLK_ACTIVE, v);
+  if (v[0] !== 1'b0) begin
+    $$display("FAIL: dccClkActive %h with the TX clock gated", v);
+    fails = fails + 1;
+  end
+  `READ_UCIE(regDrv, `DCC_CAL_BUSY, v);
+  if (v[0] !== 1'b1) begin
+    $$display("FAIL: calibration finished with the TX clock gated");
+    fails = fails + 1;
+  end
+  if (dcc_sensing() !== '0) begin
+    $$display("FAIL: tiles %h sensing with the TX clock gated", dcc_sensing());
+    fails = fails + 1;
+  end
+  set_clk_en(1);
+  t0 = $$time;
+  do begin
+    #5000;
+    `READ_UCIE(regDrv, `DCC_CAL_BUSY, v);
+  end while (v[0] && $$time - t0 < 400_000_000);
+  if (v[0]) begin
+    $$display("FAIL: still calibrating %0d ps after the clock came back", $$time - t0);
+    fails = fails + 1;
+  end
+  check_results(fails);
+
+  if (fails != 0) $$fatal(1, "%0d DCC checks failed", fails);
+end
+          """.trim,
+    moduleItems = DccRegsTestDriver.items
+  )
+}
+
+object DccRegsTestDriver {
+  import edu.berkeley.cs.uciedigital.phy.Phy
+  import edu.berkeley.cs.uciedigital.phy.macros.{
+    DccSearchParams,
+    DccTimingParams
+  }
+  import chisel3._
+  import chisel3.experimental.BundleLiterals._
+
+  private val numLanes = UcieTLParams().numLanes
+  private val phy = "SimTop.harness.ucieTL.phy"
+  private val test = "SimTop.harness.ucieTL.test"
+
+  /** The controller's lanes, in its order, by the tile each drives: every TX
+    * tile in `txctl` order then the debug lane, then the RX data tiles and the
+    * loopback receiver.
+    */
+  val tiles: Seq[String] =
+    (0 until numLanes + 4).map(l =>
+      s"$phy.${Phy.laneName("tx", l, numLanes)}"
+    ) ++
+      Seq(s"$test.txloopback", s"$test.txdebug") ++
+      (0 until numLanes + 2).map(l =>
+        s"$phy.${Phy.laneName("rx", l, numLanes)}"
+      ) :+
+      s"$test.rxloopback"
+  val numDcc = tiles.length
+  val numTx = numLanes + 6
+
+  // The PHY's last TX lane, the loopback and debug TX lanes; the last RX data
+  // lane and the loopback receiver (rxctl 20).
+  val txLanes = Seq(numLanes + 3, numLanes + 4, numLanes + 5)
+  val rxctlLanes = Seq(numLanes + 1, numLanes + 4)
+  val txMask = txLanes.map(BigInt(1) << _).sum
+  val rxMask = rxctlLanes.map(BigInt(1) << _).sum
+  // The same lanes in the controller's order.
+  val expected = (txLanes ++ Seq(numTx + numLanes + 1, numTx + numLanes + 2))
+    .map(BigInt(1) << _)
+    .sum
+
+  val search: BigInt = (new DccSearchParams)
+    .Lit(
+      _.startCode -> 0.S(8.W),
+      _.target -> 63.U,
+      _.coarse -> 8.U,
+      _.coarseEvery -> 4.U,
+      _.fineEvery -> 2.U,
+      _.settleMax -> 8.U,
+      _.avgLog2 -> 2.U,
+      _.settle -> 2.U
+    )
+    .litValue
+  val timing: BigInt = (new DccTimingParams)
+    .Lit(
+      _.halfPeriod -> 3.U,
+      _.activityWindow -> 64.U,
+      _.trackInterval -> 16.U
+    )
+    .litValue
+
+  def items: String = {
+    val sense = tiles.zipWithIndex
+      .map { case (t, i) => s"  v[$i] = $t.verilogBlackBox.sense_en;" }
+      .mkString("\n")
+    val txChecks = txLanes
+      .map(l =>
+        s"  `READ_UCIE(regDrv, `TX_DCC_RESULT + $l * `TX_DCC_RESULT_WIDTH, v); check_one(\"tx $l\", v, 1, fails);"
+      )
+      .mkString("\n")
+    val rxChecks = rxctlLanes
+      .map(l =>
+        s"  `READ_UCIE(regDrv, `RX_DCC_RESULT + $l * `RX_DCC_RESULT_WIDTH, v); check_one(\"rx $l\", v, 1, fails);"
+      )
+      .mkString("\n")
+    // One lane on each side that was not calibrated.
+    val unmasked =
+      s"  `READ_UCIE(regDrv, `TX_DCC_RESULT, v); check_one(\"tx 0\", v, 0, fails);\n" +
+        s"  `READ_UCIE(regDrv, `RX_DCC_RESULT, v); check_one(\"rx 0\", v, 0, fails);"
+    s"""
+bit dcc_watch = 0;
+bit [${numDcc - 1}:0] dcc_seen = 0;
+integer dcc_multi = 0;
+
+// Each tile's corrector `sense_en`, in the controller's lane order.
+function automatic [${numDcc - 1}:0] dcc_sensing();
+  reg [${numDcc - 1}:0] v;
+$sense
+  return v;
+endfunction
+
+always #1000 if (dcc_watch) begin
+  dcc_seen = dcc_seen | dcc_sensing();
+  if ($$countones(dcc_sensing()) > 1) dcc_multi = dcc_multi + 1;
+end
+
+// A result: code [16:9], RDAC [8:2], calibrated [1], cmp_q [0].
+task automatic check_one(input string name, input [63:0] v, input bit cal, inout integer fails);
+  automatic integer code = $$signed(v[16:9]);
+  automatic integer rdac = v[8:2];
+  $$display("DCC %s: code %0d, RDAC %0d, calibrated %0d", name, code, rdac, v[1]);
+  if (v[1] !== cal) begin
+    $$display("FAIL: %s calibrated = %0d, expected %0d", name, v[1], cal);
+    fails = fails + 1;
+  end
+  if (cal && (code > 3 || code < -3 || rdac > 65 || rdac < 61)) begin
+    $$display("FAIL: %s code %0d, RDAC %0d, expected near 0 and 63", name, code, rdac);
+    fails = fails + 1;
+  end
+endtask
+
+task automatic check_results(inout integer fails);
+  reg [63:0] v;
+$txChecks
+$rxChecks
+$unmasked
+endtask
 """
   }
 }
@@ -4144,13 +4318,13 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
     }
 
     it(
-      "should step the TX quadrature clock half a main clock period at a time using Xcelium"
+      "should reach every TX quadrature half cycle in a sweep using Xcelium"
     ) {
       implicit val p = Parameters.empty
       Utils.simulate(
         new SimTop(new TxPhaseTestDriver),
         Utils.writeXrunSimScript,
-        Utils.buildRoot / "UcieTL_should_step_the_TX_quadrature_clock_half_a_main_clock_period_at_a_time_using_Xcelium"
+        Utils.buildRoot / "UcieTL_should_reach_every_TX_quadrature_half_cycle_in_a_sweep_using_Xcelium"
       )
     }
 
@@ -4166,7 +4340,7 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
     }
 
     it(
-      "should run the PHY test and sideband dividers at their duty cycles, off a PLL or the analog bypass pin, using Xcelium"
+      "should run the PHY test and sideband dividers at their duty cycles, off both PLLs, using Xcelium"
     ) {
       implicit val p = Parameters.empty
       Utils.simulate(
@@ -4184,6 +4358,16 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
         new SimTop(new RxDelayTestDriver),
         Utils.writeXrunSimScript,
         Utils.buildRoot / "UcieTL_should_trim_each_RX_lanes_sampling_delay_from_its_own_register_using_Xcelium"
+      )
+    }
+    it(
+      "should calibrate the duty-cycle correctors through the registers using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new DccRegsTestDriver),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "UcieTL_should_calibrate_the_duty_cycle_correctors_using_Xcelium"
       )
     }
 

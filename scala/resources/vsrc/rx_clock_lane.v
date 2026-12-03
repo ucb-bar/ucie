@@ -1,40 +1,12 @@
+// Stand-in for the forwarded-clock RX tile until its cell is delivered. It
+// takes the RX data tile's (`RX_EDIT_DCC`) termination and front-end controls,
+// which only shape the analog waveform, so they have no effect here.
 module rx_clock_lane (
    input clkin,
    output clkout,
    input clk_gate_en,
-   input zen,
-   input zctl_0,
-   input zctl_1,
-   input zctl_2,
-   input zctl_3,
-   input zctl_4,
-   input zctl_5,
-   input zctl_6,
-   input zctl_7,
-   input zctl_8,
-   input zctl_9,
-   input zctl_10,
-   input zctl_11,
-   input zctl_12,
-   input zctl_13,
-   input zctl_14,
-   input zctl_15,
-   input zctl_16,
-   input zctl_17,
-   input zctl_18,
-   input zctl_19,
-   input a_en,
-   input a_pc,
-   input b_en,
-   input b_pc,
-   input sel_a,
-   input vref_sel_0,
-   input vref_sel_1,
-   input vref_sel_2,
-   input vref_sel_3,
-   input vref_sel_4,
-   input vref_sel_5,
-   input vref_sel_6
+   input [5:0] RES_ON,
+   input [7:0] VREF
 );
   // Active-high enable for the recovered clock leaving this lane. Low stops
   // the clock reaching the distribution tree, and so none of the data lanes
