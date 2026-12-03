@@ -2,14 +2,18 @@ package edu.berkeley.cs.uciedigital.phytest
 
 import chisel3._
 import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
-import edu.berkeley.cs.uciedigital.phy.macros.TxLaneCtlIO
+import edu.berkeley.cs.uciedigital.phy.macros.{
+  DccPinsIO,
+  RxDataLane,
+  TxLaneCtlIO
+}
 import chisel3.util._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
@@ -151,22 +155,23 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
   dut.io.regs.sb.rxPop := false.B
   dut.io.regs.sb.rxRst := false.B
 
-  // Tree-cancelling shufflers and an enabled driver on the loopback
-  // transmitter, so a word comes back in the order it went out.
+  // Identity shufflers, as the register file's reset values, and an enabled
+  // driver on the loopback transmitter, so a word comes back in the order it
+  // went out.
   dut.io.regs.loopbackTxctl.tile := TxLaneCtlIO.full
   for (i <- 0 until Phy.SerdesRatio) {
-    // Both tiles go through a tree, the RX one the mirror image of the TX one.
-    // Undoing it at each end puts the word on the wire in plain bit order and
-    // reads it back unchanged. This is what the register file's reset values
-    // do too.
-    dut.io.regs.loopbackTxctl.shuffler(i) := Phy.treeBitOrder(i).U
-    dut.io.regs.loopbackRxctl.shuffler(i) := Phy.treeBitOrder(i).U
+    dut.io.regs.loopbackTxctl.shuffler(i) := i.U
+    dut.io.regs.loopbackRxctl.shuffler(i) := i.U
   }
   dut.io.regs.loopbackTxctl.sample_negedge := io.txSampleNegedge
   dut.io.regs.loopbackRxctl.sample_negedge := io.rxSampleNegedge
-  dut.io.regs.loopbackRxctl.afeBypassEn := false.B
-  dut.io.regs.loopbackRxctl.afeOpCycles := 16.U
-  dut.io.regs.loopbackRxctl.afeOverlapCycles := 2.U
+  dut.io.regs.loopbackRxctl.tile.Dctrl := 0.U
+  dut.io.regs.loopbackRxctl.tile.RES_ON := 0.U
+  dut.io.regs.loopbackRxctl.tile.VREF := RxDataLane.VrefMid.U
+  // Every corrector at its reset value: no correction, sensing off.
+  dut.io.regs.loopbackTxctl.dcc := DccPinsIO.idle
+  dut.io.regs.loopbackRxctl.dcc := DccPinsIO.idle
+  dut.io.regs.txctl.dcc := DccPinsIO.idle
   // The debug lane stays off so it cannot disturb the loopback pair.
   dut.io.regs.txctl.tile := TxLaneCtlIO.off
 
@@ -216,7 +221,7 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
 
 class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.timedVerilatorSettings)
 
   val numLanes = 2
   val loopbackLane = numLanes + 2

@@ -43,6 +43,16 @@ object UcieSimBackend {
       case _ => HasSimulator.default // Verilator
     }
   }
+
+  /** For a test with its own Verilator settings: VCS under
+    * `UCIE_SIM_BACKEND=vcs`, as above, and otherwise Verilator with `settings`.
+    */
+  def orVerilator(
+      settings: svsim.verilator.Backend.CompilationSettings
+  ): HasSimulator = sys.env.get("UCIE_SIM_BACKEND") match {
+    case Some("vcs") => fromEnv
+    case _ => HasSimulator.simulators.verilator(verilatorSettings = settings)
+  }
 }
 
 package object d2dadapter {

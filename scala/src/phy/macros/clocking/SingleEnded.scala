@@ -8,19 +8,19 @@ class ClkRxIO extends Bundle {
   val Vout = Output(Clock())
 }
 
-/** Which delivered clock receiver a single-ended clock bump lands on. Both are
-  * an ESD clamp and receiver followed by a clock inverter driver, so both
-  * invert.
+/** Which delivered clock receiver a single-ended clock bump lands on. Both
+  * kinds are `clock_receiver_v2`: an ESD clamp, an AC-coupled terminated
+  * receiver and four inverter stages, so it does not invert.
   */
 sealed abstract class ClkRxKind(val cellName: String)
 
 object ClkRxKind {
 
-  /** For the high-speed bypass clock: adds duty-cycle correction. */
-  case object HighSpeed extends ClkRxKind("clock_receiver_esd_dcc")
+  /** For the high-speed bypass clock. */
+  case object HighSpeed extends ClkRxKind("clock_receiver_v2")
 
-  /** For 100 MHz to 1 GHz: no duty-cycle correction. */
-  case object LowSpeed extends ClkRxKind("clock_receiver_esd_drv_lowspeed")
+  /** For 100 MHz to 1 GHz. */
+  case object LowSpeed extends ClkRxKind("clock_receiver_v2")
 }
 
 // Port and module names match the analog IP top cell; the VDD/VSS pins are

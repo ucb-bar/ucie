@@ -2,140 +2,157 @@ package edu.berkeley.cs.uciedigital.phy.macros
 
 import chisel3._
 import chisel3.util._
+
 import edu.berkeley.cs.uciedigital.phy.Phy
 
 object RxDataLane {
 
-  /** Taps on the RX lane's local delay line, thermometer coded. Same count as
-    * the TX tile's so the two trims are programmed the same way.
+  /** Taps on the RX lane's clock delay line, thermometer coded. Same count as
+    * the TX tile's, so the two trims are programmed the same way.
     */
   val DelayTaps = 32
 
-  /** Termination control pins on the macro. */
-  val TerminationBits = 20
+  /** Termination enable pins (`RES_ON`), one leg each, to VSS. */
+  val TerminationBits = 6
 
-  /** Reference ladder select pins on the macro. */
-  val VrefBits = 7
+  /** Offset-loop DAC code pins (`VREF`). */
+  val VrefBits = 8
 
-  /** Drives the pins both RX tiles have: termination, the sampling front end,
-    * and the reference ladder. Only the delay line is the data tile's alone.
-    *
-    * The macro splits every bus into one pin per bit. Chisel names a `Vec`
-    * element `<field>_<index>`, which is that naming exactly -- so each bus is
-    * declared once as a `Vec` rather than enumerated pin by pin, and nothing
-    * has to reassemble it on the way back out.
-    */
-  private[macros] def connectFrontEnd(
-      zen: Bool,
-      zctl: Vec[Bool],
-      aEn: Bool,
-      aPc: Bool,
-      bEn: Bool,
-      bPc: Bool,
-      selA: Bool,
-      vrefSel: Vec[Bool],
-      ctl: RxLaneCtlIO
-  ): Unit = {
-    zen := ctl.zen
-    // The macro wants a thermometer code across its termination pins; the
-    // register holds how many to turn on.
-    zctl := VecInit(
-      (((1.U << ctl.zctl) - 1.U)(TerminationBits - 1, 0)).asBools
-    )
-    aEn := ctl.afe.aEn
-    aPc := ctl.afe.aPc
-    bEn := ctl.afe.bEn
-    bPc := ctl.afe.bPc
-    selA := ctl.afe.selA
-    vrefSel := VecInit(ctl.vref_sel.asBools)
-  }
+  /** `VREF` out of reset: mid-scale. */
+  val VrefMid = 1 << (VrefBits - 1)
 }
 
-class RxAfeIO extends Bundle {
-  val aEn = Bool()
-  val aPc = Bool()
-  val bEn = Bool()
-  val bPc = Bool()
-  val selA = Bool()
-}
-
+/** Front-end control of an RX tile, passed to its pins unchanged. */
 class RxLaneCtlIO extends Bundle {
 
-  /** Delay taps on the received data, thermometer coded as on the TX tile. A
-    * one enables its tap. This is the lane's local trim; it moves where in the
-    * UI this lane samples without touching any other lane. The line sits behind
-    * the lane's clock tree replica and the clock does not go through it, so
-    * more taps delay the data against the clock and sample earlier in the UI.
+  /** Delay taps on the lane's clock, after the clock tree arm and before the
+    * samplers, thermometer coded as on the TX tile: about 0.6 ps a tap. A one
+    * enables its tap; more taps sample later in the UI. This is the lane's
+    * local trim; it moves only this lane's sampling point.
     */
   val Dctrl = UInt(RxDataLane.DelayTaps.W)
-  val zen = Bool()
-  val zctl = UInt(5.W)
-  val afe = new RxAfeIO
-  val vref_sel = UInt(7.W)
+
+  /** Termination legs to VSS, one bit each. All zeros is unterminated. */
+  val RES_ON = UInt(RxDataLane.TerminationBits.W)
+
+  /** The front end's offset-loop DAC code. */
+  val VREF = UInt(RxDataLane.VrefBits.W)
 }
 
-/** One UCIe RX data tile: termination, the reference ladder, the sampling front
-  * end, a clock tree replica and a local delay line on the data, and the 1:32
-  * deserializer.
+class RxDataLaneIO extends Bundle {
+
+  /** Serial input from the bump (`D2D_RX`). */
+  val din = Input(Bool())
+
+  /** The word, the bit received first in bit 0. */
+  val dout = Output(UInt(Phy.SerdesRatio.W))
+
+  /** The tile's clock divided by 16 (`CLK16`). `dout` changes shortly after its
+    * falling edge.
+    */
+  val divclk = Output(Bool())
+
+  /** The lane's sampling clock (`CLK_IN_RX`). */
+  val clk = Input(Clock())
+
+  /** Asynchronous reset for the tile's dividers (`RESET`). High holds them at
+    * zero.
+    */
+  val rst = Input(AsyncReset())
+  val ctl = Input(new RxLaneCtlIO)
+
+  /** The tile's duty-cycle corrector. */
+  val dcc = Input(new DccPinsIO)
+
+  /** The corrector's comparator decision, asynchronous. */
+  val cmpQ = Output(Bool())
+}
+
+/** One UCIe RX data tile: termination, a front end with its own offset loop,
+  * odd and even samplers on the two clock edges, and a 1:32 deserializer, on a
+  * clock through a local delay line and a duty-cycle corrector.
   *
-  * The lane's clock comes through an arm of the clock distribution network, so
-  * the data goes through a replica of one on its way to the deserializer and
-  * arrives as late as the clock that samples it. The delay line trims what the
-  * replica and the arm do not match.
-  *
-  * This is the macro itself rather than a wrapper around it. Its buses are
-  * `Vec`s because the macro splits them into one pin per bit, and a `Vec` emits
-  * exactly that naming.
+  * The tile hands over `O_ST5<k>`, the k-th rising-edge sample, and `E_ST5<k>`,
+  * the k-th falling-edge one. Interleaving them gives the word in arrival
+  * order, bit 0 first. Which 32 bits form a word depends on when the dividers
+  * left reset and on the channel; the PHY's UI delays realign them. An odd
+  * rotation swaps which edge carries the TX's even bits.
   */
 class RxDataLane(implicit includeDefaultModels: Boolean = false)
+    extends RawModule {
+  val io = IO(new RxDataLaneIO)
+
+  val verilogBlackBox = Module(new VerilogRxDataLane)
+  val bb = verilogBlackBox.io
+  bb.D2D_RX := io.din
+  bb.CLK_IN_RX := io.clk
+  bb.RESET := io.rst
+  io.dout := VecInit(
+    (0 until Phy.SerdesRatio).map(j =>
+      if (j % 2 == 0) bb.O_ST5(j / 2) else bb.E_ST5(j / 2)
+    )
+  ).asUInt
+  io.divclk := bb.CLK16
+
+  bb.Dctrl := io.ctl.Dctrl
+  bb.RES_ON := io.ctl.RES_ON
+  bb.VREF := io.ctl.VREF
+
+  val (enN, enPB, capSel) = Dcc.decode(io.dcc.code, io.dcc.band)
+  bb.en_n := enN
+  bb.en_p_b := enPB
+  bb.cap_sel := capSel
+  bb.cap_sel_b := ~capSel
+  bb.sense_en := io.dcc.senseEn
+  bb.sense_en_b := !io.dcc.senseEn
+  bb.rdac_code := io.dcc.rdac
+  bb.cmp_swap := io.dcc.swap
+  bb.cmp_swap_b := !io.dcc.swap
+  bb.cmp_clk := io.dcc.cmpClk
+  io.cmpQ := bb.cmp_q
+}
+
+/** The delivered RX data tile, `RX_EDIT_DCC`, with port names matching its
+  * pins. Left off are the supplies (VDD, VSS), which the physical flow
+  * connects, and the internal nodes the tile brings out for probing.
+  */
+class VerilogRxDataLane(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
   val io = IO(new Bundle {
-    val din = Input(Bool())
-    // The deserializer hands over exactly what the serializer sent, so this
-    // is the link's ratio rather than a number of its own.
-    val dout = Output(Vec(Phy.SerdesRatio, Bool()))
-    val divclk = Output(Bool())
-    val clk = Input(Clock())
-    val rstb = Input(AsyncReset())
-    val Dctrl = Input(Vec(RxDataLane.DelayTaps, Bool()))
-    val zen = Input(Bool())
-    val zctl = Input(Vec(RxDataLane.TerminationBits, Bool()))
-    val a_en = Input(Bool())
-    val a_pc = Input(Bool())
-    val b_en = Input(Bool())
-    val b_pc = Input(Bool())
-    val sel_a = Input(Bool())
-    val vref_sel = Input(Vec(RxDataLane.VrefBits, Bool()))
+    val D2D_RX = Input(Bool())
+    val CLK_IN_RX = Input(Clock())
+    val RESET = Input(AsyncReset())
+    val CLK16 = Output(Bool())
+    val O_ST5 = Output(Bits((Phy.SerdesRatio / 2).W))
+    val E_ST5 = Output(Bits((Phy.SerdesRatio / 2).W))
+    val Dctrl = Input(Bits(RxDataLane.DelayTaps.W))
+    val RES_ON = Input(Bits(RxDataLane.TerminationBits.W))
+    val VREF = Input(Bits(RxDataLane.VrefBits.W))
+    val en_n = Input(Bits(Dcc.PullDownSwitches.W))
+    val en_p_b = Input(Bits(Dcc.PullUpSwitches.W))
+    val cap_sel = Input(Bits(2.W))
+    val cap_sel_b = Input(Bits(2.W))
+    val sense_en = Input(Bool())
+    val sense_en_b = Input(Bool())
+    val rdac_code = Input(Bits(Dcc.RdacWidth.W))
+    val cmp_swap = Input(Bool())
+    val cmp_swap_b = Input(Bool())
+    val cmp_clk = Input(Bool())
+    val cmp_q = Output(Bool())
   })
 
-  override val desiredName = "rx_data_lane"
+  override val desiredName = "RX_EDIT_DCC"
 
   if (includeDefaultModels) {
-    addResource("/vsrc/rx_data_lane.v")
-  }
-
-  /** Drives this lane's control pins from its control bundle. */
-  def connectCtl(ctl: RxLaneCtlIO): Unit = {
-    io.Dctrl := VecInit(ctl.Dctrl.asBools)
-    RxDataLane.connectFrontEnd(
-      io.zen,
-      io.zctl,
-      io.a_en,
-      io.a_pc,
-      io.b_en,
-      io.b_pc,
-      io.sel_a,
-      io.vref_sel,
-      ctl
-    )
+    addResource("/vsrc/RX_EDIT_DCC.v")
+    addResource("/vsrc/dcc.v")
   }
 }
 
-/** One UCIe RX clock tile: the same front end, recovering a forwarded clock
-  * rather than a word, with a gate on the clock it hands out. The cell must
-  * synchronize `clk_gate_en` to that clock, as its model does and as the TX
-  * gate does: three flops, then a clock gate cell.
+/** One forwarded-clock RX tile, a stand-in until its cell is delivered: it
+  * takes the RX data tile's termination and front-end controls, and gates the
+  * recovered clock with `clk_gate_en`. It has no delay line or corrector.
   */
 class RxClkLane(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
@@ -144,14 +161,8 @@ class RxClkLane(implicit includeDefaultModels: Boolean = false)
     val clkin = Input(Clock())
     val clkout = Output(Clock())
     val clk_gate_en = Input(Bool())
-    val zen = Input(Bool())
-    val zctl = Input(Vec(RxDataLane.TerminationBits, Bool()))
-    val a_en = Input(Bool())
-    val a_pc = Input(Bool())
-    val b_en = Input(Bool())
-    val b_pc = Input(Bool())
-    val sel_a = Input(Bool())
-    val vref_sel = Input(Vec(RxDataLane.VrefBits, Bool()))
+    val RES_ON = Input(Bits(RxDataLane.TerminationBits.W))
+    val VREF = Input(Bits(RxDataLane.VrefBits.W))
   })
 
   override val desiredName = "rx_clock_lane"
@@ -160,20 +171,9 @@ class RxClkLane(implicit includeDefaultModels: Boolean = false)
     addResource("/vsrc/rx_clock_lane.v")
   }
 
-  /** Drives this lane's control pins. A clock tile has no delay line of its
-    * own, so the bundle's `Dctrl` goes nowhere; everything else is the data
-    * tile's.
-    */
-  def connectCtl(ctl: RxLaneCtlIO): Unit =
-    RxDataLane.connectFrontEnd(
-      io.zen,
-      io.zctl,
-      io.a_en,
-      io.a_pc,
-      io.b_en,
-      io.b_pc,
-      io.sel_a,
-      io.vref_sel,
-      ctl
-    )
+  /** Drives this lane's control pins. The bundle's `Dctrl` goes nowhere. */
+  def connectCtl(ctl: RxLaneCtlIO): Unit = {
+    io.RES_ON := ctl.RES_ON
+    io.VREF := ctl.VREF
+  }
 }

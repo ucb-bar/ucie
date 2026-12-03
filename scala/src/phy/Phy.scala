@@ -53,19 +53,6 @@ object Phy {
   def rxLaneWords(rx: RxIO, numLanes: Int): Vec[UInt] =
     VecInit((0 until numLanes).map(rx.data(_)) ++ Seq(rx.valid, rx.track))
 
-  // The bit order a tile uses on the wire. The TX tile serializes through a
-  // binary tree, so the bit sent in UI `t` is `din(treeBitOrder(t))`: the five
-  // index bits reversed, giving D0 D16 D8 D24 D4 D20 ... The RX tile's tree is
-  // the mirror image, so `dout(j)` is the bit received in UI `treeBitOrder(j)`.
-  //
-  // Each lane's shuffler applies this permutation to cancel its tile's tree;
-  // both reset values do this. The mapping is its own inverse. Plain bit order
-  // makes a lane interoperable and lets the RX realign on any word boundary:
-  // after the shuffler, an offset capture is a rotation of the stream, not a
-  // scramble.
-  def treeBitOrder(t: Int): Int =
-    (0 until 5).map(b => ((t >> b) & 1) << (4 - b)).sum
-
   // Maximum `PhyRegsIO.txUiDelay` and `rxUiDelay`: two words. Enough to move
   // any word boundary to any other, plus a word of lane-to-lane skew.
   val MaxUiDelay = 2 * SerdesRatio
@@ -199,11 +186,14 @@ class PhyClkRstIO extends Bundle {
   // the first edge after the clock returns.
   val txDividerRstb = Input(AsyncReset())
   val rxDividerRstb = Input(AsyncReset())
-  // Resets only the clocking tile's TX data and quadrature dividers. They are
-  // before the TX clock gate, so this reaches no lane. An apply uses it to
-  // restart both together after a change that may upset their phase. It also
+  // Meant to reset the clocking tile's main clock dividers, which make TxClk
+  // and TxClkQ, but `main_clk_sel_core` has no reset, so it reaches nothing.
+  // An apply pulses it after a change that may upset their phase, and it
   // asserts with `txDividerRstb`.
   val txClkGenRstb = Input(AsyncReset())
+  // Resets the clocking tile's PHY test and sideband dividers and the TX clock
+  // gate. From the chip reset.
+  val clkTileRstb = Input(AsyncReset())
   // Per-direction datapath resets for logic on the TX or RX divided clock
   // (serdes handoff registers, PHY side of the async queues), not the
   // dividers. The clock keeps running, so the reset applies and releases
@@ -257,9 +247,10 @@ class PhyClkRstIO extends Bundle {
   // RX clock periods later, and only while that clock runs.
   val rxClkEn = Input(Bool())
 
-  // Per-PLL lock from the clocking tile. After a change, the register block
-  // waits for the PLL `mainClkSel` selects before opening the clocks. X2
-  // counts as locked when PLL8 is.
+  // Per-PLL lock from the clocking tile, which ties both high (the PLL cells
+  // have no lock output). After a change, the register block waits for the
+  // PLL `mainClkSel` selects before opening the clocks. X2 counts as locked
+  // when PLL8 is.
   val pll8Lock = Output(Bool())
   val pll12Lock = Output(Bool())
   // Each PLL's loop state, for observation; asynchronous to every clock here.
@@ -298,11 +289,11 @@ class PhyClkRstIO extends Bundle {
 // Combinational bit remap of a serdes word: `dout(i)` is `din(permutation(i))`.
 //
 // One sits at each TX serializer input and each RX deserializer output, so
-// software can fix a bit-order mismatch. Both reset to [[Phy.treeBitOrder]],
-// which cancels the tile's serdes tree: bit 0 is then the first bit on the
-// wire (TX) or the first received (RX). The identity permutation exposes the
-// tree order. `permutation` need not be a bijection; repeating an index
-// broadcasts that bit, which helps drive fixed patterns in bring-up.
+// software can fix a bit-order mismatch. Both reset to the identity: the lane
+// wrappers already put bit 0 first on the wire (TX) or first received (RX), so
+// an offset capture is a rotation of the stream, not a scramble.
+// `permutation` need not be a bijection; repeating an index broadcasts that
+// bit, which helps drive fixed patterns in bring-up.
 class Shuffler(width: Int) extends RawModule {
   val io = IO(new Bundle {
     val din = Input(UInt(width.W))
@@ -318,23 +309,20 @@ class TxLaneDigitalCtlIO extends Bundle {
   val tile = new TxLaneCtlIO
   val shuffler = Vec(32, UInt(5.W))
   val sample_negedge = Bool()
+  // The tile's duty-cycle corrector, from the DCC controller in the register
+  // block.
+  val dcc = new DccPinsIO
 }
 
 class RxLaneDigitalCtlIO extends Bundle {
-  // Delay taps on this lane's received data, after its clock tree replica,
-  // thermometer coded. Moves where in the UI this lane samples; more taps
-  // sample earlier. The clock lanes have no delay line, so theirs does
-  // nothing.
-  val Dctrl = UInt(RxDataLane.DelayTaps.W)
-  val zen = Bool()
-  val zctl = UInt(5.W)
-  val vref_sel = UInt(7.W)
-  val afeBypass = new RxAfeIO
-  val afeBypassEn = Bool()
-  val afeOpCycles = UInt(16.W)
-  val afeOverlapCycles = UInt(16.W)
+  // Control that goes straight out to the analog tile's pins: termination,
+  // the front end's DAC, and the clock delay line (more taps sample later).
+  // The clock lanes have no delay line, so their `Dctrl` does nothing.
+  val tile = new RxLaneCtlIO
   val shuffler = Vec(32, UInt(5.W))
   val sample_negedge = Bool()
+  // The data tile's duty-cycle corrector. The clock lanes have none.
+  val dcc = new DccPinsIO
 }
 
 class PhyRegsIO(numLanes: Int = 16) extends Bundle {
@@ -345,7 +333,7 @@ class PhyRegsIO(numLanes: Int = 16) extends Bundle {
 
   // RX CONTROL
   // Per-tile lane control, indexed like `txctl`. On the forwarded-clock lanes
-  // only the AFE settings do anything.
+  // only termination and `VREF` do anything.
   val rxctl = Input(Vec(numLanes + 4, new RxLaneDigitalCtlIO))
   // Per TX lane (indexed like `txctl`): whole-UI delay before the serializer,
   // 0 to `Phy.MaxUiDelay`. At 1, a word's last UI goes out first in the next
@@ -366,6 +354,16 @@ class PhyRegsIO(numLanes: Int = 16) extends Bundle {
   // clock arrive.
   val rxUiDelay =
     Input(Vec(Phy.numRxDataLanes(numLanes), UInt(Phy.uiDelayWidth.W)))
+
+  // DCC STATUS
+  // Each tile's duty-cycle comparator decision, straight from the tile:
+  // asynchronous. TX in `txctl` order, RX for the data lanes.
+  val txDccCmpQ = Output(Vec(Phy.numTxLanes(numLanes), Bool()))
+  val rxDccCmpQ = Output(Vec(Phy.numRxDataLanes(numLanes), Bool()))
+  // A flop toggling on each divided clock. The DCC controller watches them to
+  // tell when the lanes' clocks are gated.
+  val txDivToggle = Output(Bool())
+  val rxDivToggle = Output(Bool())
 }
 
 class PhyIO(numLanes: Int = 16) extends Bundle {
@@ -392,8 +390,9 @@ class Phy(
   val io = IO(new PhyIO(numLanes))
 
   // Single-ended clock bumps, each into a delivered clock receiver (ESD clamp
-  // and receiver in one macro, inverting). The analog bypass clock gets the
-  // high-speed one; the other three run at 1 GHz or less.
+  // and receiver in one macro, not inverting). All four are the same cell; the
+  // analog bypass clock is the high-speed one, and the other three run at
+  // 1 GHz or less.
   val bypassClkRx = Module(new ClkRx(ClkRxKind.HighSpeed))
   bypassClkRx.io.Vin := io.top.bypassClk
   val digitalBypassClkRx = Module(new ClkRx(ClkRxKind.LowSpeed))
@@ -422,6 +421,7 @@ class Phy(
   clkTile.io.ClkGateEn := io.clkRst.clkEn
   clkTile.io.ClkGateEdgeSel := io.clkRst.clkGateEdgeSel
   clkTile.io.TxClkGenRstb := io.clkRst.txClkGenRstb
+  clkTile.io.ClkTileRstb := io.clkRst.clkTileRstb
   clkTile.io.PhyTestClkBypassEn := io.clkRst.phyTestClkBypassEn
   clkTile.io.PhyTestClkEn := io.clkRst.phyTestClkEn
   clkTile.io.SbClkDiv := io.clkRst.sbClkDiv
@@ -645,21 +645,23 @@ class Phy(
       io.top.txClkN := txLane.io.dout.asClock
     }
     txLane.io.ctl := io.regs.txctl(lane).tile
+    txLane.io.dcc := io.regs.txctl(lane).dcc
+    io.regs.txDccCmpQ(lane) := txLane.io.cmpQ
+  }
+  io.regs.txDivToggle := withClockAndReset(io.clkRst.txDivClk, txDataRegRst) {
+    val t = RegInit(false.B)
+    t := !t
+    t
   }
 
   // RX Lanes
-  //
-  // RX AFE control is on the PHY test clock to ensure that it is always
-  // toggling, even when the RX forwarded clock is gated.
-  //
   val rxLaneDout = Wire(
     Vec(Phy.numRxDataLanes(numLanes), Bits(Phy.SerdesRatio.W))
   )
   withClockAndReset(io.clkRst.phyTestClk, io.clkRst.phyTestRst.asAsyncReset) {
     // Set up clocking
     val rxClkP = Module(new RxClkLane)
-    val rxClkPAfeCtl =
-      RxAfeCtl.connect(rxClkP, io.regs.rxctl(Phy.clkPLane(numLanes)))
+    rxClkP.connectCtl(io.regs.rxctl(Phy.clkPLane(numLanes)).tile)
     rxClkP.io.clk_gate_en := io.clkRst.rxClkEn
     rxClkP.io.clkin := io.top.rxClkP
     // The RX forwarded clock is a bump pair, but everything after the clock
@@ -674,8 +676,7 @@ class Phy(
     )
 
     val rxClkN = Module(new RxClkLane)
-    val rxClkNAfeCtl =
-      RxAfeCtl.connect(rxClkN, io.regs.rxctl(Phy.clkNLane(numLanes)))
+    rxClkN.connectCtl(io.regs.rxctl(Phy.clkNLane(numLanes)).tile)
     rxClkN.io.clk_gate_en := io.clkRst.rxClkEn
     rxClkN.io.clkin := io.top.rxClkN
 
@@ -685,8 +686,10 @@ class Phy(
       val laneName = Phy.laneName("rx", lane, numLanes)
 
       val rxLane = Module(new RxDataLane)
-      val rxLaneAfeCtl = RxAfeCtl.connect(rxLane, io.regs.rxctl(lane))
       rxLane.suggestName(laneName)
+      rxLane.io.ctl := io.regs.rxctl(lane).tile
+      rxLane.io.dcc := io.regs.rxctl(lane).dcc
+      io.regs.rxDccCmpQ(lane) := rxLane.io.cmpQ
       // As on TX, the bump fan-out is the one place a lane index becomes a
       // role.
       if (lane < numLanes) {
@@ -709,7 +712,8 @@ class Phy(
 
       rxLaneDout(lane) := rxShuffler.io.dout
       rxLane.io.clk := clkDist.io.rxLaneClk(lane)
-      rxLane.io.rstb := io.clkRst.rxDividerRstb
+      // The tile's divider reset is active high, `rxDividerRstb` active low.
+      rxLane.io.rst := (!io.clkRst.rxDividerRstb.asBool).asAsyncReset
     }
   }
 
@@ -734,6 +738,12 @@ class Phy(
 
   // The words the RX queues take each `rxDivClk` cycle, delayed in UI as they
   // came off the shufflers.
+  io.regs.rxDivToggle := withClockAndReset(io.clkRst.rxDivClk, rxDataRegRst) {
+    val t = RegInit(false.B)
+    t := !t
+    t
+  }
+
   val rxLaneDelayed = withClockAndReset(io.clkRst.rxDivClk, rxDataRegRst) {
     VecInit(
       (0 until Phy.numRxDataLanes(numLanes)).map(lane =>
