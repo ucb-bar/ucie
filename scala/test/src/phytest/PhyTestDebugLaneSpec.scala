@@ -50,8 +50,8 @@ class PhyTestDebugLaneHarness(
   val laneClk = RegInit(false.B)
   laneClk := !laneClk
   dut.io.debug.testTxLaneClk.foreach(_ := laneClk.asClock)
-  dut.io.debug.testTxPadClk := laneClk.asClock
-  dut.io.debug.testRxPadClk := false.B.asClock
+  dut.io.debug.txClk.foreach(_ := laneClk.asClock)
+  dut.io.debug.rxClk.foreach(_ := false.B.asClock)
   // The tile no longer brings out its own divided clock, so the harness
   // supplies the one the tester hands words over on. Like the PHY's global TX
   // divider it is held by the same reset as the lane serdes, so the two come up
@@ -65,13 +65,21 @@ class PhyTestDebugLaneHarness(
     div
   }
   dut.io.debug.txDivClk := laneDivClk.asClock
-  dut.io.debug.sbTxClk := false.B.asClock
   Seq(
-    dut.io.debug.rxDivClk,
+    dut.io.debug.sbTxClkD0,
+    dut.io.debug.sbTxClkD1,
+    dut.io.debug.sbTxDataD0,
+    dut.io.debug.sbTxDataD1
+  ).foreach(_ := false.B)
+  dut.io.debug.rxDivClk := false.B.asClock
+  Seq(
+    dut.io.debug.txClkQDiv16,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
-    dut.io.debug.refClk
-  ).foreach(_ := false.B.asClock)
+    dut.io.debug.refClk,
+    dut.io.debug.txClkDiv256,
+    dut.io.debug.rxClkDiv256
+  ).flatten.foreach(_ := false.B.asClock)
   dut.io.debug.rxDataLsb := false.B
   dut.io.debug.txDataLsb := false.B
   // The sideband tester stays in reset below, so its serializer's clock is the

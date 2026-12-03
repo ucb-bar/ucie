@@ -78,6 +78,45 @@ class PhyTestStatusSpec extends AnyFunSpec with ChiselSim {
     }
   }
 
+  describe("TxClkGater underflow") {
+
+    /** Offers the gater one queued word and waits for it to go out. */
+    def offer(c: TxClkGater, continues: Boolean, first: Boolean): Unit = {
+      c.io.in.bits.continues.poke(continues.B)
+      c.io.in.bits.first.poke(first.B)
+      c.io.in.valid.poke(true.B)
+      var waited = 0
+      while (!c.io.in.ready.peek().litToBoolean) {
+        c.clock.step()
+        waited += 1
+        assert(waited < 8, "the gater never took the word")
+      }
+      c.clock.step()
+      c.io.in.valid.poke(false.B)
+    }
+    def underflow(c: TxClkGater): Boolean = c.io.underflow.peek().litToBoolean
+
+    it("should flag a run that ran dry and went on, not one stopped early") {
+      simulate(new TxClkGater(numLanes)) { c =>
+        c.io.gate.poke(false.B)
+        c.io.idlePackets.poke(0.U)
+        c.io.in.bits.gapAfter.poke(false.B)
+        // A run that stops with more of it due, as stopping an infinite run
+        // with `txFsmRst` leaves it, then the next run.
+        offer(c, continues = true, first = true)
+        offer(c, continues = true, first = false)
+        c.clock.step(4)
+        offer(c, continues = true, first = true)
+        assert(!underflow(c), "a stopped run is not an underflow")
+        // That run's queue runs dry, and the run then goes on.
+        c.clock.step(4)
+        assert(!underflow(c), "not until the run goes on")
+        offer(c, continues = false, first = false)
+        assert(underflow(c))
+      }
+    }
+  }
+
   describe("PhyTest queue flags") {
     it("should flag an overflow only once the queue has been ready") {
       simulate(new QueueFlags) { c =>

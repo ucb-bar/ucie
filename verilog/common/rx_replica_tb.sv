@@ -195,8 +195,8 @@ module rx_replica_tb;
         rxdata_intf.rstb = 1'b0;
         #2000;
         rxdata_intf.rstb = 1'b1;
-        // The clock lane's gate passes the clock from about the fourth rising
-        // edge after it is enabled; time nothing before that.
+        // The clock lane's gate takes its enable through three flops on the RX
+        // clock, and this clock has one rising edge a period, so let it open.
         repeat (4) @(cycle);
 
         foreach (TAPS[i]) begin

@@ -106,16 +106,24 @@ class PhyTestLfsrLoopback(
   // Only the debug bumps and the tester's own lanes watch these, and this test
   // exercises neither.
   dut.io.debug.testTxLaneClk.foreach(_ := false.B.asClock)
-  dut.io.debug.testTxPadClk := false.B.asClock
-  dut.io.debug.testRxPadClk := false.B.asClock
+  dut.io.debug.txClk.foreach(_ := false.B.asClock)
+  dut.io.debug.rxClk.foreach(_ := false.B.asClock)
   dut.io.debug.txDivClk := false.B.asClock
-  dut.io.debug.sbTxClk := false.B.asClock
   Seq(
-    dut.io.debug.rxDivClk,
+    dut.io.debug.sbTxClkD0,
+    dut.io.debug.sbTxClkD1,
+    dut.io.debug.sbTxDataD0,
+    dut.io.debug.sbTxDataD1
+  ).foreach(_ := false.B)
+  dut.io.debug.rxDivClk := false.B.asClock
+  Seq(
+    dut.io.debug.txClkQDiv16,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
-    dut.io.debug.refClk
-  ).foreach(_ := false.B.asClock)
+    dut.io.debug.refClk,
+    dut.io.debug.txClkDiv256,
+    dut.io.debug.rxClkDiv256
+  ).flatten.foreach(_ := false.B.asClock)
   dut.io.debug.rxDataLsb := false.B
   dut.io.debug.txDataLsb := false.B
   // The sideband tester is never sent anything, so its serializer's clock is
@@ -389,7 +397,8 @@ class PhyTestFramingSpec extends AnyFunSpec with ChiselSim {
       // word after it.
       for (glitch <- Seq(BigInt(1) << 8, BigInt(3) << 30)) {
         withClue(f"glitch $glitch%08x: ") {
-          val r = run(dataDelay = false, alignedValid, threshold = 4, glitch = glitch)
+          val r =
+            run(dataDelay = false, alignedValid, threshold = 4, glitch = glitch)
           assert(r.frameOffset == 0)
           assertClean(r)
         }
@@ -407,6 +416,28 @@ class PhyTestFramingSpec extends AnyFunSpec with ChiselSim {
           )
           assert(r.frameOffset == 8)
           assert(r.errors(PhyTest.NominalFraming)(0) > 0)
+        }
+      }
+    }
+
+    it("should frame on the valid lane for a select code past track") {
+      // The TX sends valid on no extra lane for these codes, so the RX must
+      // frame on the valid lane. A run straddling two words checks that both
+      // words come from that lane.
+      val codes = Phy.trackValidLaneSel(numLanes) + 1 until
+        (1 << Phy.validLaneSelWidth(numLanes))
+      assert(codes.nonEmpty)
+      for (code <- codes) {
+        withClue(s"code $code: ") {
+          val r = run(
+            dataDelay = false,
+            alignedValid,
+            validLaneSel = code,
+            linkDelay = 30,
+            threshold = 4
+          )
+          assert(r.frameOffset == 30)
+          assertClean(r)
         }
       }
     }

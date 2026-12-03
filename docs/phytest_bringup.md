@@ -37,7 +37,7 @@ Iris repository.
 | **Chip clock** | SoC clock. | Fixed | `UcieClkRegs` and the bus side of the register port. |
 | **PHY test clock** `PhyTestClk` | `digitalBypassClk` pin (≤ 1.1 GHz per the figure), or PLL8 or PLL12 ÷6, 8, 12 or 15. Nominal ~1 GHz. | `phyTestClkBypassEn`, `phyTestClkSrcSel`, `phyTestClkDiv` (applied); gate `phyTestClkEn` | `UcieTLRegs` (PhyTest, lane-control and debug registers); `PhyTest`; the duty-cycle corrector controller (section 6.9); the sideband tester's registers. |
 | **TX sideband clock** `SbClk` | `sidebandBypassClk` pin (800 MHz), or PLL8 or PLL12 ÷5, 10 or 15. 800 MHz is PLL8/10 or PLL12/15. | `sbClkBypassEn`, `sbClkSrcSel`, `sbClkDiv` (applied); gate `sbClkEn` | `UcieController` (UCIe digital stack, its registers, its end of the mainband queues); every sideband serializer. |
-| **UCIe main clock** | Analog bypass pin `bypassClk` (≤ 16 GHz), PLL8 (8 GHz), PLL12 (12 GHz), or PLL8 X2 (16 GHz). | `mainClkSel` (applied) | Only the TX data and quadrature dividers. It has no gate. The TX gate (`clkEn`) is after the global delay line. |
+| **UCIe main clock** | Analog bypass pin `bypassClk` (≤ 16 GHz), PLL8 (8 GHz), PLL12 (12 GHz), or PLL8 X2 (16 GHz). | `mainClkSel` (applied) | Only the main clock dividers. It has no gate. The TX gate (`clkEn`) is after the global delay line. |
 | **TX data clock** `TxClk` | Main clock ÷1, 2 or 4, then the TX gate. | `txClkDiv` (applied); gate `clkEn` | TX data, valid and track lanes; PhyTest's TX debug, loopback TX and loopback RX lanes; the global TX ÷16. |
 | **TX quadrature clock** `TxClkQ` | `TxClk` advanced by `txClkPhase` main-clock half-cycles, then the global delay line (a fixed delay plus 64 thermometer taps, under 2 ps each), then the TX gate. | `txClkPhase`, `clkPhaseSel` (applied); gate `clkEn` with `clkGateEdgeSel` (applied) | The two forwarded-clock TX lanes; the RX clock tree when `rxClkFromTxQ` = 1. |
 | **TX divided clock** `txDivClk` | `TxClk` ÷16. | Follows `TxClk` | TX word hand-off to the tiles; PHY end of every TX queue; TX underflow flags. |
@@ -64,15 +64,15 @@ UCIe port has its own seven, PLLs included.
 | Macro | What it does |
 |---|---|
 | `pll8g_top`, `pll12g_top` | ×80 and ×120 from `refClk`. `pll8En`/`pll12En` = 0 sets the RDAC (`Dbias`) to 0, which turns the PLL off, and holds its digital loop in reset. |
-| `main_clk_sel_core` | Main clock mux, X2 doubler (always on with PLL8), and the `TxClk` and `TxClkQ` dividers with `TxClkQ`'s coarse phase. |
+| `main_clk_sel_core` | Main clock mux, X2 doubler (always on with PLL8), and the main clock dividers, which make `TxClk` and `TxClkQ`, with `TxClkQ`'s coarse phase. |
 | `global_delayline_v6` | Global delay line on `TxClkQ`. |
 | `global_delayline_gate` | The TX gate on both clocks, `TxClkQ` after the delay line. |
 | `phytest_div_core` | PLL mux, ÷6/÷8/÷12/÷15, bypass mux, gate. |
 | `sb_div_core` | PLL mux, one mux for ÷5/÷10/÷15 and bypass, gate. |
 
 **Silicon caveats.**
-- `main_clk_sel_core` has no reset, so `txClkGenRstb` reaches nothing. The TX data and quadrature
-  dividers run whenever the main clock does, so `TxClkQ`'s lead is `txClkPhase` give or take whole
+- `main_clk_sel_core` has no reset, so `txClkGenRstb` reaches nothing. The main clock dividers run
+  whenever the main clock does, so `TxClkQ`'s lead is `txClkPhase` give or take whole
   main-clock periods. `txClkPhase`'s low bit picks the edge the `TxClkQ` divider counts on, and
   changing it can slip that divider a period, so sweep the even codes, then the odd. Every code
   is then reached; which phase each gives is only known by measuring.
@@ -89,7 +89,7 @@ UCIe port has its own seven, PLLs included.
 **Gates.** All three gates park their clock: the TX gate low, the PHY test and sideband gates high.
 - **TX gate (`clkEn`).** Safe to write at any time. A change takes effect 6–7 TxClk periods later,
   and only while TxClk runs. It never cuts a pulse short, and TxClkQ stops and starts on the pulse
-  that matches TxClk's, at any lag. The TX dividers keep running while the gate is shut, and every
+  that matches TxClk's, at any lag. The main clock dividers keep running while the gate is shut, and every
   TX mux, divider and delay code is before it.
   - On silicon, a flop's clock-to-output plus the clock gate cell's setup must fit in one TX clock
     period at the slowest corner. The cell designer's timing signs this off.
@@ -140,7 +140,7 @@ apply sequencer (section 1.4) does this.
 9 of 15 source cycles. `SbClk` is high 3 of 5 at ÷5 and 10 of 15 at ÷15, so 800 MHz from PLL12 is
 67/33. The PHY test and sideband dividers free-run; only the chip reset resets them.
 
-**TX dividers.** The `TxClk` and `TxClkQ` dividers have no reset, so `txClkGenRstb`, which every
+**Main clock dividers.** The `TxClk` and `TxClkQ` dividers have no reset, so `txClkGenRstb`, which every
 apply that changes TX clocking pulses (section 1.4), reaches nothing. `TxClkQ`'s lead is
 `txClkPhase` give or take whole main-clock periods.
 
@@ -173,7 +173,7 @@ nothing.
 If the PHY test clock is slower, words drop silently and read as bit errors. Two sticky flags record
 it, and the datapath reset clears both:
 - `UCIE_TX_TEST_FIFO_UNDERFLOW`: the TX queue ran empty mid-run, after a word that said more of
-  the run followed.
+  the run followed, and the run then went on. A run stopped early by `txFsmRst` doesn't set it.
 - `UCIE_RX_TEST_FIFO_OVERFLOW`: the RX queue overflowed.
 
 If the next data word isn't queued in time, `TxClkGater` sends an idle word instead. With the
@@ -213,12 +213,14 @@ PLL enable, mux select or gate enable.
 
 An apply runs these steps:
 1. Shut the TX gate. Shut the PHY test or sideband gate only if this apply changes something under
-   it and `clkCfgGatePhyTest`/`clkCfgGateSb` allows it (both reset to 1). Drop any earlier
-   `UCIE_CLK_CFG_UNGATE_REQ`.
+   it and `clkCfgGatePhyTest`/`clkCfgGateSb` allows it (both reset to 1). Under it means that
+   clock's source or divider, or the PLL it divides: that PLL's enable, loop settings, RDAC code or
+   `Dcoarse`. Drop any earlier `UCIE_CLK_CFG_UNGATE_REQ`.
 2. Wait `UCIE_CLK_CFG_GATE_DWELL` chip cycles (reset 32).
-3. Copy the shadows into the live registers, and hold the TX data and quadrature dividers in reset.
-4. Wait for the ungate condition.
-5. Release the TX dividers, and wait 4 cycles.
+3. Copy the shadows into the live registers, and assert `txClkGenRstb` (meant for the main clock dividers; it reaches nothing, section 1.2).
+4. Wait for the ungate condition. After a change to the settings of a PLL that stays on, this
+   takes at least `UCIE_CLK_CFG_GATE_DWELL` cycles, so a lock the change upsets is seen.
+5. Release `txClkGenRstb`, and wait 4 cycles.
 6. Reopen the gates.
 7. Wait `UCIE_CLK_CFG_GATE_DWELL` more cycles, then clear `UCIE_CLK_CFG_BUSY`.
 
@@ -236,7 +238,7 @@ before the apply. Otherwise that clock can change under an open gate.
 
 **Phase auto-apply** (`UCIE_CLK_PHASE_AUTO_APPLY`, reset 0). With it on, a write to `txClkPhase` or
 `clkPhaseSel` starts its own apply. That apply shuts only the TX gate, moves only those two and
-`clkGateEdgeSel`, resets the TX dividers only if `txClkPhase` changed, and skips step 4. Turning it
+`clkGateEdgeSel`, pulses `txClkGenRstb` only if `txClkPhase` changed (it reaches nothing, section 1.2), and skips step 4. Turning it
 on applies any phase or delay already written. A full apply drops the UCIe controller's clocks-ready
 status while it runs; a phase apply doesn't. So use auto-apply to move the phase under a running
 controller. Write `clkGateEdgeSel` before the phase or delay code, so the gate never opens or shuts
@@ -246,7 +248,7 @@ with one new and the other old.
 
 | Value | Condition |
 |---|---|
-| 0, `pllLock` (reset) | Lock from every PLL that a reopened clock now divides. The bypass pin counts as locked. |
+| 0, `pllLock` (reset) | Lock from every PLL that a reopened clock now divides. The bypass pin counts as locked, and so does a PLL that is off under the PHY test or sideband clock, whose gate stays shut. |
 | 1, `mmio` | Wait for `UCIE_CLK_CFG_UNGATE_REQ`. |
 | 2, `delay` | `UCIE_CLK_CFG_UNGATE_DELAY` chip cycles; reset value 1024. |
 | 3 | No source. Acts as `mmio`. |
@@ -254,9 +256,15 @@ with one new and the other old.
 Writing `UCIE_CLK_CFG_UNGATE_REQ` during step 4 ends the wait, whatever the source.
 
 **PLL enables** are exactly what was applied. Turning off a PLL that the PHY test or sideband clock
-divides stops that clock with its gate open. That is allowed, for example to stop a PLL while
-keeping the mux on it. While that clock is stopped, don't touch its register window (section 3).
-Enable the PLL again with an apply. A reopened gate waits for lock under the `pllLock` source.
+divides stops that clock. That is allowed, for example to stop a PLL while keeping the mux on it.
+- The apply that turns it off shuts that clock's gate first, while the clock still runs. The gate
+  stays shut while the PLL is off. A gate takes its enable on the clock it gates, so one left
+  open on a stopped clock would pass the first edges of the PLL starting again.
+- The apply that turns it back on, or retunes it, keeps the gate shut until the PLL is locked
+  (step 4). So software can use the window as soon as `UCIE_CLK_CFG_BUSY` = 0.
+- While that clock is stopped, don't touch its register window (section 3).
+- A clock that stops on its own (a PLL losing lock, a bypass pin going quiet) stops with its gate
+  open. Before using its domain again, write `UCIE_RST` = 1 and then 0 once the clock runs.
 
 **Gate enables and the FSM.** `clkEn`, `phyTestClkEn` and `sbClkEn` hold what software wrote. The
 gate gets the register AND NOT the apply's hold. An apply holds `clkEn` (and `phyTestClkEn` or
@@ -395,7 +403,7 @@ So with nothing written, the block needs three board clocks: `bypassClk`, `digit
 | `txValid`, `rxValid` | 0 | No valid until written. `setup_ucie` writes `0x0F0F0F0F` to both. |
 | `txUiDelay_*`, `rxUiDelay_*` | 0 | No lane delayed. The deserializers use their own word boundary until `align_rx_words` measures the partner's. |
 | `rxValidStartThreshold` | 1 | Recording starts on the first set bit on valid. Raise it to 4 (the first run of `0x0F0F0F0F`) if a lone bit on an idle valid lane frames runs. |
-| `txLfsrSeed_*`, `rxLfsrSeed_*` | `0x8123456789abcdef` + lane × `0x1111` | A distinct stream per lane, so adjacent lanes differ. TX and RX reset to the same seeds, so a loopback scores clean without seeding. Bit 63 is the first UI sent. It is set, so the loopback lane frames a seeded run exactly (step 6). |
+| `txLfsrSeed_*`, `rxLfsrSeed_*` | `0x8123456789abcdef` + lane × `0x1111` | A distinct stream per lane, so adjacent lanes differ. TX and RX reset to the same seeds, so a loopback scores clean without seeding. The LFSRs reset to them too, so a run started straight out of reset sends them. Bit 63 is the first UI sent. It is set, so the loopback lane frames a seeded run exactly (step 6). |
 | `controllerSel` / `mainbandMode` / `sidebandMode` | PhyTest / manual / manual | |
 | `txValidLaneSel` / `rxValidLaneSel` | 16 | The dedicated valid lane. |
 
@@ -409,7 +417,8 @@ Do these steps in order. Section 3 explains why steps 1-3 must not touch base + 
 3. **Check that the PHY test clock runs:** `UCIE_CLK_METER_PHY_TEST` reads nonzero (section 1.6).
    For a PLL, also check `UCIE_CLK_CFG_BUSY` = 0 and the lock bit in `UCIE_PLL_LOCK_OBSERVED`.
 4. **Write `UCIE_RST` = 0.** The PHY test and sideband domains leave reset after 3 edges of their
-   own clocks. The dividers leave reset with no clock, so they are in phase.
+   own clocks. The TX dividers may not be in phase yet if the TX gate was open (limitation 20).
+   Step 6 realigns them.
 5. **First access to the PHY test domain:** one read of `UCIE_TX_TEST_STATE`, which should be 0.
 6. **Program the lanes** (`setup_ucie`, section 4 step 4). For reset, what matters is that it gates
    both clocks, asserts and releases `ucieRst` (which restarts every divider with no clock), turns
@@ -435,11 +444,12 @@ Do these steps in order. Section 3 explains why steps 1-3 must not touch base + 
 |---|---|---|
 | Any access to the PhyTest or controller registers before `ucieRst` = 0, or while that domain's clock is stopped | The access never completes. The register port and the bus behind it hang (section 3). | Chip reset only. |
 | `ucieRst` = 0 with `clkEn` or `rxClkEn` = 1, or a divider reset released with its clock running | Dividers start on arbitrary edges. Lanes hand words over at the wrong time or a UI off. | `set_clk_en(0)`, `set_rx_clk_en(0)`, `reset_dividers`, then turn both clocks back on. |
+| `ucieRst` or `txDividerRst` = 1 by hand within `UCIE_CLK_CFG_GATE_DWELL` chip cycles of `clkEn` = 0 | The TX gate may still be open, so TxClk reaches the lane dividers as they leave reset. Lanes can end up a UI apart (limitation 20). | `reset_dividers`, which waits for the gate. |
 | A TX `Dctrl` change with `clkEn` = 1, or a `clkPhaseSel` or `txClkPhase` change in manual mode with `clkEn` = 1 | The delay line moves under an edge. A tile divider can lose a count, and its lane stays a UI off. | `reset_dividers` with both clocks gated. |
 | A select change without `reset_datapath` | A select that changes on an edge can corrupt queue pointers. | `reset_datapath`. |
 | `txExecute` before the receiver was reset | The receiver frames on the first run of valid it sees, possibly mid-burst, so every lane reads ~50%. | Reset the receiver's FSM, then start TX again. |
 | A pattern SRAM write after a run with no `txFsmRst` first | The write is dropped; the FSM is `done`, not `idle`. | `txFsmRst`, then load. |
-| A PLL that a running PHY test or sideband clock divides, turned off | That clock stops with its gate open. Its register window then hangs. | Enable the PLL and apply. Don't touch the window until its meter is nonzero. |
+| A PLL that a running PHY test or sideband clock divides, turned off | That clock stops behind its gate. Its register window then hangs. | Enable the PLL and apply. The apply holds the gate until the PLL locks (section 1.4). |
 | `reset_ucie` from one agent while another agent uses PhyTest | Deadlock (section 3). | Chip reset. |
 
 ---
@@ -711,7 +721,8 @@ setup_ucie(base);
 
 `setup_ucie`:
 - Gates both clocks (`clkEn` = `rxClkEn` = 0), then runs `reset_ucie`. The UCIe reset holds and
-  releases every divider with no clock, so they start in phase.
+  releases every divider with no clock, so they start in phase. `reset_ucie` also realigns the TX
+  dividers after the reset (limitation 20).
 - Writes `UCIE_ENABLE_TX_CTL` (every main driver segment on, EQ off, no delay) to `txctl_0..20`:
   data, valid, track, both forwarded-clock lanes, and the loopback TX lane.
 - Writes `resOn` = `UCIE_RX_TERMINATION` (every termination leg) to `rxctl_0..20`.
@@ -963,7 +974,7 @@ same with time bounds.
 | Symptom | Cause |
 |---|---|
 | `UCIE_SB_TX_BUSY` never clears | No sideband clock at the sender: `UCIE_CLK_METER_SB` reads 0 (step 2). |
-| Nothing arrives | No sideband clock at the receiver. Check the partner's `sbTxClk` on an observation bump (`UCIE_DEBUG_MUX_SEL` = 0) and the bump wiring. Check `UCIE_SIDEBAND_MODE` = manual on both dies; other modes hold the tester in reset. |
+| Nothing arrives | No sideband clock at the receiver. Check the partner's `sbTxClkD0` on an observation bump (`UCIE_DEBUG_MUX_SEL` = 0): its sideband clock driver's first half-rate bit, high while the clock runs. Check the bump wiring. Check `UCIE_SIDEBAND_MODE` = manual on both dies; other modes hold the tester in reset. |
 | Packet shifted or corrupted | The receiver started mid-packet after a partner reset. `UCIE_SB_RX_RST` realigns it. If it persists, scope the sideband clock and data bumps. |
 
 ### Step 11: the gated forwarded clock
@@ -1105,9 +1116,9 @@ Check which numbering a register uses.
 | Test lane (`UCIE_NUM_TEST_LANES` = numLanes + 3) | 0-15 | 16 `UCIE_VALID_LANE` | 17 `UCIE_TRACK_LANE` | **18** `UCIE_LOOPBACK_LANE` | seeds, error counts, `txInjectLane`, `rxTriggerLaneMask`, `rxDataLane`, the pattern and capture SRAMs |
 | Valid-lane select code | 0-15 | 16 (default) | 17 | | `txValidLaneSel`, `rxValidLaneSel` |
 
-Nothing checks a lane index against the last lane. Out of range:
-- `rxValidLaneSel` 18-31 frames on data lane 0.
-- `txValidLaneSel` 18-31 sends valid on no extra lane.
+Codes past the last lane do this:
+- `txValidLaneSel` 18-31 sends valid on no extra lane, only the valid lane.
+- `rxValidLaneSel` 18-31 frames on the valid lane, to match.
 - `txInjectLane` 19-31 uses up the strobe and flips nothing.
 - `rxErrPosLane`, `rxErrClassLane` and `rxDataLane` past the end read 0.
 - In C, a per-lane offset one past the end is the next register. For example
@@ -1183,7 +1194,7 @@ they add no cycle, only mux depth inside the half packet clock between the queue
 | `UCIE_RX_LANE_FIXED`, `UCIE_RX_LANE_INVERT`, `UCIE_RX_FIXED_WORD` | Per test lane, score against `rxFixedWord` or the inverted reference, at all three framings. Applies under `rxSelfSync`. Ignored under `rxManualCheck` and for valid. | Matching the partner's `txLane*`. |
 | `UCIE_RX_BURST_MODE` | Skips idle packets between bursts (below). | With TX bursts. |
 | `UCIE_RX_MONITOR` | Keeps the RX FSM running under `tl`. | Capturing TileLink traffic. |
-| `UCIE_RX_PACKETS_RECEIVED`, `UCIE_RX_BIT_ERRORS(_EARLY/_LATE)` + l·`_WIDTH`, `UCIE_RX_SIGNATURE` | Counts and scores. Early/late: the same capture framed ±1 UI. Signature: a MISR over counted packets, modelled by `PhyTest.signatureNext`. Counts saturate. | Read under `UCIE_RX_PAUSE_COUNTERS`, which freezes them all together. |
+| `UCIE_RX_PACKETS_RECEIVED`, `UCIE_RX_BIT_ERRORS(_EARLY/_LATE)` + l·`_WIDTH`, `UCIE_RX_SIGNATURE` | Counts and scores. Early/late: the same capture framed ±1 UI. Signature: a MISR over counted packets, modelled by `PhyTest.signatureNext`. Counts saturate. Only the current target's lanes count: data, valid and track on the mainband, the loopback lane in loopback. The RX reads the other target's lanes as zero, in the signature and the capture SRAM too. | Read under `UCIE_RX_PAUSE_COUNTERS`, which freezes them all together. |
 | `UCIE_RX_LANE_ERRORED`; `UCIE_RX_ERR_POS_LANE`, `UCIE_RX_ERR_POS_MASK` | Sticky (below). Cleared by `rxFsmRst`; not paused. | One read screens every lane. Repeat errors on one UI: a serdes phase. |
 | `UCIE_RX_ERR_CLASS_LANE`; `UCIE_RX_ERR_RISE_ONE`, `_RISE_ZERO`, `_FALL_ONE`, `_FALL_ZERO` | The error classes (below). | Duty cycle and comparator phase (edge) vs threshold offset (value). |
 | Capture: `UCIE_RX_CAPTURE_MODE` (first or error), `UCIE_RX_CAPTURE_START`, `UCIE_RX_CAPTURE_POST_TRIGGER`, `UCIE_RX_TRIGGER_LANE_MASK`, `UCIE_RX_CAPTURE_TRIGGERED`, `UCIE_RX_CAPTURE_TRIGGER_PACKET`; readout `UCIE_RX_DATA_LANE`, `UCIE_RX_DATA_OFFSET`, `UCIE_RX_DATA_CHUNK` (32 bits) | `UCIE_SRAM_PACKETS` packets per lane. Error mode keeps a window around the first error on an unmasked lane. | Bit-level debug. Mask lanes not carrying their pattern, or they trigger on the first packet. Keep `rxCapturePostTrigger` below `UCIE_SRAM_PACKETS`, or the trigger packet is overwritten. `rxCaptureStart` is 32 bits: packets past 2^32 can't be targeted. |
@@ -1203,7 +1214,8 @@ mode takes valid from pattern SRAM slot 16 instead.
 
 **End of a run.** The RX frames once per run and then never watches valid for the end. Every word
 after the start is a packet, until `rxPacketsToReceive` packets in finite mode, or forever in
-infinite mode. So the run length is set by the packet count, not by valid going low. In burst mode
+infinite mode. So the run length is set by the packet count, not by valid going low. Words after
+the count are not counted, scored, captured or signed. In burst mode
 (`rxBurstMode` = 1), each packet whose valid word is closer to 0 than to `rxValid` is skipped: not
 counted, scored, captured or signed. The run still ends only at the count. After a finite TX run, an
 infinite RX keeps scoring the idle words as errors.
@@ -1239,7 +1251,8 @@ Caveats:
 **Error positions and lanes.** `rxErrPosMask` has a bit per packet UI, set once a nominal error hits
 that UI on lane `rxErrPosLane`. `rxLaneErrored` has a bit per lane, set at that lane's first
 nominal error. It holds the same information as "this lane's count is nonzero", in one read instead
-of 19, and it isn't frozen by `rxPauseCounters`. Only the current target's lanes collect bits.
+of 19, and it isn't frozen by `rxPauseCounters`. As with the counts, only the current target's lanes
+collect bits.
 
 **Error classes.** For the one lane `rxErrClassLane` names, four counters split its nominal errors
 two ways:
@@ -1276,7 +1289,7 @@ cell as is, and what the silicon delay line does with one is not known.
 | Register | What it does |
 |---|---|
 | `UCIE_DEBUG_DRIVERCTL` + 8·i | Pad drivers for the `mux0` and `mux1` bumps: `{pu[6], pd[6], en, en_b}`. On: `UCIE_ENABLE_DRIVER_CTL`. Off: `UCIE_DISABLE_DRIVER_CTL` (0x1). `enable_debug_drivers` sets both and the TX debug lane. Off out of reset and after `setup_ucie`. |
-| `UCIE_DEBUG_MUX_SEL` + 8·i | What bump `mux`i watches, each through its own 16:1 mux (`PhyTest.DebugMuxInputs`): 0 `sbTxClk`, 1 `txDivClk`, 2 `rxDivClk`, 3 `digitalBypassClk`, 4 `sidebandBypassClk`, 5 `refClk`, 6 bit 0 of RX data lane 0 before the shuffler, 7 bit 0 into TX data lane 0's serializer after the shuffler, 8 the full-rate TX clock, 9 the forwarded RX clock (`UCIE_DEBUG_MUX_SB_TX_CLK` to `UCIE_DEBUG_MUX_TEST_RX_PAD_CLK`). 10-15 give a constant 0. |
+| `UCIE_DEBUG_MUX_SEL` + 8·i | What bump `mux`i watches, each through its own 16:1 mux (`PhyTest.DebugMuxInputs`): 0 and 1 the two half-rate bits the sideband TX clock's driver serializes (`d0`, `d1`), 2 and 3 the same for sideband TX data, 4 the quadrature TX clock ÷16, 5 `txDivClk`, 6 `rxDivClk`, 7 `digitalBypassClk`, 8 `sidebandBypassClk`, 9 `refClk` (each after its clock receiver), 10 bit 0 of RX data lane 0 before the shuffler, 11 bit 0 into TX data lane 0's serializer after the shuffler, 12 the full-rate TX clock, 13 the RX clock, 14 and 15 the TX and RX clocks ÷256 (`UCIE_DEBUG_MUX_SB_TX_CLK_D0` to `UCIE_DEBUG_MUX_RX_CLK_DIV256`). |
 | TX debug lane: `UCIE_DEBUG_TXCTL_TILE`, `UCIE_DEBUG_TXCTL_SHUFFLER`, `UCIE_DEBUG_TXCTL_SAMPLE_NEGEDGE`, `UCIE_DEBUG_TX_TEST_MODE`, `_DATA_MODE`, `_LFSR_SEED`, `_FSM_RST`, `_EXECUTE`, `_MANUAL_REPEAT_PERIOD`, `_PACKETS_TO_SEND`, `UCIE_DEBUG_DATA` (16 × 64 bits = 32 packets, low half first), `UCIE_DEBUG_TX_TEST_STATE`, `UCIE_DEBUG_TX_PACKETS_SENT` | One TX lane on its own bump for a scope. Its shuffler resets like the other lanes', so a word goes out bit 0 first. A link built with `hasTxDebugLane = false` has no lane or bump; these registers read 0 and drop writes. |
 | `UCIE_SB_TX_PACKET`, `UCIE_SB_TX_SEND`, `UCIE_SB_TX_BUSY`, `UCIE_SB_RX_PACKET`, `UCIE_SB_RX_VALID`, `UCIE_SB_RX_POP`, `UCIE_SB_RX_OVERFLOW`, `UCIE_SB_RX_RST` | One 64-bit sideband packet each way, on the sideband clock, with `sidebandMode` = manual (`scala/src/phytest/SidebandTest.scala`). |
 
@@ -1286,8 +1299,9 @@ cell as is, and what the silicon delay line does with one is not known.
 |---|---|---|
 | `reset_datapath` | TX and RX datapath resets | The RX side releases only with an RX clock. |
 | `reset_fsms` | TX FSM reset, then `reset_datapath`, then the RX and debug FSM resets, then `assert`s | |
-| `reset_ucie` | `ucieRst` 1 then 0 | Wipes `UcieTLRegs`. Deadlocks if another agent is mid-access. Gate both clocks first, so the dividers restart with no clock. |
-| `reset_dividers` | Both divider resets, 1 then 0 | Gate both clocks first. |
+| `wait_tx_gate` | Reads `UCIE_CLK_CFG_GATE_DWELL` that many times | Waits for the TX gate to take `clkEn`. Each read takes at least a chip cycle (limitation 20). |
+| `reset_ucie` | `clkEn` = 0 and `wait_tx_gate`; `ucieRst` 1 then 0; `wait_tx_gate`; `txDividerRst` 1 then 0; `clkEn` back | Wipes `UcieTLRegs`. Deadlocks if another agent is mid-access. Gate `rxClkEn` first, so the RX dividers restart with no clock. |
+| `reset_dividers` | `clkEn` = 0 and `wait_tx_gate`; both divider resets, 1 then 0; `clkEn` back | Gate `rxClkEn` first. |
 | `set_clk_en`, `set_rx_clk_en` | `clkEn`, `rxClkEn` | Immediate. |
 | `apply_clk_cfg` | `clkCfgApply`, then up to 65536 reads of busy | Prints if the apply never finished. |
 | `use_internal_clk(src, div)` | The PLL the source divides on (no other), PHY test source and divider, bypass off, apply | Gates the PHY test clock until lock. A sideband clock on another PLL needs that PLL enabled by its own write. |
@@ -1413,17 +1427,22 @@ tracking drift in continuous mode.
     next frame, which may never come.
 19. **Seeds of 0 lock the LFSRs.** A lane seeded 0 sends or expects all zeros, so with both seeds 0
     a stuck-low lane reads clean.
+20. **A lane-divider reset needs the TX gate shut first.** The gate takes `clkEn` through flops on
+    TxClk. The main clock dividers have no reset, so `ucieRst` and `txDividerRst` no longer stop TxClk, but
+    a reset released before a shut has reached the gate lets TxClk through as the lane dividers
+    leave reset, so each lane may count the first edge or miss it. `reset_ucie` and
+    `reset_dividers` shut the gate and wait `UCIE_CLK_CFG_GATE_DWELL` before the reset, and
+    `reset_ucie` pulses `txDividerRst` again after it; hand-written code must do the same. The dwell must cover the slowest TxClk (section 1.4). The chip reset
+    clears the gate's flops, so the gate powers up shut.
 
 ---
 
 ## 8. Latency, and the forwarded clock postamble
 
 Measured in simulation (TileLinkSpec's latency test). Setup: behavioral lanes at 16 GT/s, looped
-back with no channel delay; forwarded clock centred on the data; gated bursts with no preamble, as
-in UCIe. The analog lanes add their own delays. The RX figures assume the behavioral RX tile
-(limitation 17). **These figures were measured with the earlier behavioral delay line**, which had
-no fixed delay and centred at 29 taps. The current one centres at 51 taps. They haven't been
-rerun yet.
+back with no channel delay; forwarded clock centred on the data (global delay 51 taps); gated
+bursts with no preamble, as in UCIe. The analog lanes add their own delays. The RX figures assume
+the behavioral RX tile (limitation 17).
 
 ### 8.1 Latency
 
@@ -1468,10 +1487,9 @@ at worst. The postamble starts right after the burst's last word.
 | Manual mode, at the worst alignment | 48 UI |
 
 - **Centre the forwarded clock before gating it.** With no preamble, the first edge after the gate
-  opens must sample the burst's first UI. An uncentred clock can miss it. With the earlier delay
-  line, the reset delay left the clock more than a UI behind the data, and a 4-packet burst lost
-  its first UI: about 1200 bit errors, against none centred. A preamble (`UCIE_TX_CLK_PREAMBLE`, in
-  packets) hides this. UCIe has none, and the register resets
+  opens must sample the burst's first UI. A clock more than a UI behind the data, modulo the TX
+  period, samples the next UI instead, and every burst loses its first UI. A preamble
+  (`UCIE_TX_CLK_PREAMBLE`, in packets) hides this. UCIe has none, and the register resets
   to 0.
 - **Use a whole number of packets.** A partial packet moves the RX word boundary by the postamble
   mod 32 UI, and PhyTest's RX doesn't re-frame (section 7). One packet (32 UI, the reset value) is

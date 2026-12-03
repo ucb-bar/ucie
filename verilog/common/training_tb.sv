@@ -81,10 +81,13 @@ module training_tb;
     // lane can send.
     localparam logic [WORD-1:0] CLK_PATTERN = {WORD/2{2'b01}};
 
-    // How wide a pass band has to be for the sweep to count as having found an
-    // eye rather than a lucky code.
-    localparam int MIN_EYE_PHASE_POINTS = 3;
-    localparam int MIN_EYE_VREF_CODES = 4;
+    // How wide and how tall the eye has to be: a share of a UI, and a share of
+    // `RX_V_HIGH`, the swing the nominal driver and termination divide down to.
+    // Half of each is far more than a lucky code or two, and well inside what
+    // either model level opens, so a change that closes the eye by a fraction
+    // of a UI fails here rather than only once nothing is left of it.
+    localparam real MIN_EYE_UI = 0.5;
+    localparam real MIN_EYE_SWING = 0.5;
 
     wire vdd = 1'b1;
     wire vss = 1'b0;
@@ -390,15 +393,18 @@ module training_tb;
         // either the delay line is not moving the sampling point, or the slicer
         // is not comparing against its reference. A model that did either would
         // let training pass without training anything.
-        if (phase_len < MIN_EYE_PHASE_POINTS)
-            $error("Error: sampling point eye is %0d points, expected at least %0d",
-                   phase_len, MIN_EYE_PHASE_POINTS);
+        if (phase_len * PHASE_STEP * `GLOBAL_DL_DELAY_STEP < MIN_EYE_UI * UI)
+            $error("Error: sampling point eye is %0.1f ps, expected at least %0.2f UI (%0.1f ps)",
+                   phase_len * PHASE_STEP * `GLOBAL_DL_DELAY_STEP, MIN_EYE_UI,
+                   MIN_EYE_UI * UI);
         if (phase_len == PHASE_POINTS)
             $error("Error: the sampling point never slips a UI over %0.1f ps of delay, so the delay line is not moving it",
                    (PHASE_POINTS - 1) * PHASE_STEP * `GLOBAL_DL_DELAY_STEP);
-        if (vref_len < MIN_EYE_VREF_CODES)
-            $error("Error: reference eye is %0d codes, expected at least %0d",
-                   vref_len, MIN_EYE_VREF_CODES);
+        if (vref_len * VREF_STEP * `VDD / (2.0 ** `RDAC_SEL_BITS) <
+                MIN_EYE_SWING * `RX_V_HIGH)
+            $error("Error: reference eye is %0.3f V tall, expected at least %0.3f V",
+                   vref_len * VREF_STEP * `VDD / (2.0 ** `RDAC_SEL_BITS),
+                   MIN_EYE_SWING * `RX_V_HIGH);
         if (vref_len == VREF_POINTS)
             $error("Error: every reference code receives, so the slicer is not comparing against it");
 

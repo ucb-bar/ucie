@@ -6,8 +6,8 @@
 // global delay line, in another macro, so everything here runs whenever its
 // source does.
 //
-// The main clock feeds four dividers, a /2 and a /4 for each of the TX data
-// clock and the TX quadrature clock, and `TxClkSel` and `TxClkQSel` each pick
+// The main clock feeds the main clock dividers, a /2 and a /4 for each of the
+// TX data clock and the TX quadrature clock, and `TxClkSel` and `TxClkQSel` each pick
 // /2, /1 -- the main clock itself -- nothing, or /4 (0 to 3). Each /4 is a
 // two-flop Johnson counter and each /2 one flop, as in the cell.
 //

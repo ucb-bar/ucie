@@ -109,12 +109,11 @@ case class UcieTLParams(
   /** Suffix appended to the module names of this instance.
     *
     * Instances with the same parameters elaborate to the same hardware, so
-    * Chisel puts them in one dedup group (the proposed module name) and
-    * firtool emits one SystemVerilog module. That is right when they are
-    * hardened together. When physical design needs one module per instance
-    * (e.g. different orientations, hardened separately), different
-    * `moduleId`s split the groups and keep the hierarchies apart. Id 0 keeps
-    * the unsuffixed name.
+    * Chisel puts them in one dedup group (the proposed module name) and firtool
+    * emits one SystemVerilog module. That is right when they are hardened
+    * together. When physical design needs one module per instance (e.g.
+    * different orientations, hardened separately), different `moduleId`s split
+    * the groups and keep the hierarchies apart. Id 0 keeps the unsuffixed name.
     */
   def moduleSuffix: String = if (moduleId == 0) "" else s"_$moduleId"
   // Width of the credit fields carried alongside every framed TL packet.
@@ -262,10 +261,10 @@ object UcieTLRegs {
 /** Clock source controls, on their own clock.
   *
   * These choose where the PHY's clocks come from, so they cannot run on one of
-  * them: at power up nothing would run until they are set. They run on the
-  * chip clock, which runs before any PHY clock. This is a separate block, not
-  * an extra domain in another, because most registers belong on the clock of
-  * the logic they control.
+  * them: at power up nothing would run until they are set. They run on the chip
+  * clock, which runs before any PHY clock. This is a separate block, not an
+  * extra domain in another, because most registers belong on the clock of the
+  * logic they control.
   *
   * The selects need no synchronizer: they settle during bring-up while the
   * clocks they steer are quiet.
@@ -696,6 +695,11 @@ class UcieClkRegs(
     // low for TX, `rxClkEn` low for RX), then turn the clock back on. Every
     // divider then restarts on a common edge.
     //
+    // At /2 and /4 this and `ucieRst` also stop TxClk, through
+    // `txClkGenRstb`, which freezes the TX gate's synchronizer. So the TX gate
+    // must have shut before either is asserted: `clkEn` low for at least
+    // `gateDwell`. The generated `reset_dividers` and `reset_ucie` wait for it.
+    //
     // These reach the dividers as asynchronous resets, so release is clean
     // only with the divided clocks stopped. They live here on the chip clock,
     // not with the lane controls, so they stay writable while the UCIe main
@@ -736,14 +740,13 @@ class UcieClkRegs(
     val cfgGatePhyTest = RegInit(false.B)
     val cfgGateSb = RegInit(false.B)
 
-    // Holds the TX data and quadrature dividers (which make the TX clocks from
-    // the main clock) in reset during the switch. They are ahead of the TX
-    // gate and run whenever the main clock does, so a new source or coarse
-    // phase can give them a runt edge and leave them a cycle apart. (The
-    // phase depends partly on which main clock edge the quadrature divider
-    // counts.) Released before the gate opens, they restart together at the
-    // requested phase. The lane dividers, past the gate, are not reset and
-    // keep their count across an apply.
+    // Meant to hold the main clock dividers (which make the TX clocks from the
+    // main clock) in reset during the switch, so they restart together at the
+    // requested phase. `main_clk_sel_core` has no reset, so it reaches
+    // nothing: the dividers run whenever the main clock does, and TxClkQ's
+    // lead is the requested phase give or take whole main clock periods. The
+    // lane dividers, past the gate, are not reset and keep their count across
+    // an apply.
     //
     // Also asserted by `txDividerRstb`'s sources (software's divider reset
     // and the UCIe reset), so these two restart with the rest.
@@ -766,14 +769,34 @@ class UcieClkRegs(
     val phaseChanges = txClkPhase =/= liveTxClkPhase ||
       clkPhaseSel =/= liveClkPhaseSel
 
+    // What an apply changes in each PLL: its enable, or a setting it runs on.
+    val pllEnables = Seq(live.pll8En, live.pll12En)
+    val pllChanges = Seq(
+      pending.pll8En =/= live.pll8En ||
+        pll8Cfg.asUInt =/= livePll8Cfg.asUInt ||
+        pll8Dcoarse =/= livePll8Dcoarse,
+      pending.pll12En =/= live.pll12En ||
+        pll12Cfg.asUInt =/= livePll12Cfg.asUInt
+    )
+    // Whether a clock on `bypass` and `src` divides PLL `i`.
+    def divides(bypass: Bool, src: UInt, i: Int): Bool =
+      !bypass && src === i.U
+
     // What an apply changes under the PHY test and TX sideband clocks: the
-    // bypass select, or the PLL select or ratio while the clock stays on its
-    // divider. On the bypass pin, those two are behind the mux and do nothing.
+    // bypass select, the PLL select or ratio while the clock stays on its
+    // divider, or the PLL it divides. On the bypass pin, the rest are behind
+    // the mux and do nothing.
+    def pllUnder(bypass: Bool, src: UInt): Bool =
+      (0 until 2)
+        .map(i => divides(bypass, src, i) && pllChanges(i))
+        .reduce(_ || _)
     val phyTestChanges = phyTestClkBypassEn =/= livePhyTestBypass ||
       (!phyTestClkBypassEn && (phyTestClkSrcSel =/= livePhyTestSrc ||
-        phyTestClkDiv =/= livePhyTestDiv))
+        phyTestClkDiv =/= livePhyTestDiv)) ||
+      pllUnder(livePhyTestBypass, livePhyTestSrc)
     val sbChanges = sbClkBypassEn =/= liveSbBypass ||
-      (!sbClkBypassEn && (sbClkSrcSel =/= liveSbSrc || sbClkDiv =/= liveSbDiv))
+      (!sbClkBypassEn && (sbClkSrcSel =/= liveSbSrc || sbClkDiv =/= liveSbDiv)) ||
+      pllUnder(liveSbBypass, liveSbSrc)
     // Whether an apply may move those fields now: their gate is shut, software
     // runs that gate, or they change nothing.
     val phyTestSafe = cfgGatePhyTest || !gatePhyTestOnApply || !phyTestChanges
@@ -781,8 +804,13 @@ class UcieClkRegs(
 
     // A PHY test or TX sideband clock reopened onto its divider must also
     // wait for the PLL it divides, which this apply may have just turned on.
-    def srcLocked(src: UInt): Bool =
-      Mux(src(0), pllLockSync(1), pllLockSync(0))
+    // A PLL that is off counts as ready: its clock's gate stays shut (see
+    // `phyTestPllOff`), so nothing waits on it.
+    def srcLocked(src: UInt): Bool = Mux(
+      src(0),
+      !pllEnables(1) || pllLockSync(1),
+      !pllEnables(0) || pllLockSync(0)
+    )
     val phyTestLocked = !cfgGatePhyTest || livePhyTestBypass ||
       srcLocked(livePhyTestSrc)
     val sbLocked = !cfgGateSb || liveSbBypass || srcLocked(liveSbSrc)
@@ -796,6 +824,14 @@ class UcieClkRegs(
         ClkUngateSrc.delay -> (applyCount >= ungateDelay)
       )
     )
+
+    // After an apply changes the settings of a PLL that stays on, its lock
+    // can take a while to drop, if the change upsets it at all. So the wait
+    // doesn't end in its first `gateDwell` cycles, and a lock lost in them
+    // holds the gates until it returns.
+    val pllSettling = RegInit(false.B)
+    val pllHolding = applyPhase === ClkApplyPhase.ungateWait &&
+      !gateDwellDone && pllSettling
 
     // Whether the tile is running the table's entry for the rate training has
     // settled on.
@@ -832,6 +868,7 @@ class UcieClkRegs(
       cfgGateSb := false.B
       cfgTxClkGenRst := false.B
       applyCount := 0.U
+      pllSettling := false.B
     }.otherwise {
       switch(applyPhase) {
         is(ClkApplyPhase.idle) {
@@ -873,10 +910,28 @@ class UcieClkRegs(
               // which gates to shut: copied now, it would switch that clock
               // with its gate open.
               applyReq := !(phyTestSafe && sbSafe)
-              live := pending
-              livePll8Cfg := pll8Cfg
-              livePll12Cfg := pll12Cfg
-              livePll8Dcoarse := pll8Dcoarse
+              // A PLL under a PHY test or sideband clock whose gate is open
+              // can't move either. Then nothing in the rate or the PLLs
+              // moves, so the main clock doesn't land on a PLL left behind,
+              // and the apply that follows moves it all.
+              val pllSafe = (0 until 2)
+                .map(i =>
+                  (phyTestSafe ||
+                    !divides(livePhyTestBypass, livePhyTestSrc, i)) &&
+                    (sbSafe || !divides(liveSbBypass, liveSbSrc, i))
+                )
+                .reduce(_ && _)
+              when(pllSafe) {
+                live := pending
+                livePll8Cfg := pll8Cfg
+                livePll12Cfg := pll12Cfg
+                livePll8Dcoarse := pll8Dcoarse
+                pllSettling := (live.pll8En && pending.pll8En &&
+                  (pll8Cfg.asUInt =/= livePll8Cfg.asUInt ||
+                    pll8Dcoarse =/= livePll8Dcoarse)) ||
+                  (live.pll12En && pending.pll12En &&
+                    pll12Cfg.asUInt =/= livePll12Cfg.asUInt)
+              }
               when(phyTestSafe) {
                 livePhyTestDiv := phyTestClkDiv
                 livePhyTestBypass := phyTestClkBypassEn
@@ -888,7 +943,7 @@ class UcieClkRegs(
                 liveSbSrc := sbClkSrcSel
               }
             }
-            // Whenever this apply can have upset the TX dividers: a new
+            // Whenever this apply can have upset the main clock dividers: a new
             // source or ratio, or a new coarse phase. A delay code alone is
             // past them.
             cfgTxClkGenRst := applyFull || txClkPhase =/= liveTxClkPhase
@@ -899,18 +954,19 @@ class UcieClkRegs(
         is(ClkApplyPhase.ungateWait) {
           // A phase alone has no new source to wait out.
           applyCount := applyCount + 1.U
-          when(!applyFull || ungateOk) {
+          when(!applyFull || (ungateOk && !pllHolding)) {
             when(applyFull) {
               ungateReq := false.B
             }
+            pllSettling := false.B
             cfgTxClkGenRst := false.B
             applyCount := 0.U
             applyPhase := ClkApplyPhase.rstOut
           }
         }
         is(ClkApplyPhase.rstOut) {
-          // The TX dividers out of reset and running before the gate opens
-          // on them.
+          // The main clock dividers' reset released before the gate opens on
+          // them.
           applyCount := applyCount + 1.U
           when(applyCount === (UcieClkRegs.clkGenRstDwell - 1).U) {
             cfgGate := false.B
@@ -966,12 +1022,21 @@ class UcieClkRegs(
       )
 
     // Each output's FSM-mode value. The gates are software's enable, shut
-    // while an apply holds them. The PLL enables are exactly what was
-    // applied, even for a PLL the PHY test or TX sideband divider uses:
-    // turning that PLL off stops that clock with its gate open.
+    // while an apply holds them. The PLL enables are what was applied, even
+    // for a PLL the PHY test or TX sideband divider uses. An apply that turns
+    // that PLL off shuts that clock's gate while the clock still runs, and the
+    // gate stays shut while the PLL is off. A gate takes its enable on the
+    // clock it gates, so one left open on a stopped clock would pass the first
+    // edges of the PLL starting up again.
+    val phyTestPllOff = (0 until 2)
+      .map(i => divides(livePhyTestBypass, livePhyTestSrc, i) && !pllEnables(i))
+      .reduce(_ || _)
+    val sbPllOff = (0 until 2)
+      .map(i => divides(liveSbBypass, liveSbSrc, i) && !pllEnables(i))
+      .reduce(_ || _)
     val fsmClkEn = clkEn && !cfgGate
-    val fsmPhyTestClkEn = phyTestClkEn && !cfgGatePhyTest
-    val fsmSbClkEn = sbClkEn && !cfgGateSb
+    val fsmPhyTestClkEn = phyTestClkEn && !cfgGatePhyTest && !phyTestPllOff
+    val fsmSbClkEn = sbClkEn && !cfgGateSb && !sbPllOff
 
     // Into manual mode: every register takes what its output is, so the
     // outputs do not move when they switch over to the registers.
@@ -1070,7 +1135,10 @@ class UcieClkRegs(
       Mux(manual, manualClksReadyFreqSel, fsmClksReadyFreqSel),
       0.U
     )
-    io.clksUngated := flop(Mux(manual, manualClksUngated, fsmClksUngated), false.B)
+    io.clksUngated := flop(
+      Mux(manual, manualClksUngated, fsmClksUngated),
+      false.B
+    )
 
     // Each PLL's loop state, through two flops per bit. The codes move while
     // the PLL runs, so a read can mix two consecutive values.
@@ -1173,7 +1241,7 @@ class UcieClkRegs(
 }
 
 /** Phases of a clock configuration apply: shut the gate, switch under it, wait
-  * out the new source's wake-up, let the TX dividers back out of reset, then
+  * out the new source's wake-up, release the main clock dividers' reset, then
   * let the clocks back out.
   */
 object ClkApplyPhase extends ChiselEnum {
@@ -1249,9 +1317,8 @@ object UcieClkRegs {
     */
   val defaultGateDwell = 32
 
-  /** Cycles between the TX dividers' release and the TX gate opening on them:
-    * the release crossing its flop here, then the dividers' own synchronizer
-    * on the main clock, with room to spare.
+  /** Cycles between releasing the main clock dividers' reset and the TX gate
+    * opening on them. The cell has no reset, so nothing needs them now.
     */
   val clkGenRstDwell = 4
 
@@ -1268,8 +1335,8 @@ object UcieClkRegs {
     */
   val maxPhaseSel = (BigInt(1) << ClockingTile.phaseSelWidth) - 1
 
-  /** Default count for `ClkUngateSrc.delay`. Sized to clear a PLL wake-up
-    * with margin at any plausible chip clock.
+  /** Default count for `ClkUngateSrc.delay`. Sized to clear a PLL wake-up with
+    * margin at any plausible chip clock.
     */
   val defaultUngateDelay = 1024
 
@@ -2178,23 +2245,22 @@ object UcieController {
 object UcieTL {
   val dataBits = 256
 
-  /** Width of the register port and every register block behind it, except
-    * the mainband's. The registers are 64 bits apart, and a narrower port keeps
-    * the async queues into the PHY test and TX sideband clocks small.
+  /** Width of the register port and every register block behind it, except the
+    * mainband's. The registers are 64 bits apart, and a narrower port keeps the
+    * async queues into the PHY test and TX sideband clocks small.
     */
   val regBeatBytes = 8
 
   /** Register port requests in flight at once: the source IDs its shrinker
     * hands out, and so the flight bits its FIFO fixer keeps.
     *
-    * The clock registers answer in the same cycle and the shrinker can reuse
-    * an ID the next cycle, so one in flight gives a request per cycle. The
-    * PhyTest and controller blocks are behind one-entry async queues
-    * (`regXing`) that pass a request every ~7 chip cycles against a ~8 cycle
-    * round trip, so two keep them full. The fixer allows only one block in
-    * flight at a time, so two would do; four adds margin on those estimates.
-    * More than one in flight happens only when several masters access the
-    * registers at once.
+    * The clock registers answer in the same cycle and the shrinker can reuse an
+    * ID the next cycle, so one in flight gives a request per cycle. The PhyTest
+    * and controller blocks are behind one-entry async queues (`regXing`) that
+    * pass a request every ~7 chip cycles against a ~8 cycle round trip, so two
+    * keep them full. The fixer allows only one block in flight at a time, so
+    * two would do; four adds margin on those estimates. More than one in flight
+    * happens only when several masters access the registers at once.
     */
   val regsInFlight = 4
 
@@ -2513,6 +2579,7 @@ class UcieTL(
     txTestFifo.io.enq.bits.word := test.io.tx.bits
     txTestFifo.io.enq.bits.gapAfter := test.io.txGapAfter
     txTestFifo.io.enq.bits.continues := test.io.txContinues
+    txTestFifo.io.enq.bits.first := test.io.txFirst
     test.io.tx.ready := txTestFifo.io.enq.ready && txQueueRoom
 
     val txUcieFifo =
@@ -2822,9 +2889,9 @@ class UcieTL(
       regs.module.io.sbTlRxOverflow := sbTl.io.rxOverflow
 
       val rxABuffer =
-        Module(new Queue(new UcieTXA(creditBits), params.tlBufferDepth))
+        Module(new Queue(new UcieTLBundleA, params.tlBufferDepth))
       val rxDBuffer =
-        Module(new Queue(new UcieTXD(creditBits), params.tlBufferDepth))
+        Module(new Queue(new UcieTLBundleD, params.tlBufferDepth))
       val txTlFifo =
         Module(new AsyncQueue(new TxIO(params.numLanes), params.queueParams))
       // Only frames that carry something go in. The PHY end sends an idle
@@ -2897,13 +2964,13 @@ class UcieTL(
       clientTl.d.ready := txEnqReady && dAvail
       managerA.ready := txEnqReady && aAvail && !clientTl.d.valid
 
-      when(rxABuffer.io.deq.fire && rxABuffer.io.deq.bits.tl_valid) {
+      when(rxABuffer.io.deq.fire) {
         aCreditsToReturn := aCreditsToReturn + 1.U
       }
       when(creditRetValid) {
         aCreditsToReturn := Mux(rxABuffer.io.deq.fire, 1.U, 0.U)
       }
-      when(rxDBuffer.io.deq.fire && rxDBuffer.io.deq.bits.tl_valid) {
+      when(rxDBuffer.io.deq.fire) {
         dCreditsToReturn := dCreditsToReturn + 1.U
       }
       when(creditRetValid) {
@@ -2944,7 +3011,9 @@ class UcieTL(
         val primed = RegInit(false.B)
         when(rxTlFifo.io.enq.ready) { primed := true.B }
         val flag = RegInit(false.B)
-        when(selMbTl && selectedSinceReset && primed && !rxTlFifo.io.enq.ready) {
+        when(
+          selMbTl && selectedSinceReset && primed && !rxTlFifo.io.enq.ready
+        ) {
           flag := true.B
         }
         flag
@@ -2993,10 +3062,14 @@ class UcieTL(
       )
 
       val tlBits = framedBits(framedBits.getWidth - 1, 1)
-      rxABuffer.io.enq.bits := tlBits.asTypeOf(rxABuffer.io.enq.bits)
-      rxDBuffer.io.enq.bits := tlBits.asTypeOf(rxDBuffer.io.enq.bits)
-      when(framedValid) {
-        when(framedBits.asUInt(0)) {
+      val rxIsD = framedBits.asUInt(0)
+      val rxFrameA = tlBits.asTypeOf(new UcieTXA(creditBits))
+      val rxFrameD = tlBits.asTypeOf(new UcieTXD(creditBits))
+      val rxTlValid = Mux(rxIsD, rxFrameD.tl_valid, rxFrameA.tl_valid)
+      rxABuffer.io.enq.bits := rxFrameA.tl
+      rxDBuffer.io.enq.bits := rxFrameD.tl
+      when(framedValid && rxTlValid) {
+        when(rxIsD) {
           rxDBuffer.io.enq.valid := true.B
         }.otherwise {
           rxABuffer.io.enq.valid := true.B
@@ -3005,30 +3078,28 @@ class UcieTL(
 
       clientTl.a <> rxABuffer.io.deq.map(bits => {
         val tlBundleA = Wire(chiselTypeOf(clientTl.a.bits))
-        tlBundleA.opcode := bits.tl.opcode
-        tlBundleA.param := bits.tl.param
-        tlBundleA.size := bits.tl.size
-        tlBundleA.address := bits.tl.address
-        tlBundleA.mask := bits.tl.mask
-        tlBundleA.data := bits.tl.data
-        tlBundleA.source := bits.tl.source
-        tlBundleA.corrupt := bits.tl.corrupt
+        tlBundleA.opcode := bits.opcode
+        tlBundleA.param := bits.param
+        tlBundleA.size := bits.size
+        tlBundleA.address := bits.address
+        tlBundleA.mask := bits.mask
+        tlBundleA.data := bits.data
+        tlBundleA.source := bits.source
+        tlBundleA.corrupt := bits.corrupt
         tlBundleA
       })
-      clientTl.a.valid := rxABuffer.io.deq.valid && rxABuffer.io.deq.bits.tl_valid
       val rxD = rxDBuffer.io.deq.map(bits => {
         val tlBundleD = Wire(chiselTypeOf(managerPort.d.bits))
-        tlBundleD.opcode := bits.tl.opcode
-        tlBundleD.param := bits.tl.param
-        tlBundleD.size := bits.tl.size
-        tlBundleD.data := bits.tl.data
-        tlBundleD.source := bits.tl.source
-        tlBundleD.sink := bits.tl.sink
-        tlBundleD.denied := bits.tl.denied
-        tlBundleD.corrupt := bits.tl.corrupt
+        tlBundleD.opcode := bits.opcode
+        tlBundleD.param := bits.param
+        tlBundleD.size := bits.size
+        tlBundleD.data := bits.data
+        tlBundleD.source := bits.source
+        tlBundleD.sink := bits.sink
+        tlBundleD.denied := bits.denied
+        tlBundleD.corrupt := bits.corrupt
         tlBundleD
       })
-      rxD.valid := rxDBuffer.io.deq.valid && rxDBuffer.io.deq.bits.tl_valid
       val managerD = params.managerBuffer(rxD)
       managerPort.d <> managerD
       dontTouch(managerPort.d.bits.opcode)
@@ -3055,6 +3126,7 @@ class UcieTL(
         q.word := w
         q.gapAfter := false.B
         q.continues := false.B
+        q.first := false.B
         q
       }
       txGater.io.in.valid := Mux(
@@ -3121,21 +3193,16 @@ class UcieTL(
         phy.io.tx.clkn := regs.module.io.test.txClkN
       }
 
-      val creditAValid =
-        rxABuffer.io.deq.valid && rxABuffer.io.deq.bits.credit_valid
-      val creditDValid =
-        rxDBuffer.io.deq.valid && rxDBuffer.io.deq.bits.credit_valid
+      val rxCreditValid =
+        framedValid && Mux(rxIsD, rxFrameD.credit_valid, rxFrameA.credit_valid)
 
       val aCreditCounter = Module(
         new CreditCounter(params.creditCounterSize, params.tlBufferDepth)
       )
       aCreditCounter.io.used := managerA.fire
-      aCreditCounter.io.ret.valid := creditAValid || creditDValid
-      aCreditCounter.io.ret.bits := Mux(
-        creditAValid,
-        rxABuffer.io.deq.bits.credit_a,
-        rxDBuffer.io.deq.bits.credit_a
-      )
+      aCreditCounter.io.ret.valid := rxCreditValid
+      aCreditCounter.io.ret.bits :=
+        Mux(rxIsD, rxFrameD.credit_a, rxFrameA.credit_a)
       aCreditCounter.io.mode := regs.module.io.creditFlowEnable
       aAvail := aCreditCounter.io.avail
 
@@ -3143,12 +3210,9 @@ class UcieTL(
         new CreditCounter(params.creditCounterSize, params.tlBufferDepth)
       )
       dCreditCounter.io.used := clientTl.d.fire
-      dCreditCounter.io.ret.valid := creditAValid || creditDValid
-      dCreditCounter.io.ret.bits := Mux(
-        creditAValid,
-        rxABuffer.io.deq.bits.credit_d,
-        rxDBuffer.io.deq.bits.credit_d
-      )
+      dCreditCounter.io.ret.valid := rxCreditValid
+      dCreditCounter.io.ret.bits :=
+        Mux(rxIsD, rxFrameD.credit_d, rxFrameA.credit_d)
       dCreditCounter.io.mode := regs.module.io.creditFlowEnable
       dAvail := dCreditCounter.io.avail
     }
