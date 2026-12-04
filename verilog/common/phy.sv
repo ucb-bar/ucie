@@ -130,13 +130,12 @@ rxdata_tile rxtrk_tile(.intf(intf.rxtrk), .din(rxtrk_bump));
 endmodule
 
 module phy_tb;
-    // Every lane in the digital PHY has a bit shuffler between the digital word
-    // and its tile -- in front of the serializer on TX, behind the deserializer
-    // on RX -- and both reset to the permutation that cancels the tile's serdes
-    // tree. See `Shuffler` and `Phy.treeBitOrder` in `phy/Phy.scala`.
+    // The delivered tiles send and receive in plain order, bit 0 first, so the
+    // digital PHY's shufflers reset to identity and the shims in `tx.sv` and
+    // `rx.sv` cancel the model's serdes trees with `shuffle`.
     //
-    // This bench wires the tiles up directly, with no digital PHY in between,
-    // so it stands in for those shufflers itself with `shuffle` out of
+    // This bench wires the tile models up directly, with no shims in between,
+    // so it cancels the trees itself with `shuffle` out of
     // `ucie_serdes_order`. Everything below is written in the order it should
     // appear ON THE WIRE and passed through `shuffle`, and `dout` is brought
     // back through `shuffle` before it is checked.
@@ -165,8 +164,8 @@ module phy_tb;
     // The global delay line's code, as a thermometer code. Nothing in this
     // loopback centres the forwarded clock in the data eye: `phy`'s fixed
     // delay and the RX lanes' clock tree replicas match the distribution on
-    // both sides, but the RX lane's delay line and the deserializer's input
-    // delay are on the data and have no counterpart on the clock, so where
+    // both sides, but the RX lane's delay line on the clock and the
+    // deserializer's input delay on the data have no counterpart, so where
     // the sampling edge lands is left over from those. It lands inside the eye
     // for some models and on the edge for others, so the bench sweeps this
     // code over a UI and settles in the middle of the longest run of codes

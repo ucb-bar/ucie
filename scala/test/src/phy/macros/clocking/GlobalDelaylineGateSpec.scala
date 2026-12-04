@@ -6,9 +6,9 @@ import org.scalatest.funspec.AnyFunSpec
 
 import edu.berkeley.cs.uciedigital.Utils
 
-// Sweeps `global_delayline_gate` across a period of lag between TxClk and
-// TxClkQ, with and without the delay line, and toggles `enable` at random
-// times. With either `edgeSel`, no pulse may be cut short. Each TxClkQ pulse
+// Sweeps `global_delayline_gate` behind `global_delayline_v6` across a period
+// of lag between TxClk and TxClkQ, with and without the delay line, and
+// toggles `enable` at random times. With either `edgeSel`, no pulse may be cut short. Each TxClkQ pulse
 // must pass or block with the TxClk pulse before it, or with the one after it
 // when `edgeSel` is 1 and the lag is over half a period.
 //
@@ -22,6 +22,7 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
   val VinData = IO(Output(Clock()))
   val enable = IO(Output(Bool()))
   val edgeSel = IO(Output(Bool()))
+  val rst = IO(Output(Bool()))
   val Vout = IO(Input(Clock()))
   val VoutData = IO(Input(Clock()))
 
@@ -34,6 +35,7 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
         output reg VinData,
         output reg enable,
         output reg edgeSel,
+        output reg rst,
         input Vout,
         input VoutData
       );
@@ -46,8 +48,8 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
         localparam integer LAGS = 40;
         localparam integer TOGGLES = 40;
         // The model's tap, and its delay with every tap off.
-        localparam real TAP_PS = 1.57;
-        localparam real OFS_PS = 826.0;
+        localparam real TAP_PS = 1.6;
+        localparam real OFS_PS = 820.0;
 
         // Line settings: none, and enough taps to move the lag a third of a period.
         localparam int SWEEP_TAPS[2] = '{0, 27};
@@ -73,7 +75,7 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
         int qn = 0;
         bit qpass [int];
         int qafter [int];
-        always @(posedge GlobalDelaylineGateHarness.gate.q_delayed) if (running) begin
+        always @(posedge GlobalDelaylineGateHarness.gate.TxClkQ) if (running) begin
           automatic int n = qn;
           qn++;
           qafter[n] = dn - 1;
@@ -97,7 +99,7 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
           tap_change = $realtime;
           if (running && q_sample >= 0 && tap_change - q_sample < WINDOW) near++;
         end
-        always @(posedge GlobalDelaylineGateHarness.gate.q_delayed) begin
+        always @(posedge GlobalDelaylineGateHarness.gate.TxClkQ) begin
           q_sample = $realtime;
           if (running && tap_change >= 0 && q_sample - tap_change < WINDOW) near++;
         end
@@ -107,6 +109,9 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
         integer t, k, s, j, shift;
         initial begin
           Dctrl = '0; Vin = 0; VinData = 0; enable = 0; edgeSel = 0;
+          // Resets the gate before the sweep.
+          rst = 1;
+          #(T) rst = 0;
           for (t = 0; t < 2; t = t + 1) begin
             Dctrl = (64'b1 << SWEEP_TAPS[t]) - 1;
             line_delay = OFS_PS + SWEEP_TAPS[t] * TAP_PS;
@@ -175,16 +180,20 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
   )
 }
 
+// Wired as `ClockingTile` wires them.
 class GlobalDelaylineGateHarness extends RawModule {
+  val line = Module(new GlobalDelayline()(includeDefaultModels = true))
   val gate = Module(new GlobalDelaylineGate()(includeDefaultModels = true))
   val sweep = Module(new GlobalDelaylineGateLagSweep)
-  gate.io.Dctrl := sweep.Dctrl
-  gate.io.Vin := sweep.Vin
-  gate.io.VinData := sweep.VinData
-  gate.io.enable := sweep.enable
-  gate.io.edgeSel := sweep.edgeSel
-  sweep.Vout := gate.io.Vout
-  sweep.VoutData := gate.io.VoutData
+  line.io.Dctrl := sweep.Dctrl
+  line.io.Vin := sweep.Vin
+  gate.io.TxClk := sweep.VinData
+  gate.io.TxClkQ := line.io.Vout
+  gate.io.clkEn := sweep.enable
+  gate.io.clkGateEdgeSel := sweep.edgeSel
+  gate.io.rst := sweep.rst
+  sweep.Vout := gate.io.TxClkQ_out
+  sweep.VoutData := gate.io.TxClk_out
 }
 
 class GlobalDelaylineGateSpec extends AnyFunSpec {

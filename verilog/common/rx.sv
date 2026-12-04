@@ -1,223 +1,148 @@
-module rx_data_lane (
-   input din,
-   output dout_0,
-   output dout_1,
-   output dout_2,
-   output dout_3,
-   output dout_4,
-   output dout_5,
-   output dout_6,
-   output dout_7,
-   output dout_8,
-   output dout_9,
-   output dout_10,
-   output dout_11,
-   output dout_12,
-   output dout_13,
-   output dout_14,
-   output dout_15,
-   output dout_16,
-   output dout_17,
-   output dout_18,
-   output dout_19,
-   output dout_20,
-   output dout_21,
-   output dout_22,
-   output dout_23,
-   output dout_24,
-   output dout_25,
-   output dout_26,
-   output dout_27,
-   output dout_28,
-   output dout_29,
-   output dout_30,
-   output dout_31,
-   output divclk,
-   input clk,
-   input rstb,
-   input zen,
-   input zctl_0,
-   input zctl_1,
-   input zctl_2,
-   input zctl_3,
-   input zctl_4,
-   input zctl_5,
-   input zctl_6,
-   input zctl_7,
-   input zctl_8,
-   input zctl_9,
-   input zctl_10,
-   input zctl_11,
-   input zctl_12,
-   input zctl_13,
-   input zctl_14,
-   input zctl_15,
-   input zctl_16,
-   input zctl_17,
-   input zctl_18,
-   input zctl_19,
-   input a_en,
-   input Dctrl_0,
-   input Dctrl_1,
-   input Dctrl_2,
-   input Dctrl_3,
-   input Dctrl_4,
-   input Dctrl_5,
-   input Dctrl_6,
-   input Dctrl_7,
-   input Dctrl_8,
-   input Dctrl_9,
-   input Dctrl_10,
-   input Dctrl_11,
-   input Dctrl_12,
-   input Dctrl_13,
-   input Dctrl_14,
-   input Dctrl_15,
-   input Dctrl_16,
-   input Dctrl_17,
-   input Dctrl_18,
-   input Dctrl_19,
-   input Dctrl_20,
-   input Dctrl_21,
-   input Dctrl_22,
-   input Dctrl_23,
-   input Dctrl_24,
-   input Dctrl_25,
-   input Dctrl_26,
-   input Dctrl_27,
-   input Dctrl_28,
-   input Dctrl_29,
-   input Dctrl_30,
-   input Dctrl_31,
-   input a_pc,
-   input b_en,
-   input b_pc,
-   input sel_a,
-   input vref_sel_0,
-   input vref_sel_1,
-   input vref_sel_2,
-   input vref_sel_3,
-   input vref_sel_4,
-   input vref_sel_5,
-   input vref_sel_6
+`timescale 1ps/100fs
+
+// Shims matching the `RX_EDIT_DCC` and `rx_clock_lane` blackboxes in
+// `phy/macros/Rx.scala`, so a design emitted from Chisel can be simulated
+// against the tile models below. The port widths are fixed here rather than
+// taken from `constants.vams` because they have to track the Chisel side.
+//
+// VDD and VSS are pins on the tiles; these shims tie them off so the
+// digital-only flow does not have to route supplies.
+
+// The termination code the tile models take for `RES_ON`'s six legs to VSS:
+// enabled with any leg on, and `zctl` thermometer coded from how many are on,
+// so all six on is the nominal impedance. Which legs are on doesn't matter.
+module rx_res_on (
+  input [5:0] RES_ON,
+  output zen,
+  output [`TERMINATION_CTL_BITS-1:0] zctl
 );
-  wire [19:0] zctl = {
-    zctl_0,
-    zctl_1,
-    zctl_2,
-    zctl_3,
-    zctl_4,
-    zctl_5,
-    zctl_6,
-    zctl_7,
-    zctl_8,
-    zctl_9,
-    zctl_10,
-    zctl_11,
-    zctl_12,
-    zctl_13,
-    zctl_14,
-    zctl_15,
-    zctl_16,
-    zctl_17,
-    zctl_18,
-    zctl_19
-  };
-  wire [6:0] vref_sel = {
-    vref_sel_0,
-    vref_sel_1,
-    vref_sel_2,
-    vref_sel_3,
-    vref_sel_4,
-    vref_sel_5,
-    vref_sel_6
-  };
-  wire [31:0] Dctrl = {
-    Dctrl_31,
-    Dctrl_30,
-    Dctrl_29,
-    Dctrl_28,
-    Dctrl_27,
-    Dctrl_26,
-    Dctrl_25,
-    Dctrl_24,
-    Dctrl_23,
-    Dctrl_22,
-    Dctrl_21,
-    Dctrl_20,
-    Dctrl_19,
-    Dctrl_18,
-    Dctrl_17,
-    Dctrl_16,
-    Dctrl_15,
-    Dctrl_14,
-    Dctrl_13,
-    Dctrl_12,
-    Dctrl_11,
-    Dctrl_10,
-    Dctrl_9,
-    Dctrl_8,
-    Dctrl_7,
-    Dctrl_6,
-    Dctrl_5,
-    Dctrl_4,
-    Dctrl_3,
-    Dctrl_2,
-    Dctrl_1,
-    Dctrl_0
-  };
+  assign zen = |RES_ON;
+  for (genvar i = 0; i < `TERMINATION_CTL_BITS; i++) begin : leg
+    assign zctl[i] = $countones(RES_ON) >= i + 2;
+  end
+endmodule
+
+// The front end's own sampler handover, which the delivered tiles run
+// internally: the same sequence as `phy_tb`'s, A then B, each live for a
+// stretch with both on across the handover.
+module rx_afe_sequencer (
+  output logic a_en, a_pc, b_en, b_pc, sel_a
+);
+  initial begin
+    a_pc = 1;
+    b_pc = 1;
+    a_en = 0;
+    b_en = 0;
+    sel_a = 1;
+    #1000;
+    forever begin
+      a_pc = 0;
+      #100;
+      a_en = 1;
+      #100;
+      sel_a = 1;
+      #100;
+      b_en = 0;
+      #100;
+      b_pc = 1;
+      #1000;
+      b_pc = 0;
+      #100;
+      b_en = 1;
+      #100;
+      sel_a = 0;
+      #100;
+      a_en = 0;
+      #100;
+      a_pc = 1;
+      #1000;
+    end
+  end
+endmodule
+
+// The RX data tile. The delivered tile hands over `O_ST5[k]` and `E_ST5[k]`,
+// bits 2k and 2k+1 of the word in arrival order. `rxdata_tile` deserializes
+// through a bit-reversing tree, so the shim puts its word back in arrival
+// order with `shuffle`. `CLK16` is the tree's divided clock; the word changes
+// on its falling edge, as the tile's does.
+//
+// `VREF` sets the reference the front end slices against, mid-scale at 128.
+// The duty-cycle corrector is the delivered `dcc` model, on the clock ahead
+// of the tile as in the delivered tile model. It passes the clock unchanged and gives
+// `cmp_q` for the calibration controller.
+module RX_EDIT_DCC (
+  input D2D_RX,
+  input CLK_IN_RX,
+  input RESET,
+  output CLK16,
+  output [15:0] O_ST5,
+  output [15:0] E_ST5,
+  input [31:0] Dctrl,
+  input [5:0] RES_ON,
+  input [7:0] VREF,
+  input [82:0] en_n,
+  input [78:0] en_p_b,
+  input [1:0] cap_sel,
+  input [1:0] cap_sel_b,
+  input sense_en,
+  input sense_en_b,
+  input [6:0] rdac_code,
+  input cmp_swap,
+  input cmp_swap_b,
+  input cmp_clk,
+  output cmp_q
+);
+  import ucie_serdes_order::shuffle;
+
+  wire clk;
+  dcc corrector (
+    .vin(CLK_IN_RX),
+    .vout(clk),
+    .en_n(en_n),
+    .en_p_b(en_p_b),
+    .cap_sel(cap_sel),
+    .cap_sel_b(cap_sel_b),
+    .sense_en(sense_en),
+    .sense_en_b(sense_en_b),
+    .rdac_code(rdac_code),
+    .cmp_swap(cmp_swap),
+    .cmp_swap_b(cmp_swap_b),
+    .cmp_clk(cmp_clk),
+    .cmp_q(cmp_q)
+  );
+
   rxdata_tile_intf intf();
   assign intf.Dctrl = Dctrl;
   assign intf.clk = clk;
-  assign intf.rstb = rstb;
-  assign intf.zen = zen;
-  assign intf.zctl = zctl;
-  assign intf.a_en = a_en;
-  assign intf.a_pc = a_pc;
-  assign intf.b_en = b_en;
-  assign intf.b_pc = b_pc;
-  assign intf.sel_a = sel_a;
-  assign intf.vref_sel = vref_sel;
+  assign intf.rstb = ~RESET;
+  rx_res_on term_code (
+    .RES_ON(RES_ON),
+    .zen(intf.zen),
+    .zctl(intf.zctl)
+  );
+  assign intf.vref_sel = VREF;
+  rx_afe_sequencer afe_seq (
+    .a_en(intf.a_en),
+    .a_pc(intf.a_pc),
+    .b_en(intf.b_en),
+    .b_pc(intf.b_pc),
+    .sel_a(intf.sel_a)
+  );
   assign intf.vdd = 1'b1;
   assign intf.vss = 1'b0;
 
-  assign dout_0  = intf.dout[0];
-  assign dout_1  = intf.dout[1];
-  assign dout_2  = intf.dout[2];
-  assign dout_3  = intf.dout[3];
-  assign dout_4  = intf.dout[4];
-  assign dout_5  = intf.dout[5];
-  assign dout_6  = intf.dout[6];
-  assign dout_7  = intf.dout[7];
-  assign dout_8  = intf.dout[8];
-  assign dout_9  = intf.dout[9];
-  assign dout_10 = intf.dout[10];
-  assign dout_11 = intf.dout[11];
-  assign dout_12 = intf.dout[12];
-  assign dout_13 = intf.dout[13];
-  assign dout_14 = intf.dout[14];
-  assign dout_15 = intf.dout[15];
-  assign dout_16 = intf.dout[16];
-  assign dout_17 = intf.dout[17];
-  assign dout_18 = intf.dout[18];
-  assign dout_19 = intf.dout[19];
-  assign dout_20 = intf.dout[20];
-  assign dout_21 = intf.dout[21];
-  assign dout_22 = intf.dout[22];
-  assign dout_23 = intf.dout[23];
-  assign dout_24 = intf.dout[24];
-  assign dout_25 = intf.dout[25];
-  assign dout_26 = intf.dout[26];
-  assign dout_27 = intf.dout[27];
-  assign dout_28 = intf.dout[28];
-  assign dout_29 = intf.dout[29];
-  assign dout_30 = intf.dout[30];
-  assign dout_31 = intf.dout[31];
-  assign divclk = intf.divclk;
+  // The word in arrival order.
+  wire [31:0] word = shuffle(intf.dout);
+  for (genvar k = 0; k < 16; k++) begin : bits
+    assign O_ST5[k] = word[2 * k];
+    assign E_ST5[k] = word[2 * k + 1];
+  end
+  assign CLK16 = intf.divclk;
+
   // The replica in the tile stands in for the arm of the clock distribution
-  // network in front of `clk`, which here is `ucie_clk_dist_network.sv`: a
-  // tree of `clocking_distribution_model`s under `UCIE_CLK_SKEW`, and a plain
-  // fanout with no delay at all otherwise.
+  // network in front of `CLK_IN_RX`, which here is `ucie_clk_dist_network.sv`:
+  // a tree of `clocking_distribution_model`s under `UCIE_CLK_SKEW`, and a
+  // plain fanout with no delay at all otherwise.
 `ifdef UCIE_CLK_SKEW
   localparam real CLK_TREE_DELAY_MU = `CLK_DIST_DELAY_MU;
   localparam real CLK_TREE_DELAY_SIGMA = `CLK_DIST_DELAY_SIGMA;
@@ -230,90 +155,35 @@ module rx_data_lane (
     .CLK_TREE_DELAY_SIGMA(CLK_TREE_DELAY_SIGMA)
   ) tile(
     .intf(intf),
-    .din(din)
+    .din(D2D_RX)
   );
 endmodule
 
+// The forwarded-clock RX tile, a stand-in on the Chisel side: the data tile's
+// termination and front-end controls, and a gate on the recovered clock.
 module rx_clock_lane (
-   input clkin,
-   output clkout,
-   input clk_gate_en,
-   input zen,
-   input zctl_0,
-   input zctl_1,
-   input zctl_2,
-   input zctl_3,
-   input zctl_4,
-   input zctl_5,
-   input zctl_6,
-   input zctl_7,
-   input zctl_8,
-   input zctl_9,
-   input zctl_10,
-   input zctl_11,
-   input zctl_12,
-   input zctl_13,
-   input zctl_14,
-   input zctl_15,
-   input zctl_16,
-   input zctl_17,
-   input zctl_18,
-   input zctl_19,
-   input a_en,
-   input a_pc,
-   input b_en,
-   input b_pc,
-   input sel_a,
-   input vref_sel_0,
-   input vref_sel_1,
-   input vref_sel_2,
-   input vref_sel_3,
-   input vref_sel_4,
-   input vref_sel_5,
-   input vref_sel_6
+  input clkin,
+  output clkout,
+  input clk_gate_en,
+  input [5:0] RES_ON,
+  input [7:0] VREF
 );
-  wire [19:0] zctl = {
-    zctl_0,
-    zctl_1,
-    zctl_2,
-    zctl_3,
-    zctl_4,
-    zctl_5,
-    zctl_6,
-    zctl_7,
-    zctl_8,
-    zctl_9,
-    zctl_10,
-    zctl_11,
-    zctl_12,
-    zctl_13,
-    zctl_14,
-    zctl_15,
-    zctl_16,
-    zctl_17,
-    zctl_18,
-    zctl_19
-  };
-  wire [6:0] vref_sel = {
-    vref_sel_0,
-    vref_sel_1,
-    vref_sel_2,
-    vref_sel_3,
-    vref_sel_4,
-    vref_sel_5,
-    vref_sel_6
-  };
   rxclk_tile_intf intf();
   assign intf.clk_gate_en = clk_gate_en;
   assign clkout = intf.clkout;
-  assign intf.zen = zen;
-  assign intf.zctl = zctl;
-  assign intf.a_en = a_en;
-  assign intf.a_pc = a_pc;
-  assign intf.b_en = b_en;
-  assign intf.b_pc = b_pc;
-  assign intf.sel_a = sel_a;
-  assign intf.vref_sel = vref_sel;
+  rx_res_on term_code (
+    .RES_ON(RES_ON),
+    .zen(intf.zen),
+    .zctl(intf.zctl)
+  );
+  assign intf.vref_sel = VREF;
+  rx_afe_sequencer afe_seq (
+    .a_en(intf.a_en),
+    .a_pc(intf.a_pc),
+    .b_en(intf.b_en),
+    .b_pc(intf.b_pc),
+    .sel_a(intf.sel_a)
+  );
   assign intf.vdd = 1'b1;
   assign intf.vss = 1'b0;
   rxclk_tile tile(
@@ -324,9 +194,9 @@ endmodule
 
 interface rxdata_tile_intf;
     logic clk;
-    // Delay taps on the received data, behind the clock tree replica,
-    // thermometer coded as on the TX tile. More taps delay the data and leave
-    // the clock where it is, so the clock samples earlier in the UI.
+    // Delay taps on the lane's clock, ahead of the deserializer, thermometer
+    // coded as on the TX tile. More taps delay the clock and leave the data
+    // where it is, so the clock samples later in the UI.
     logic [2**`SERDES_STAGES-1:0] Dctrl;
     logic divclk;
     logic rstb;
@@ -350,9 +220,9 @@ endinterface
 // before it is sampled, and arrives at the deserializer as late as the clock
 // does; `CLK_TREE_DELAY_MU` and `CLK_TREE_DELAY_SIGMA` are the arm's, so they
 // follow whatever distribution network the clock actually comes through. The
-// lane's delay line sits on the data too, behind the replica, and trims what
-// the replica and the arm do not match. The clock goes straight from the tree
-// to the deserializer.
+// lane's delay line sits on the clock, between the tree and the deserializer,
+// as on the delivered tile, and trims what the replica and the arm do not
+// match.
 module rxdata_tile #(
     parameter real CLK_TREE_DELAY_MU = `CLK_DIST_DELAY_MU,
     parameter real CLK_TREE_DELAY_SIGMA = `CLK_DIST_DELAY_SIGMA
@@ -406,20 +276,20 @@ clock_tree_replica #(
     .dout(dout_replica)
 );
 
-// Local delay line on the data, the RX counterpart of the TX tile's.
-logic dout_delayed;
+// Local delay line on the clock, the RX counterpart of the TX tile's.
+logic clk_delayed;
 local_delayline rxdl(
-    .clk_in(dout_replica),
+    .clk_in(intf.clk),
     .dl_ctrl(intf.Dctrl),
-    .clk_out(dout_delayed)
+    .clk_out(clk_delayed)
 );
 
 logic [`SERDES_STAGES-1:0] desclk;
-assign desclk[0] = intf.clk;
+assign desclk[0] = clk_delayed;
 generate
     if (`SERDES_STAGES > 1) begin
         clkdiv clkdiv (
-            .clkin(intf.clk),
+            .clkin(clk_delayed),
             .clkout(desclk[`SERDES_STAGES-1:1]),
             .rstb(intf.rstb)
         );
@@ -429,7 +299,7 @@ assign intf.divclk = desclk[`SERDES_STAGES-1];
 
 logic [2**`SERDES_STAGES-1:0] dout_tree;
 tree_des des(
-    .din(dout_delayed),
+    .din(dout_replica),
     .clk(desclk),
     .dout(dout_tree)
 );
@@ -570,8 +440,8 @@ endinterface
 // bits, i.e. for 32 bits `dout[0]` is UI 0, `dout[1]` is UI 16, `dout[2]` is
 // UI 8, and so on rather than `dout[t]` being UI `t`. A `tree_ser` on the far
 // end reverses the same way, so the two cancel bit for bit once the word
-// boundaries line up; against anything else the digital side has to undo it
-// (that is what the per-lane shuffler behind the tile is for).
+// boundaries line up. The delivered tile hands over its word in arrival order,
+// so the `RX_EDIT_DCC` shim undoes the tree with `shuffle`.
 //
 // One consequence: which `2**STAGES` UI of the stream land in one word is set
 // by where this tile's divider chain came out of reset, and because the tree

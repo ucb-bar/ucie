@@ -52,14 +52,6 @@ object TxLane {
   */
 class TxLaneCtlIO extends Bundle {
 
-  /** Which clock edge the tile synchronizes its divider reset (`RST_async`) on:
-    * the select of its `MUX_for_FF_Reset`. Either edge gives a clean reset.
-    *
-    * Declared first, so it is the MSB of the packed control word and the other
-    * control bits keep the positions they had before it was added.
-    */
-  val Edge_Sel = Bool()
-
   /** Pull-up driver impedance. A one turns its segment on. */
   val ENP = UInt(TxLane.DriverSegments.W)
 
@@ -104,18 +96,16 @@ object TxLaneCtlIO {
     )
 
   /** Control given bit for bit as the pins take it, for patterns [[codes]]
-    * cannot build. `edgeSel` sets `Edge_Sel`.
+    * cannot build.
     */
   def raw(
       enp: BigInt,
       enn: BigInt,
       enpEq: BigInt,
       ennEq: BigInt,
-      dctrl: BigInt,
-      edgeSel: Boolean = false
+      dctrl: BigInt
   ): TxLaneCtlIO =
     (new TxLaneCtlIO).Lit(
-      _.Edge_Sel -> edgeSel.B,
       _.ENP -> enp.U(TxLane.DriverSegments.W),
       _.ENN -> enn.U(TxLane.DriverSegments.W),
       _.ENP_EQ -> enpEq.U(TxLane.EqSegments.W),
@@ -126,68 +116,114 @@ object TxLaneCtlIO {
 
 class TxLaneIO extends Bundle {
 
-  /** Asynchronous reset for the tile's clock dividers (`RST_async`). High holds
-    * the divided clocks at zero; low lets them run.
+  /** Asynchronous reset for the tile's clock dividers (`RESET`). High holds the
+    * divided clocks at zero; low lets them run.
     */
   val rst = Input(AsyncReset())
 
-  /** High speed clock (`CK`). The tile makes its own complement internally. */
+  /** High speed clock (`CLK_IN_TX`). The tile makes its own complement
+    * internally.
+    */
   val clk = Input(Clock())
+
+  /** The word, sent bit 0 first. */
   val din = Input(Bits(TxLane.SerdesRatio.W))
 
   /** Tile output to the die-to-die channel (`D2D_TX`). */
   val dout = Output(Bool())
   val ctl = Input(new TxLaneCtlIO)
+
+  /** The tile's duty-cycle corrector. */
+  val dcc = Input(new DccPinsIO)
+
+  /** The corrector's comparator decision, asynchronous. */
+  val cmpQ = Output(Bool())
 }
 
-/** One UCIe TX tile: a 32:1 serializer on both clock edges, a delay line on the
-  * high speed clock, and the N-over-N output driver with its capacitive peaking
-  * equalizer branch.
+/** One UCIe TX tile: a 32:1 serializer on both clock edges, a delay line and
+  * duty-cycle corrector on the high speed clock, and the N-over-N output driver
+  * with its capacitive peaking equalizer branch.
+  *
+  * The tile takes a word on each rising edge of its own clock divided by 16 and
+  * sends `O_ST5<0>`, `E_ST5<0>`, `O_ST5<1>`, ..., `E_ST5<15>`. Splitting `din`
+  * into its even and odd bits sends it bit 0 first, in plain order.
   *
   * Control reaches the tile's pins unchanged, so what the register file holds
-  * is what the driver sees.
+  * is what the driver sees. The corrector's code and band are decoded here.
   */
 class TxLane(implicit includeDefaultModels: Boolean = false) extends RawModule {
   val io = IO(new TxLaneIO)
 
   val verilogBlackBox = Module(new VerilogTxLane)
-  verilogBlackBox.io.RST_async := io.rst
-  verilogBlackBox.io.CK := io.clk
-  verilogBlackBox.io.DataIN := io.din
-  io.dout := verilogBlackBox.io.D2D_TX
+  val bb = verilogBlackBox.io
+  bb.RESET := io.rst
+  bb.CLK_IN_TX := io.clk
+  bb.O_ST5 := VecInit(
+    (0 until TxLane.SerdesRatio / 2).map(k => io.din(2 * k))
+  ).asUInt
+  bb.E_ST5 := VecInit(
+    (0 until TxLane.SerdesRatio / 2).map(k => io.din(2 * k + 1))
+  ).asUInt
+  io.dout := bb.D2D_TX
 
-  verilogBlackBox.io.ENP := io.ctl.ENP
-  verilogBlackBox.io.ENN := io.ctl.ENN
-  verilogBlackBox.io.ENP_EQ := io.ctl.ENP_EQ
-  verilogBlackBox.io.ENN_EQ := io.ctl.ENN_EQ
-  verilogBlackBox.io.Dctrl := io.ctl.Dctrl
-  verilogBlackBox.io.Edge_Sel := io.ctl.Edge_Sel
+  bb.ENP := io.ctl.ENP
+  bb.ENN := io.ctl.ENN
+  bb.ENP_EQ := io.ctl.ENP_EQ
+  bb.ENN_EQ := io.ctl.ENN_EQ
+  bb.Dctrl := io.ctl.Dctrl
+
+  val (enN, enPB, capSel) = Dcc.decode(io.dcc.code, io.dcc.band)
+  bb.en_n := enN
+  bb.en_p_b := enPB
+  bb.cap_sel := capSel
+  bb.cap_sel_b := ~capSel
+  bb.sense_en := io.dcc.senseEn
+  bb.sense_en_b := !io.dcc.senseEn
+  bb.rdac_code := io.dcc.rdac
+  bb.cmp_swap := io.dcc.swap
+  bb.cmp_swap_b := !io.dcc.swap
+  bb.cmp_clk := io.dcc.cmpClk
+  io.cmpQ := bb.cmp_q
 }
 
-/** The delivered TX tile, `TX`, with port names matching its pins. Left off are
-  * the supplies (VDDQ, VDD, VSS), which the physical flow connects, and the 42
-  * internal nodes the tile brings out as outputs, which nothing reads; one is
-  * `rst`, its synchronized divider reset, not a second reset input.
+/** The delivered TX tile, `TX_EDIT4_DCC`, with port names matching its pins.
+  * Left off are the supplies (VDDQ, VDD, VSS), which the physical flow
+  * connects, and the internal nodes the tile brings out for probing. `CLK16`,
+  * its divided clock, isn't used: the PHY hands words over on the global
+  * divided clock, whose divider leaves reset with the tile's.
   */
 class VerilogTxLane(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
   val io = IO(new Bundle {
-    val DataIN = Input(Bits(TxLane.SerdesRatio.W))
-    val CK = Input(Clock())
+    val CLK_IN_TX = Input(Clock())
+    val RESET = Input(AsyncReset())
+    val O_ST5 = Input(Bits((TxLane.SerdesRatio / 2).W))
+    val E_ST5 = Input(Bits((TxLane.SerdesRatio / 2).W))
+    val CLK16 = Output(Bool())
+    val D2D_TX = Output(Bool())
     val Dctrl = Input(Bits(TxLane.DelayTaps.W))
     val ENP = Input(Bits(TxLane.DriverSegments.W))
     val ENN = Input(Bits(TxLane.DriverSegments.W))
     val ENP_EQ = Input(Bits(TxLane.EqSegments.W))
     val ENN_EQ = Input(Bits(TxLane.EqSegments.W))
-    val RST_async = Input(AsyncReset())
-    val Edge_Sel = Input(Bool())
-    val D2D_TX = Output(Bool())
+    val en_n = Input(Bits(Dcc.PullDownSwitches.W))
+    val en_p_b = Input(Bits(Dcc.PullUpSwitches.W))
+    val cap_sel = Input(Bits(2.W))
+    val cap_sel_b = Input(Bits(2.W))
+    val sense_en = Input(Bool())
+    val sense_en_b = Input(Bool())
+    val rdac_code = Input(Bits(Dcc.RdacWidth.W))
+    val cmp_swap = Input(Bool())
+    val cmp_swap_b = Input(Bool())
+    val cmp_clk = Input(Bool())
+    val cmp_q = Output(Bool())
   })
 
-  override val desiredName = "TX"
+  override val desiredName = "TX_EDIT4_DCC"
 
   if (includeDefaultModels) {
-    addResource("/vsrc/TX.v")
+    addResource("/vsrc/TX_EDIT4_DCC.v")
+    addResource("/vsrc/dcc.v")
   }
 }

@@ -3,11 +3,11 @@ package edu.berkeley.cs.uciedigital.phytest
 import chisel3._
 import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 import edu.berkeley.cs.uciedigital.phy.macros.clocking.ClkMux
@@ -70,13 +70,14 @@ class PhyTestDebugBumpsHarness(
   dut.io.debug.testTxLaneClk.foreach(_ := false.B.asClock)
   for ((name, i) <- PhyTest.DebugMuxInputs.zipWithIndex) {
     dut.io.debug.elements(name) match {
-      case c: Clock => c := io.taps(i).asClock
-      case b: Bool  => b := io.taps(i)
-      case other    => throw new IllegalArgumentException(s"$name is $other")
+      case c: Clock  => c := io.taps(i).asClock
+      case b: Bool   => b := io.taps(i)
+      case v: Vec[_] => v.foreach(_ := io.taps(i).asClock)
+      case other     => throw new IllegalArgumentException(s"$name is $other")
     }
   }
   // The sideband tester is in reset, so its serializer's clock is the main
-  // one. This is not the `sbTxClk` tap above, which only feeds the muxes.
+  // one.
   dut.io.sbTxClock := clock
   dut.io.sbTxReset := reset.asBool
 
@@ -107,7 +108,7 @@ class PhyTestDebugBumpsSpec extends AnyFunSpec with ChiselSim {
   // The tester instantiates analog macros, whose behavioral models Verilator
   // lints at.
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   val numLanes = 4
   val inputs = PhyTest.DebugMuxInputs

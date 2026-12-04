@@ -1,38 +1,87 @@
 `timescale 1ps/100fs
 
-// Shim matching the `TX` blackbox in `phy/macros/Tx.scala`, so a design
-// emitted from Chisel can be simulated against the tile model below. The port
-// widths are fixed here rather than taken from `constants.vams` because they
-// have to track `TxLane` on the Chisel side.
+// Shim matching the `TX_EDIT4_DCC` blackbox in `phy/macros/Tx.scala`, so a
+// design emitted from Chisel can be simulated against the tile model below.
+// The port widths are fixed here rather than taken from `constants.vams`
+// because they have to track `TxLane` on the Chisel side.
+//
+// The delivered tile sends `O_ST5[0]`, `E_ST5[0]`, `O_ST5[1]`, ... in that
+// order, bit 0 of the word first. `txdata_tile` sends its `DataIN` through a
+// bit-reversing tree, so the shim hands it the word through `shuffle`, which
+// undoes the tree. `CLK16` is the tree's slowest clock: the tree takes its word
+// on the rising edge, as the tile does.
+//
+// The duty-cycle corrector is the delivered `dcc` model, on the clock ahead
+// of the tile as in the delivered tile model. It passes the clock unchanged and gives
+// `cmp_q` for the calibration controller.
 //
 // VDDQ, VDD, and VSS are pins on the tile; this shim ties them off so the
 // digital-only flow does not have to route supplies.
-module TX (
-  input [31:0] DataIN,
-  input CK,
+module TX_EDIT4_DCC (
+  input CLK_IN_TX,
+  input RESET,
+  input [15:0] O_ST5,
+  input [15:0] E_ST5,
+  output CLK16,
+  output D2D_TX,
   input [31:0] Dctrl,
   input [8:0] ENP,
   input [8:0] ENN,
   input [3:0] ENP_EQ,
   input [3:0] ENN_EQ,
-  input RST_async,
-  // Picks the clock edge the tile synchronizes `RST_async` on, which the tile
-  // model below does not resolve.
-  input Edge_Sel,
-  output D2D_TX
+  input [82:0] en_n,
+  input [78:0] en_p_b,
+  input [1:0] cap_sel,
+  input [1:0] cap_sel_b,
+  input sense_en,
+  input sense_en_b,
+  input [6:0] rdac_code,
+  input cmp_swap,
+  input cmp_swap_b,
+  input cmp_clk,
+  output cmp_q
 );
+  import ucie_serdes_order::shuffle;
+
+  // The word in the order it goes out on the wire.
+  logic [31:0] word;
+  always_comb begin
+    for (int k = 0; k < 16; k++) begin
+      word[2 * k] = O_ST5[k];
+      word[2 * k + 1] = E_ST5[k];
+    end
+  end
+
+  wire clk;
+  dcc corrector (
+    .vin(CLK_IN_TX),
+    .vout(clk),
+    .en_n(en_n),
+    .en_p_b(en_p_b),
+    .cap_sel(cap_sel),
+    .cap_sel_b(cap_sel_b),
+    .sense_en(sense_en),
+    .sense_en_b(sense_en_b),
+    .rdac_code(rdac_code),
+    .cmp_swap(cmp_swap),
+    .cmp_swap_b(cmp_swap_b),
+    .cmp_clk(cmp_clk),
+    .cmp_q(cmp_q)
+  );
+
   txdata_tile_intf intf();
-  assign intf.DataIN = DataIN;
-  assign intf.CK = CK;
+  assign intf.DataIN = shuffle(word);
+  assign intf.CK = clk;
   assign intf.Dctrl = Dctrl;
   assign intf.ENP = ENP;
   assign intf.ENN = ENN;
   assign intf.ENP_EQ = ENP_EQ;
   assign intf.ENN_EQ = ENN_EQ;
-  assign intf.RST_async = RST_async;
+  assign intf.RST_async = RESET;
   assign intf.vddq = 1'b1;
   assign intf.vdd = 1'b1;
   assign intf.vss = 1'b0;
+  assign CLK16 = intf.divclk;
   txdata_tile tile(
     .intf(intf),
     .D2D_TX(D2D_TX)
@@ -75,6 +124,9 @@ interface txdata_tile_intf;
     logic [`TX_DRIVER_SEGMENTS-1:0] ENP, ENN;
     logic [`TX_DRIVER_EQ_SEGMENTS-1:0] ENP_EQ, ENN_EQ;
     logic [`TX_DCDL_TAPS-1:0] Dctrl;
+    // The serializer's slowest clock. The tree takes `DataIN` on its rising
+    // edge.
+    logic divclk;
     // VDDQ supplies the output driver, VDD the pre-driver and digital logic.
     wire vddq, vdd, vss;
 endinterface
@@ -116,6 +168,7 @@ module txdata_tile (
             );
         end
     endgenerate
+    assign intf.divclk = serclk[`SERDES_STAGES-1];
     wire serdout;
     tree_ser ser(
         .din(intf.DataIN),
@@ -254,9 +307,9 @@ endmodule
 //   D1 D17 D9 D25 D5 D21 D13 D29 D3 D19 D11 D27 D7 D23 D15 D31
 //
 // rather than D0 D1 D2 D3. `tree_des` reverses the same way, so a tree at each
-// end of a link cancels once the word boundaries line up; against anything else
-// the digital side has to undo it (that is what the per-lane shuffler in front
-// of the tile is for).
+// end of a link cancels once the word boundaries line up. The delivered tile
+// sends in plain order, so the `TX_EDIT4_DCC` shim undoes the tree with
+// `shuffle`.
 module tree_ser #(
     parameter integer STAGES = `SERDES_STAGES
 )(

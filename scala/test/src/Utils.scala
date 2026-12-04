@@ -65,6 +65,14 @@ object Utils {
       .withDisableFatalExitOnWarnings(true)
       .withTiming(Some(CompilationSettings.Timing.TimingEnabled))
 
+  /** For a design with a delivered lane tile, whose model has delays: Verilator
+    * 5 rejects them unless timing is on.
+    */
+  val timedVerilatorSettings =
+    quietVerilatorSettings.withTiming(
+      Some(CompilationSettings.Timing.TimingEnabled)
+    )
+
   val verilatorSettings =
     CompilationSettings.default
       .withDisableFatalExitOnWarnings(true)
@@ -213,7 +221,23 @@ fi
       topModule: String,
       sourceFilesList: Path,
       incDirs: Seq[Path] = Seq.empty
-  ) = {
+  ): Unit = writeXrunSimScriptWith(probeFile)(
+    path,
+    topModule,
+    sourceFilesList,
+    incDirs
+  )
+
+  /** [[writeXrunSimScript]] with `input` as the Tcl the simulator runs.
+    * `probe.tcl` dumps every signal and stops at 200 us; a longer test passes
+    * its own.
+    */
+  def writeXrunSimScriptWith(input: Path)(
+      path: Path,
+      topModule: String,
+      sourceFilesList: Path,
+      incDirs: Seq[Path]
+  ): Unit = {
     os.makeDir.all(path / os.up)
     // `-sysv_ext +.v` compiles `.v` files as SystemVerilog, like `-sverilog`
     // for VCS: some behavioral models use SystemVerilog in a `.v` file, such
@@ -232,7 +256,7 @@ xrun \\
   -spectre_args "+preset=mx +mt=32 -ahdllint=warn" \\
   -access +rwc \\
   -top $topModule \\
-  -input ${probeFile.toString} \\${incDirs
+  -input ${input.toString} \\${incDirs
           .map(dir => s"\n  -incdir $dir \\")
           .mkString("")}
   -define layer$$Verification$$Assert$$Temporal \\
@@ -313,13 +337,16 @@ ${
             "pll12g_top.v",
             "main_clk_sel_core.v",
             "global_delayline_gate.v",
+            "global_delayline_v6.v",
             "phytest_div_core.v",
             "sb_div_core.v",
-            "clock_receiver_esd_dcc.v",
-            "clock_receiver_esd_drv_lowspeed.v",
+            "clock_receiver_v2.v",
             "IO_ESD.v",
-            "D2D_ESD.v",
-            "ucie_rst_sync.v"
+            "D2D_ESD_CDM30V.v",
+            "ucie_rst_sync.v",
+            // The lane tiles' duty-cycle corrector, which the shims in
+            // `verilog/common` instantiate as the delivered models do.
+            "dcc.v"
           )
           // A renamed file leaves a dangling entry here that shows up only as
           // `*SE,FILEMIS` when a simulator runs, after compile, scalafmt and

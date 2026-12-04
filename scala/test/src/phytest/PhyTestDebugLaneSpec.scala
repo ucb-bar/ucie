@@ -4,11 +4,11 @@ import chisel3._
 import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
 import edu.berkeley.cs.uciedigital.phy.macros.TxLaneCtlIO
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
@@ -21,7 +21,7 @@ import edu.berkeley.cs.uciedigital.phy.Phy
   */
 class PhyTestDebugLaneHarness(
     numLanes: Int = 2,
-    shuffle: Int => Int = Phy.treeBitOrder
+    shuffle: Int => Int = identity
 ) extends Module {
   val io = IO(new Bundle {
     // Active low hold on the lane serdes, driven onto the datapath resets.
@@ -50,8 +50,8 @@ class PhyTestDebugLaneHarness(
   val laneClk = RegInit(false.B)
   laneClk := !laneClk
   dut.io.debug.testTxLaneClk.foreach(_ := laneClk.asClock)
-  dut.io.debug.testTxPadClk := laneClk.asClock
-  dut.io.debug.testRxPadClk := false.B.asClock
+  dut.io.debug.txClk.foreach(_ := laneClk.asClock)
+  dut.io.debug.rxClk.foreach(_ := false.B.asClock)
   // The tile no longer brings out its own divided clock, so the harness
   // supplies the one the tester hands words over on. Like the PHY's global TX
   // divider it is held by the same reset as the lane serdes, so the two come up
@@ -65,13 +65,21 @@ class PhyTestDebugLaneHarness(
     div
   }
   dut.io.debug.txDivClk := laneDivClk.asClock
-  dut.io.debug.sbTxClk := false.B.asClock
   Seq(
-    dut.io.debug.rxDivClk,
+    dut.io.debug.sbTxClkD0,
+    dut.io.debug.sbTxClkD1,
+    dut.io.debug.sbTxDataD0,
+    dut.io.debug.sbTxDataD1
+  ).foreach(_ := false.B)
+  dut.io.debug.rxDivClk := false.B.asClock
+  Seq(
+    dut.io.debug.txClkQDiv16,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
-    dut.io.debug.refClk
-  ).foreach(_ := false.B.asClock)
+    dut.io.debug.refClk,
+    dut.io.debug.txClkDiv256,
+    dut.io.debug.rxClkDiv256
+  ).flatten.foreach(_ := false.B.asClock)
   dut.io.debug.rxDataLsb := false.B
   dut.io.debug.txDataLsb := false.B
   // The sideband tester stays in reset below, so its serializer's clock is the
@@ -140,7 +148,7 @@ class PhyTestDebugLaneSpec extends AnyFunSpec with ChiselSim {
   // The tester instantiates analog macros, whose behavioral models Verilator
   // lints at.
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.timedVerilatorSettings)
 
   // Two words that share no rotation, so finding them back to back in the bit
   // stream cannot be a coincidence.
@@ -150,15 +158,13 @@ class PhyTestDebugLaneSpec extends AnyFunSpec with ChiselSim {
   // main clock and the serializer divides it by sixteen.
   val divCycle = 2 * 16
 
-  // The tile serializes with an adjacent-pairing binary tree, so the bit sent
-  // in UI t is word[bitrev5(t)] -- D0 D16 D8 D24 D4 D20 ... -- rather than
-  // word[t]. This is the one test that sees the wire order directly.
   // The bit the tile puts in UI `t`, given the shuffler permutation in front of
-  // it. The serializer sends `shuffled(treeBitOrder(t))`, and the shuffler maps
-  // `shuffled(i) = word(shuffle(i))`.
+  // it: the lane sends `shuffled(t)`, and the shuffler maps
+  // `shuffled(i) = word(shuffle(i))`. This is the one test that sees the wire
+  // order directly.
   def uis(word: BigInt, shuffle: Int => Int): Seq[Int] =
     (0 until Phy.SerdesRatio)
-      .map(t => ((word >> shuffle(Phy.treeBitOrder(t))) & 1).toInt)
+      .map(t => ((word >> shuffle(t)) & 1).toInt)
 
   describe("PhyTest TX data debug lane") {
     // Drives the debug lane with `words` under the given shuffler permutation
@@ -230,21 +236,13 @@ class PhyTestDebugLaneSpec extends AnyFunSpec with ChiselSim {
       }
 
     it("should send din bit 0 first under the default shuffler") {
-      // How the lane ships: the shuffler's reset value cancels the tile's tree
-      // order, so UI `t` carries `din(t)`.
-      assert(
-        (0 until Phy.SerdesRatio)
-          .map(t => Phy.treeBitOrder(Phy.treeBitOrder(t))) == (0 until
-          Phy.SerdesRatio),
-        "the default shuffler should cancel the tile's bit order"
-      )
-      runAndCheck(Phy.treeBitOrder, "bit ordered")
+      // How the lane ships: the identity shuffler, and the tile sends its
+      // word bit 0 first, so UI `t` carries `din(t)`.
+      runAndCheck(identity, "bit ordered")
     }
 
-    it("should send the tile's tree order under an identity shuffler") {
-      // With nothing cancelling it, the adjacent-pairing tree shows through:
-      // D0 D16 D8 D24 D4 D20 ...
-      runAndCheck(identity, "tree ordered")
+    it("should send the shuffler's order under another permutation") {
+      runAndCheck(t => Phy.SerdesRatio - 1 - t, "reversed")
     }
   }
 }
