@@ -1,5 +1,5 @@
 module mux16to1 #(
-  parameter real DELAY_PS = 59.0
+  parameter real DELAY_PS = 67.0
 ) (
   input  [15:0] Q,
   input  [3:0] sel,

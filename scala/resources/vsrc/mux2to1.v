@@ -1,5 +1,5 @@
 module mux2to1 #(
-  parameter real DELAY_PS = 15.0
+  parameter real DELAY_PS = 22.0
 ) (
   input  [1:0] Q,
   input  [0:0] sel,

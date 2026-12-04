@@ -1,5 +1,5 @@
 module mux4to1 #(
-  parameter real DELAY_PS = 29.0
+  parameter real DELAY_PS = 36.0
 ) (
   input  [3:0] Q,
   input  [1:0] sel,

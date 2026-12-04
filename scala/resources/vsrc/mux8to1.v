@@ -1,5 +1,5 @@
 module mux8to1 #(
-  parameter real DELAY_PS = 44.0
+  parameter real DELAY_PS = 51.0
 ) (
   input  [7:0] Q,
   input  [2:0] sel,
