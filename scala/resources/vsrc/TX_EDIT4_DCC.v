@@ -1,6 +1,8 @@
 // The TX lane tile's delivered model. Changed: the time unit moved from a
-// `timescale into each module, a two-state pad under Verilator, and the delays
-// rounded. Keep in step with the delivered model.
+// `timescale into each module, a two-state pad under Verilator, the delays
+// rounded, and each latch's `@*` written out as a list. With timing on, a
+// `@*` around a delay runs in Verilator as a loop that never waits. Keep in
+// step with the delivered model.
 //
 // Functional model of TX_EDIT4_DCC (32:1 serializing D2D transmitter), for digital
 // integration. It follows the schematic stage by stage, so the bit order, the clock edges and the
@@ -135,9 +137,9 @@ TX_EDIT4_DCC_branch #(.TD(T_GATE)) u_b (.clk2(clk2), .clk4(clk4), .clk8(clk8), .
 // SER_for_2to1: both inputs are latched on the rising edge of CLK; the CLK = 1 half sends branch A
 // (EVEN1 latch), the CLK = 0 half sends branch B (ODD1 -> ODD2 latches).
 reg a_l1, b_l1, b_l2;
-always @* if (!clk) a_l1 <= #(T_GATE) a_st1;
-always @* if (!clk) b_l1 <= #(T_GATE) b_st1;
-always @* if ( clk) b_l2 <= #(T_GATE) b_l1;
+always @(clk or a_st1) if (!clk) a_l1 <= #(T_GATE) a_st1;
+always @(clk or b_st1) if (!clk) b_l1 <= #(T_GATE) b_st1;
+always @(clk or b_l1) if ( clk) b_l2 <= #(T_GATE) b_l1;
 wire ser = clk ? a_l1 : b_l2;
 
 // Driver_Pre_Driver: pull-up = INP & ENP[k], pull-down = INN & ENN[k], INP = ser, INN = ~ser.
@@ -185,9 +187,9 @@ endgenerate
 // st2[0] is sent while CLK2 is high, st2[1] while CLK2 is low.
 reg ev2, od1, od2;
 wire c = ~clk2;
-always @* if ( c) ev2 <= #(TD) st2[0];
-always @* if ( c) od1 <= #(TD) st2[1];
-always @* if (!c) od2 <= #(TD) od1;
+always @(c or st2[0]) if ( c) ev2 <= #(TD) st2[0];
+always @(c or st2[1]) if ( c) od1 <= #(TD) st2[1];
+always @(c or od1) if (!c) od2 <= #(TD) od1;
 assign st1 = c ? od2 : ev2;
 endmodule
 
