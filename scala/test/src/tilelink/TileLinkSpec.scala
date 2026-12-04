@@ -701,7 +701,9 @@ end
   * helper the eye reports use. One copy keeps the sweeps comparable.
   */
 object TestDriverItems {
-  val scoring: String = """
+
+  /** The order a coarse phase sweep visits the codes in. */
+  val txPhaseSweep: String = """
 // The `c`-th of `n` coarse phase codes in the order a sweep visits them: the
 // even codes, then the odd. A code's low bit picks the main clock edge the
 // TxClkQ divider counts on, and the divider has no reset, so changing that
@@ -709,7 +711,9 @@ object TestDriverItems {
 function automatic integer tx_phase_sweep_code(input integer c, input integer n);
   return c < n / 2 ? 2 * c : 2 * (c - n / 2) + 1;
 endfunction
+"""
 
+  val scoring: String = txPhaseSweep + """
 // Which framing, if any, read clean for each scored lane at the last
 // measurement: 0 nominal, 1 a UI early, 2 a UI late, 3 real bit errors,
 // 4 the lane received nothing.
@@ -1134,7 +1138,7 @@ begin : eye
   $display("TEST PASSED");
 end
     """.trim,
-    moduleItems = """
+    moduleItems = TestDriverItems.txPhaseSweep + """
 integer lane_framing[`TRAIN_SCORE_LANES];
 
 // Waits for a burst to finish arriving.
