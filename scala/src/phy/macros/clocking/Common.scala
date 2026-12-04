@@ -596,22 +596,6 @@ class Esd(implicit includeDefaultModels: Boolean = false)
   }
 }
 
-// Die-to-die bump ESD clamp, the delivered `D2D_ESD_CDM30V`. Only the
-// protected net is connected here; the physical flow connects the supplies.
-class EsdRoutable(implicit includeDefaultModels: Boolean = false)
-    extends BlackBox
-    with HasBlackBoxResource {
-  val io = IO(new Bundle {
-    val D2D_signal = Input(Bool())
-  })
-
-  override val desiredName = "D2D_ESD_CDM30V"
-
-  if (includeDefaultModels) {
-    addResource("/vsrc/D2D_ESD_CDM30V.v")
-  }
-}
-
 class ClkDiv4IO extends Bundle {
   val clk = Input(Clock())
   val resetb = Input(AsyncReset())

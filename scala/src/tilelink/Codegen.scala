@@ -871,6 +871,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("bandModeTl", BandMode.tl.litValue),
         ("rxStartModeValid", RxStartMode.valid.litValue),
         ("rxStartModeImmediate", RxStartMode.immediate.litValue),
+        ("rxStartModeClkRepair", RxStartMode.clkRepair.litValue),
         ("captureModeFirst", CaptureMode.first.litValue),
         ("captureModeError", CaptureMode.error.litValue),
         ("defaultClkP", Codegen.defaultClkP),
@@ -897,11 +898,16 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("trainScoreLanes", BigInt(Codegen.trainScoreLanes(params.numLanes))),
         // The layout of every per-lane PhyTest vector (seeds, error counts,
         // `txInjectLane`, `rxDataLane`): the data lanes, then valid, track
-        // and the loopback lane.
+        // and the loopback lane. Then the P clock lane's slot in the pattern
+        // and capture SRAMs (`txDataLaneGroup`, `rxDataLane`).
         ("numTestLanes", BigInt(PhyTest.numTestLanes(params.numLanes))),
         ("validLane", BigInt(PhyTest.validLane(params.numLanes))),
         ("trackLane", BigInt(PhyTest.trackLane(params.numLanes))),
         ("loopbackLane", BigInt(PhyTest.loopbackLane(params.numLanes))),
+        (
+          "clkPSramLane",
+          BigInt(PhyTest.clkPSramLane(params.numLanes))
+        ),
         // `txValidLaneSel`/`rxValidLaneSel` codes for valid where it belongs
         // and for valid moved onto track.
         (
@@ -1474,9 +1480,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * on.
     *
     * The gate is in the clock lanes, before the RX clock tree, so turning it
-    * off stops the clock to every RX data lane. Everything on the RX divided
-    * clock also stops, including the reset synchronizer and the PHY side of the
-    * async queue. The receiver should be idle, not mid-burst, while it is off.
+    * off stops the clock to every RX lane. Everything on the RX divided clock
+    * also stops, including the reset synchronizer and the PHY side of the async
+    * queue. The receiver should be idle, not mid-burst, while it is off.
     */
   def formatSetRxClkEnFn(): String = {
     val body = new StringBuilder
@@ -1522,7 +1528,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * behind its clock tree replica, so it moves this lane's sampling point in
     * the UI and no other lane's. More taps delay the data relative to the
     * clock, so the lane samples earlier in the UI. `Dctrl` is thermometer
-    * coded. The clock lanes have no delay line and ignore it.
+    * coded. On a clock lane it moves only that lane's own deserializer, not the
+    * clock it taps for the other lanes.
     */
   def formatSetRxDelayFn(): String = {
     val body = new StringBuilder
@@ -2009,9 +2016,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     }
 
     {
-      // RX needs only data+valid+track (Phy.numRxDataLanes). Its clkP/clkN
-      // lanes recover a clock instead of deserializing a word, so they need
-      // no receiver enable.
+      // RX: data+valid+track (Phy.numRxDataLanes), the lanes whose words the
+      // controller reads. The clock lanes keep what the caller set.
       val rxLoopBody = new StringBuilder
       for (
         case (ofs, value) <- Seq(
