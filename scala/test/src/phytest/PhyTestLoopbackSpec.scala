@@ -221,7 +221,9 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
 
 class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    UcieSimBackend.orVerilator(Utils.timedVerilatorSettings)
+    UcieSimBackend.timed(Utils.timedVerilatorSettings)
+  // The main clock's period, 1 ns, which the tile models' delays fit inside.
+  val period = UcieSimBackend.timedPeriod
 
   val numLanes = 2
   val loopbackLane = numLanes + 2
@@ -259,9 +261,9 @@ class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
         c.io.rxDataLane.poke(0.U)
         c.io.rxDataOffset.poke(0.U)
         c.io.repeatPeriod.poke(words.length.U)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.serdesRstb.poke(true.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
 
         // The loopback lane sits in the last group, at the lane's own slot
         // within it.
@@ -270,23 +272,23 @@ class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
           c.io.txDataOffset.poke(offset.U)
           c.io.chunkIn.poke((word << (32 * (loopbackLane % 4))).U)
           c.io.writeChunk.poke(true.B)
-          c.clock.step()
+          c.clock.step(1, period)
           c.io.writeChunk.poke(false.B)
-          c.clock.step()
+          c.clock.step(1, period)
         }
 
         c.io.fsmRst.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.fsmRst.poke(false.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
 
         c.io.execute.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.execute.poke(false.B)
 
         // Both async queues have to carry their far sides out of reset before
         // anything moves, and each lane word takes a full divided cycle.
-        c.clock.step(64 * divCycle)
+        c.clock.step(64 * divCycle, period)
 
         assert(
           c.io.state.peek() == TxTestState.run,
@@ -307,7 +309,7 @@ class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
         c.io.rxDataLane.poke(loopbackLane.U)
         val captured = (0 until words.length).map { offset =>
           c.io.rxDataOffset.poke(offset.U)
-          c.clock.step(2)
+          c.clock.step(2, period)
           c.io.rxDataChunk.peek().litValue
         }
 
@@ -372,17 +374,17 @@ class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
         c.io.rxDataLane.poke(0.U)
         c.io.rxDataOffset.poke(0.U)
         c.io.repeatPeriod.poke(0.U)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.serdesRstb.poke(true.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.fsmRst.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.fsmRst.poke(false.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.execute.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.execute.poke(false.B)
-        c.clock.step(64 * divCycle)
+        c.clock.step(64 * divCycle, period)
         result = LfsrRun(
           c.io.rxPacketsReceived.peek().litValue,
           Seq(c.io.rxBitErrors, c.io.rxBitErrorsEarly, c.io.rxBitErrorsLate)
