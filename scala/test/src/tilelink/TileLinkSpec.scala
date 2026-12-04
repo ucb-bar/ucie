@@ -50,42 +50,14 @@ abstract class TestDriver extends ExtModule {
   def stallCycles: Int = 0
 }
 
-abstract class SVTestDriver extends TestDriver {
-
-  /** Half period of the analog bypass clock, in ps. 62.5 is 8 GHz, or 16 GT/s
-    * undivided. A driver overrides it to run at another rate without changing
-    * the design's reset defaults.
-    */
-  def bypassHalfPeriodPs: Double = 62.5
-
-  /** Half period of the digital bypass clock, the PHY test clock out of reset,
-    * in ps: 800 MHz unless a driver says otherwise.
-    */
-  def digitalBypassHalfPeriodPs: Double = 625.0
-
-  /** Chip clock cycles before the run is called hung. */
-  def timeoutCycles: Int = 100000
-
-  /** Whether to dump waveforms outside FSDB builds. A full dump of a long run
-    * at 8 GHz is too large to be useful.
-    */
-  def dumpWaves: Boolean = true
-
-  val tltReg = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
-  val tltMb = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
-
-  val codegen = new Codegen(new SystemVerilogFormatter)
-
-  /** Emits this driver as a SystemVerilog module.
-    *
-    * `body` is the stimulus, inlined into an `initial` block after reset, so it
-    * cannot declare subroutines. `moduleItems` goes at module scope next to the
-    * sequences `Codegen` emits; put a driver's own tasks there.
-    */
-  def setStimulus(name: String, body: String, moduleItems: String = "") =
-    setInline(
-      s"${name}.sv",
-      s"""
+/** SystemVerilog every `SVTestDriver`-style stimulus starts with: the register
+  * map, the TileLink tester bus and its driver module, and the register access
+  * macros. Shared so that a driver with more than one die builds on the same
+  * tasks.
+  */
+object SVTestbench {
+  def header(codegen: Codegen): String =
+    s"""
 `timescale 1ps/100fs
 
 function string basename(string path);
@@ -213,6 +185,62 @@ module TLTDriver(
     intf.resp_ready = 1'b0;
   end
 endmodule
+""".trim
+
+  val macros: String =
+    s"""
+  `define WRITE(drv, addr, data) drv.write(addr, data, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
+  `define READ(drv, addr, result) drv.read(addr, result, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
+  `define EXPECT(drv, addr, data) drv.expect_data(addr, data, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
+  `define WRITE_MSG(drv, addr, data, msg) drv.write(addr, data, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
+  `define READ_MSG(drv, addr, result, msg) drv.read(addr, result, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
+  `define EXPECT_MSG(drv, addr, data, msg) drv.expect_data(addr, data, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
+  `define WRITE_UCIE(drv, addr, data) drv.write_ucie(addr, data, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
+  `define READ_UCIE(drv, addr, result) drv.read_ucie(addr, result, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
+  `define EXPECT_UCIE(drv, addr, data) drv.expect_ucie(addr, data, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
+  `define WRITE_UCIE_MSG(drv, addr, data, msg) drv.write_ucie(addr, data, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
+  `define READ_UCIE_MSG(drv, addr, result, msg) drv.read_ucie(addr, result, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
+  `define EXPECT_UCIE_MSG(drv, addr, data, msg) drv.expect_ucie(addr, data, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
+""".stripPrefix("\n").stripSuffix("\n")
+}
+
+abstract class SVTestDriver extends TestDriver {
+
+  /** Half period of the analog bypass clock, in ps. 62.5 is 8 GHz, or 16 GT/s
+    * undivided. A driver overrides it to run at another rate without changing
+    * the design's reset defaults.
+    */
+  def bypassHalfPeriodPs: Double = 62.5
+
+  /** Half period of the digital bypass clock, the PHY test clock out of reset,
+    * in ps: 800 MHz unless a driver says otherwise.
+    */
+  def digitalBypassHalfPeriodPs: Double = 625.0
+
+  /** Chip clock cycles before the run is called hung. */
+  def timeoutCycles: Int = 100000
+
+  /** Whether to dump waveforms outside FSDB builds. A full dump of a long run
+    * at 8 GHz is too large to be useful.
+    */
+  def dumpWaves: Boolean = true
+
+  val tltReg = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
+  val tltMb = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
+
+  val codegen = new Codegen(new SystemVerilogFormatter)
+
+  /** Emits this driver as a SystemVerilog module.
+    *
+    * `body` is the stimulus, inlined into an `initial` block after reset, so it
+    * cannot declare subroutines. `moduleItems` goes at module scope next to the
+    * sequences `Codegen` emits; put a driver's own tasks there.
+    */
+  def setStimulus(name: String, body: String, moduleItems: String = "") =
+    setInline(
+      s"${name}.sv",
+      s"""
+${SVTestbench.header(codegen)}
 
 module ${name}(
   output reg digitalClock,
@@ -262,18 +290,7 @@ module ${name}(
   );
   TLTDriver regDrv (.clock(digitalClock), .intf(tltReg));
   TLTDriver mbDrv(.clock(digitalClock), .intf(tltMb));
-  `define WRITE(drv, addr, data) drv.write(addr, data, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
-  `define READ(drv, addr, result) drv.read(addr, result, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
-  `define EXPECT(drv, addr, data) drv.expect_data(addr, data, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
-  `define WRITE_MSG(drv, addr, data, msg) drv.write(addr, data, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
-  `define READ_MSG(drv, addr, result, msg) drv.read(addr, result, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
-  `define EXPECT_MSG(drv, addr, data, msg) drv.expect_data(addr, data, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
-  `define WRITE_UCIE(drv, addr, data) drv.write_ucie(addr, data, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
-  `define READ_UCIE(drv, addr, result) drv.read_ucie(addr, result, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
-  `define EXPECT_UCIE(drv, addr, data) drv.expect_ucie(addr, data, $$sformatf("%s:%0d", basename(`__FILE__), `__LINE__))
-  `define WRITE_UCIE_MSG(drv, addr, data, msg) drv.write_ucie(addr, data, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
-  `define READ_UCIE_MSG(drv, addr, result, msg) drv.read_ucie(addr, result, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
-  `define EXPECT_UCIE_MSG(drv, addr, data, msg) drv.expect_ucie(addr, data, $$sformatf("%s (%s:%0d)", msg, basename(`__FILE__), `__LINE__))
+${SVTestbench.macros}
 ${Codegen.indent(codegen.formatFns())}
 ${Codegen.indent(moduleItems)}
   initial digitalClock = 1'b0;
@@ -692,6 +709,61 @@ begin : rx_clk_gate
 
   $display("TEST PASSED");
 end
+    """.trim
+  )
+}
+
+/** With the RX on this die's TX clock (`rxClkFromTxQ`), the RX P clock lane
+  * deserializes the forwarded clock as data, and `PhyTest` shows its last two
+  * words. A running clock reads as alternating bits; a clock lane whose bump
+  * stops toggling reads flat.
+  *
+  * The harness loops each TX bump onto its RX bump, so the forwarded clock is
+  * this die's own P clock lane sending `txClkP`.
+  */
+class RxClkLaneWordsTestDriver extends SVTestDriver {
+  setStimulus(
+    "RxClkLaneWordsTestDriver",
+    """
+begin : rx_clk_lane_words
+  reg [63:0] p;
+
+  setup_ucie();
+
+  // Onto TxClkQ with both clocks stopped, so no tree sees a runt.
+  set_clk_en(0);
+  set_rx_clk_en(0);
+  `WRITE_UCIE(regDrv, `RX_CLK_FROM_TX_Q, 64'h1);
+  set_rx_clk_en(1);
+  set_clk_en(1);
+
+  wait_clk_words(1, p);
+  $display("Clock running: rxClkPWords %h", p);
+  assert(is_clock(p)) else $fatal(1, "a running clock read %h", p);
+
+  // The P lane stops toggling: the TX clock lane sends its pattern as zeros.
+  `WRITE_UCIE(regDrv, `TX_CLK_P, 64'h0);
+  wait_clk_words(0, p);
+  $display("Clock flat: rxClkPWords %h", p);
+  assert(p === 64'h0) else $fatal(1, "with the clock flat, read %h", p);
+
+  $display("TEST PASSED");
+end
+    """.trim,
+    moduleItems = """
+// Alternating bits, either phase: a clock sampled once a UI.
+function automatic bit is_clock(input [63:0] w);
+  return w === 64'h5555555555555555 || w === 64'haaaaaaaaaaaaaaaa;
+endfunction
+
+// Reads until the lane looks as expected (a clock, or flat at zero) or twenty
+// reads pass, for the words to come through the RX queue.
+task automatic wait_clk_words(input bit clock, output [63:0] p);
+  for (int i = 0; i < 20; i++) begin
+    `READ_UCIE(regDrv, `RX_CLK_P_WORDS, p);
+    if (clock ? is_clock(p) : p === 64'h0) break;
+  end
+endtask
     """.trim
   )
 }
@@ -3628,8 +3700,8 @@ end
   *
   * This checks the wiring: each lane's thermometer code reaches only that
   * lane's tile pins, reads back, and resets to zero. Each lane gets a different
-  * tap count, so a code on the wrong lane shows. The two clock lanes have no
-  * delay line and are skipped.
+  * tap count, so a code on the wrong lane shows. The P clock lane is an RX tile
+  * like the rest, delay line included; the N clock bump has none.
   */
 class RxDelayTestDriver extends SVTestDriver {
   setStimulus(
@@ -3686,8 +3758,8 @@ object RxDelayTestDriver {
   private val numLanes = UcieTLParams().numLanes
 
   /** Every `rxctl` entry with a delay line, and the lane wrapper whose tile it
-    * drives: the PHY's data, valid and track lanes, then PhyTest's loopback
-    * receiver.
+    * drives: every RX tile of the PHY, the P clock lane included, then
+    * PhyTest's loopback receiver.
     */
   val lanes: Seq[(Int, String)] =
     (0 until numLanes).map(i => i -> s"SimTop.harness.ucieTL.phy.rxdata$i") ++
@@ -3696,6 +3768,8 @@ object RxDelayTestDriver {
           "SimTop.harness.ucieTL.phy.rxvalid",
         edu.berkeley.cs.uciedigital.phy.Phy.trackLane(numLanes) ->
           "SimTop.harness.ucieTL.phy.rxtrack",
+        edu.berkeley.cs.uciedigital.phy.Phy.clkPLane(numLanes) ->
+          "SimTop.harness.ucieTL.phy.rxClkP",
         (numLanes + 4) -> "SimTop.harness.ucieTL.test.rxloopback"
       )
 
@@ -3743,8 +3817,8 @@ endfunction
   *
   * It calibrates the lanes at the ends of the controller's order: the PHY's
   * last TX lane, PhyTest's loopback and debug TX lanes, the PHY's last RX data
-  * lane and the loopback receiver. Short searches keep a lane to about a
-  * microsecond.
+  * lane, its P clock lane and the loopback receiver. Short searches keep a lane
+  * to about a microsecond.
   */
 class DccRegsTestDriver extends SVTestDriver {
   import DccRegsTestDriver._
@@ -3851,31 +3925,34 @@ object DccRegsTestDriver {
   private val test = "SimTop.harness.ucieTL.test"
 
   /** The controller's lanes, in its order, by the tile each drives: every TX
-    * tile in `txctl` order then the debug lane, then the RX data tiles and the
-    * loopback receiver.
+    * tile in `txctl` order then the debug lane, then every RX tile in `rxctl`
+    * order (no N clock lane) and the loopback receiver. The RX P clock lane is
+    * named after its `val` in `Phy`.
     */
   val tiles: Seq[String] =
     (0 until numLanes + 4).map(l =>
       s"$phy.${Phy.laneName("tx", l, numLanes)}"
     ) ++
       Seq(s"$test.txloopback", s"$test.txdebug") ++
-      (0 until numLanes + 2).map(l =>
-        s"$phy.${Phy.laneName("rx", l, numLanes)}"
+      (0 until Phy.numRxLanes(numLanes)).map(l =>
+        if (l == Phy.clkPLane(numLanes)) s"$phy.rxClkP"
+        else s"$phy.${Phy.laneName("rx", l, numLanes)}"
       ) :+
       s"$test.rxloopback"
   val numDcc = tiles.length
   val numTx = numLanes + 6
 
   // The PHY's last TX lane, the loopback and debug TX lanes; the last RX data
-  // lane and the loopback receiver (rxctl 20).
+  // lane, the P clock lane and the loopback receiver (rxctl 20).
   val txLanes = Seq(numLanes + 3, numLanes + 4, numLanes + 5)
-  val rxctlLanes = Seq(numLanes + 1, numLanes + 4)
+  val rxctlLanes = Seq(numLanes + 1, numLanes + 2, numLanes + 4)
   val txMask = txLanes.map(BigInt(1) << _).sum
   val rxMask = rxctlLanes.map(BigInt(1) << _).sum
-  // The same lanes in the controller's order.
-  val expected = (txLanes ++ Seq(numTx + numLanes + 1, numTx + numLanes + 2))
-    .map(BigInt(1) << _)
-    .sum
+  // The same lanes in the controller's order, where the loopback receiver
+  // follows the last RX tile.
+  val expected = (txLanes ++ rxctlLanes.map(l =>
+    numTx + (if (l == numLanes + 4) Phy.numRxLanes(numLanes) else l)
+  )).map(BigInt(1) << _).sum
 
   val search: BigInt = (new DccSearchParams)
     .Lit(
@@ -4599,6 +4676,17 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
         Utils.buildRoot / "UcieTL_should_trim_each_RX_lanes_sampling_delay_from_its_own_register_using_Xcelium"
       )
     }
+    it(
+      "should read the forwarded clock in the RX clock lanes' words using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new RxClkLaneWordsTestDriver),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "UcieTL_should_read_the_forwarded_clock_in_the_RX_clock_lanes_words_using_Xcelium"
+      )
+    }
+
     it(
       "should calibrate the duty-cycle correctors through the registers using Xcelium"
     ) {

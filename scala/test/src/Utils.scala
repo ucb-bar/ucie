@@ -342,7 +342,7 @@ ${
             "sb_div_core.v",
             "clock_receiver_v2.v",
             "IO_ESD.v",
-            "D2D_ESD_CDM30V.v",
+            "sb_receiver.v",
             "ucie_rst_sync.v",
             // The lane tiles' duty-cycle corrector, which the shims in
             // `verilog/common` instantiate as the delivered models do.

@@ -148,7 +148,9 @@ class PhyTestDebugLaneSpec extends AnyFunSpec with ChiselSim {
   // The tester instantiates analog macros, whose behavioral models Verilator
   // lints at.
   implicit val sim: HasSimulator =
-    UcieSimBackend.orVerilator(Utils.timedVerilatorSettings)
+    UcieSimBackend.timed(Utils.timedVerilatorSettings)
+  // The main clock's period, 1 ns, which the tile models' delays fit inside.
+  val period = UcieSimBackend.timedPeriod
 
   // Two words that share no rotation, so finding them back to back in the bit
   // stream cannot be a coincidence.
@@ -181,22 +183,22 @@ class PhyTestDebugLaneSpec extends AnyFunSpec with ChiselSim {
             (words.lift(2 * i + 1).getOrElse(BigInt(0)) << 32)
           c.io.data(i).poke(value.U)
         }
-        c.clock.step(4)
+        c.clock.step(4, period)
         // Release the serializer's divider, then load the FSM's seeds.
         c.io.serdesRstb.poke(true.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.fsmRst.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.fsmRst.poke(false.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
 
         assert(c.io.state.peek() == TxTestState.idle)
         assert(c.io.packetsEnqueued.peek().litValue == 0)
 
         c.io.execute.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.execute.poke(false.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
         assert(
           c.io.state.peek() == TxTestState.run,
           "execute should start the debug lane"
@@ -205,7 +207,7 @@ class PhyTestDebugLaneSpec extends AnyFunSpec with ChiselSim {
         // The queue's enqueue side only opens once the lane's divided clock has
         // carried the sink out of reset, which takes tens of divided cycles --
         // and one divided cycle is 32 main clock cycles.
-        c.clock.step(16 * divCycle)
+        c.clock.step(16 * divCycle, period)
         assert(
           c.io.packetsEnqueued.peek().litValue > 0,
           "the debug FSM should be enqueuing once the async queue opens"
@@ -216,7 +218,7 @@ class PhyTestDebugLaneSpec extends AnyFunSpec with ChiselSim {
         // trips around the two word pattern.
         val stream = (0 until 8 * Phy.SerdesRatio).map { _ =>
           val bit = c.io.txData.peek().litValue.toInt
-          c.clock.step()
+          c.clock.step(1, period)
           bit
         }
 

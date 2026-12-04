@@ -7,7 +7,7 @@ module ucie_clk_dist_network(
 
     input rxClk,
     output [19:0] txLaneClk,
-    output [17:0] rxLaneClk,
+    output [18:0] rxLaneClk,
 
     // The tester's lanes (TX data debug, loopback TX, loopback RX).
     output [2:0] testTxLaneClk,
@@ -44,10 +44,12 @@ module ucie_clk_dist_network(
     output [1:0] muxTxClkDiv256,
     output [1:0] muxRxClkDiv256
 );
-    // Lane map for numLanes = 16: 0..15 data, 16 valid, 17 track, 18 and 19 the
-    // two forwarded-clock lanes. The clock lanes run off the quadrature phase so
-    // the transmitted clock is centered in the data eye; everything else runs
-    // off the in-phase clock.
+    // Lane map for numLanes = 16, both directions: 0..15 data, 16 valid, 17
+    // track, 18 and 19 the two forwarded-clock lanes. The TX clock lanes run off
+    // the quadrature phase so the transmitted clock is centered in the data eye;
+    // everything else on TX runs off the in-phase clock. RX has no tile on the
+    // N clock lane; every other RX lane, the P clock lane's deserializer
+    // included, runs off the RX clock.
     localparam integer TXCLKP_LANE = 18;
     localparam integer TXCLKN_LANE = 19;
 
@@ -72,8 +74,9 @@ module ucie_clk_dist_network(
     // `clocking_distribution_model` fans one clock out to sixteen, so the
     // lanes are grouped by the clock they take: the data lanes off the
     // in-phase clock, valid and track off the same but through their own arm,
-    // and the two forwarded-clock lanes off the quadrature clock. Outputs
-    // beyond what a group needs are left unused.
+    // and the two forwarded-clock lanes off the quadrature clock. On RX the
+    // P clock lane shares valid and track's arm. Outputs beyond what a group
+    // needs are left unused.
     //
     // Off by default, including under the analog models: the tree is eighty
     // analog clock nets and costs several times the run time of the fanout.
@@ -112,10 +115,11 @@ module ucie_clk_dist_network(
     ) rx_aux_dist (.clk_in(rxClk), .clk_out(rx_aux));
     assign rxLaneClk[16] = rx_aux[0];
     assign rxLaneClk[17] = rx_aux[1];
+    assign rxLaneClk[18] = rx_aux[2];
 `else
     assign txLaneClk = txLaneSrc;
     generate
-        for (genvar i = 0; i < 18; i++) begin
+        for (genvar i = 0; i < 19; i++) begin
             assign rxLaneClk[i] = rxClk;
         end
     endgenerate

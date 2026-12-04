@@ -1526,13 +1526,13 @@ class UcieTLRegs(
       })
 
       // DUTY-CYCLE CORRECTORS
-      // Every TX tile and RX data tile has one; the forwarded-clock RX tiles
-      // don't. One `DccController` drives them all: open loop (each lane's
+      // Every TX and RX tile has one, the P forwarded-clock RX tile included.
+      // One `DccController` drives them all: open loop (each lane's
       // `txDcc`/`rxDcc` register straight to its pins), or calibrating the
       // lanes in the masks, once or continuously. `txDcc`, its results and
       // `dccCalTxMask` are indexed like `txctl`, with the TX debug lane last;
-      // `rxDcc` and its results like `rxctl` (the two clock lanes' entries do
-      // nothing).
+      // `rxDcc`, its results and `dccCalRxMask` like `rxctl` (the N clock
+      // bump's entries do nothing: it has no tile).
       val numTxDcc = params.numLanes + 6
       val numRxctl = params.numLanes + 5
       val txDcc = RegInit(VecInit(Seq.fill(numTxDcc)(DccPinsIO.idle)))
@@ -1547,10 +1547,11 @@ class UcieTLRegs(
       val dccCalStart = Wire(DecoupledIO(UInt(1.W)))
       dccCalStart.ready := true.B
       // The controller's lanes: every TX tile in `txDcc` order, then the RX
-      // data tiles in `rxctl` order. The RX data lanes are clocked by the RX
-      // forwarded clock (group 1); the TX tiles, and the loopback receiver,
-      // which samples with a TX clock, by the TX clock (group 0).
-      val rxDccLanes = (0 until params.numLanes + 2) :+ (params.numLanes + 4)
+      // tiles in `rxctl` order. The PHY's RX lanes are clocked by the RX clock
+      // (group 1); the TX tiles, and the loopback receiver, which samples with
+      // a TX clock, by the TX clock (group 0).
+      val rxDccLanes =
+        (0 until Phy.numRxLanes(params.numLanes)) :+ (params.numLanes + 4)
       val dcc = Module(
         new DccController(
           Seq.fill(numTxDcc)(0) ++ rxDccLanes.map(l =>
@@ -1670,6 +1671,7 @@ class UcieTLRegs(
       val trackCntHold = RegInit(false.B)
       val txClkDirect = RegInit(false.B)
       io.txClkDirect := txClkDirect
+      val txClkPFromSram = RegInit(false.B)
       // 2-FF syncs, like `sbTlRxOverflow`: each flag is sticky and set on a
       // packet clock.
       val txTestFifoUnderflow =
@@ -1851,6 +1853,7 @@ class UcieTLRegs(
       io.test.txClkPostamble := applyShift(txClkPostamble)
       io.test.txClkParkAlternate := applyShift(txClkParkAlternate)
       io.test.txTrackClk := applyShift(txTrackClk)
+      io.test.txClkPFromSram := applyShift(txClkPFromSram)
       io.test.txTrackWord := applyShift(txTrackWord)
       io.test.rxCaptureStart := applyShift(rxCaptureStart)
       io.test.txInjectError := applyShift(txInjectError.valid)
@@ -2126,6 +2129,12 @@ class UcieTLRegs(
           else 0.U(dccResult(0).getWidth.W),
           s"rxDccResult_$i"
         )
+      ) ++ Seq(
+        // The P clock lane's last two words and its pattern SRAM select;
+        // see `PhyTestRegsIO`. At the end, so that no register before them
+        // moves.
+        toRegFieldR(applyShift(io.test.rxClkPWords), "rxClkPWords"),
+        toRegFieldRw(txClkPFromSram, "txClkPFromSram")
       )
 
       require(
@@ -2617,6 +2626,8 @@ class UcieTL(
     val rxUcieFifo =
       Module(new AsyncQueue(new RxIO(params.numLanes), params.queueParams))
     rxUcieFifo.io.enq.bits := phy.io.rx
+    // Only PhyTest takes the P clock lane's words.
+    rxUcieFifo.io.enq.bits.clkp := 0.U
     rxUcieFifo.io.enq.valid := true.B
     rxUcieFifo.io.enq_clock := phy.io.clkRst.rxDivClk
     rxUcieFifo.io.enq_reset := phy.io.clkRst.rxDatapathRstSync
@@ -2713,8 +2724,10 @@ class UcieTL(
     digiToPhyRx.bits.data := rxUcieFifo.io.deq.bits.data
     digiToPhyRx.bits.valid := rxUcieFifo.io.deq.bits.valid
     digiToPhyRx.bits.trk := rxUcieFifo.io.deq.bits.track
-    // TODO: RxIO has no clkp/clkn; use the forwarded-clock patterns until sampled clkP/clkN exist.
-    // Need them for training and link bringup.
+    // TODO: the P clock lane's words (RxIO clkp) go to PhyTest only for now,
+    // and the RX has no N clock lane, so the controller gets the
+    // forwarded-clock patterns. It needs real ones for training and link
+    // bringup.
     digiToPhyRx.bits.clkP := "h55555555".U
     digiToPhyRx.bits.clkN := "haaaaaaaa".U
     digiToPhyRx.valid := rxUcieFifo.io.deq.valid
@@ -2987,6 +3000,7 @@ class UcieTL(
         Module(new AsyncQueue(new RxIO(params.numLanes), params.queueParams))
       val validFramer = Module(new ValidFramer(params.numLanes))
       rxTlFifo.io.enq.bits := phy.io.rx
+      rxTlFifo.io.enq.bits.clkp := 0.U
       // Unlike the PHY's other RX queues, fed only in `tl` mode. Its output is
       // decoded into TL requests on the bus, so another controller's words
       // must never reach it. The select comes from the PHY test clock, so a

@@ -91,11 +91,23 @@ class RxClkLaneGateStimulus extends ExtModule {
 class RxClkLaneGateHarness extends RawModule {
   val lane = Module(new RxClkLane()(includeDefaultModels = true))
   val stim = Module(new RxClkLaneGateStimulus)
-  lane.io.clkin := stim.clkin
-  lane.io.clk_gate_en := stim.clk_gate_en
+  lane.io.din := stim.clkin.asBool
+  lane.io.clkGateEn := stim.clk_gate_en
   stim.clkout := lane.io.clkout
-  lane.io.RES_ON := 0.U
-  lane.io.VREF := 0.U
+  // The deserializer half is not under test: clocked off its own tap, as on
+  // the forwarded clock, its dividers held in reset.
+  lane.io.clk := lane.io.clkout
+  lane.io.rst := true.B.asAsyncReset
+  lane.io.ctl := 0.U.asTypeOf(lane.io.ctl)
+  lane.io.dcc := DccPinsIO.idle
+
+  // Idle, for its model, which the clock lane's instantiates.
+  val dataLane = Module(new RxDataLane()(includeDefaultModels = true))
+  dataLane.io.din := false.B
+  dataLane.io.clk := false.B.asClock
+  dataLane.io.rst := true.B.asAsyncReset
+  dataLane.io.ctl := 0.U.asTypeOf(dataLane.io.ctl)
+  dataLane.io.dcc := DccPinsIO.idle
 }
 
 class RxClkLaneGateSpec extends AnyFunSpec {

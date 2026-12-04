@@ -1,21 +1,26 @@
 package edu.berkeley.cs.uciedigital.phy
 
 import chisel3._
+import chisel3.experimental.noPrefix
 import chisel3.util._
 import edu.berkeley.cs.uciedigital.phy.macros._
 import edu.berkeley.cs.uciedigital.phy.macros.clocking._
 
 /** Lane numbering, the same in both directions: the `numLanes` data lanes, then
-  * valid, track, and the two forwarded-clock lanes. TX has all `numLanes + 4`.
-  * RX uses the same numbering, but only the first `numLanes + 2` carry a word;
-  * its clock lanes recover a clock.
+  * valid, track, and the two forwarded-clock lanes. TX has all `numLanes + 4`
+  * tiles. On RX the first `numLanes + 2` carry the link's words; the P clock
+  * lane taps the forwarded clock for the lane clock network and deserializes it
+  * too, for `PhyTest` to show software. The N clock bump has only a termination
+  * and an ESD clamp: nothing uses it.
   *
   * Per-lane controls in [[PhyRegsIO]], lane clocks from `ClkDistNetwork`, taps
   * in [[PhyDebugIO]] and the bump fan-out all use this order. [[TxIO]] and
   * [[RxIO]] name their lanes instead.
   *
   * The PHY does not repair lanes. Moving valid to another lane is a test
-  * function in `PhyTest`.
+  * function in `PhyTest`. For checking the forwarded clock, the RX can run off
+  * this die's TX clock (`rxClkFromTxQ`), so that the P clock lane's
+  * deserializer samples the forwarded clock as data.
   */
 object Phy {
   // Bits per lane per divided clock cycle, set by the TX tile's serializer.
@@ -42,6 +47,9 @@ object Phy {
 
   // Lane layout; see the numbering above.
   def numTxLanes(numLanes: Int): Int = numLanes + 4
+  // Every RX tile: data, valid, track and the P clock lane.
+  def numRxLanes(numLanes: Int): Int = numLanes + 3
+  // The RX lanes whose words carry the link: data, valid and track.
   def numRxDataLanes(numLanes: Int): Int = numLanes + 2
   def validLane(numLanes: Int): Int = numLanes
   def trackLane(numLanes: Int): Int = numLanes + 1
@@ -88,13 +96,16 @@ class TxIO(numLanes: Int = 16) extends Bundle {
   val clkn = Bits(Phy.SerdesRatio.W)
 }
 
-/** One deserialized word per RX lane that carries data, in [[TxIO]]'s order.
-  * The forwarded-clock lanes recover a clock, so they have no entry.
+/** One deserialized word per RX tile, in [[TxIO]]'s order. The P clock lane's
+  * word is what its deserializer makes of the forwarded clock: only `PhyTest`
+  * reads it, for software to check that clock with. The N clock bump has no
+  * tile.
   */
 class RxIO(numLanes: Int = 16) extends Bundle {
   val data = Vec(numLanes, Bits(Phy.SerdesRatio.W))
   val valid = Bits(Phy.SerdesRatio.W)
   val track = Bits(Phy.SerdesRatio.W)
+  val clkp = Bits(Phy.SerdesRatio.W)
 }
 
 // Sideband bumps as the PHY sees them. On TX, the `SbDriver` on each bump does
@@ -229,7 +240,9 @@ class PhyClkRstIO extends Bundle {
   val phyTestClkEn = Input(Bool())
   val sbClkEn = Input(Bool())
   // Runs the RX lanes from the TX quadrature clock rather than the recovered
-  // RX forwarded clock, for when the far side's clock is not behaving.
+  // RX forwarded clock, for when the far side's clock is not behaving. The P
+  // clock lane then samples the forwarded clock as data, so software can see
+  // in its words (`PhyTest`'s `rxClkPWords`) whether one arrives.
   val rxClkFromTxQ = Input(Bool())
   // The global delay line on the TX quadrature clock.
   val clkPhaseSel = Input(UInt(ClockingTile.phaseSelWidth.W))
@@ -317,11 +330,10 @@ class TxLaneDigitalCtlIO extends Bundle {
 class RxLaneDigitalCtlIO extends Bundle {
   // Control that goes straight out to the analog tile's pins: termination,
   // the front end's DAC, and the clock delay line (more taps sample later).
-  // The clock lanes have no delay line, so their `Dctrl` does nothing.
   val tile = new RxLaneCtlIO
   val shuffler = Vec(32, UInt(5.W))
   val sample_negedge = Bool()
-  // The data tile's duty-cycle corrector. The clock lanes have none.
+  // The tile's duty-cycle corrector.
   val dcc = new DccPinsIO
 }
 
@@ -332,8 +344,10 @@ class PhyRegsIO(numLanes: Int = 16) extends Bundle {
   val txctl = Input(Vec(numLanes + 4, new TxLaneDigitalCtlIO))
 
   // RX CONTROL
-  // Per-tile lane control, indexed like `txctl`. On the forwarded-clock lanes
-  // only termination and `VREF` do anything.
+  // Per-tile lane control, indexed like `txctl`. The P forwarded-clock lane is
+  // an RX tile like the rest; its delay line and corrector are on its
+  // deserializer's clock, not on the tap it hands the lane clock network. The
+  // N clock bump has only a termination, so only its `RES_ON` does anything.
   val rxctl = Input(Vec(numLanes + 4, new RxLaneDigitalCtlIO))
   // Per TX lane (indexed like `txctl`): whole-UI delay before the serializer,
   // 0 to `Phy.MaxUiDelay`. At 1, a word's last UI goes out first in the next
@@ -357,9 +371,10 @@ class PhyRegsIO(numLanes: Int = 16) extends Bundle {
 
   // DCC STATUS
   // Each tile's duty-cycle comparator decision, straight from the tile:
-  // asynchronous. TX in `txctl` order, RX for the data lanes.
+  // asynchronous. Both in lane order, `txctl` and `rxctl`; RX has no entry for
+  // the N clock bump, the last.
   val txDccCmpQ = Output(Vec(Phy.numTxLanes(numLanes), Bool()))
-  val rxDccCmpQ = Output(Vec(Phy.numRxDataLanes(numLanes), Bool()))
+  val rxDccCmpQ = Output(Vec(Phy.numRxLanes(numLanes), Bool()))
   // A flop toggling on each divided clock. The DCC controller watches them to
   // tell when the lanes' clocks are gated.
   val txDivToggle = Output(Bool())
@@ -483,12 +498,13 @@ class Phy(
   sbTxData.io.in := io.sb.txData
   io.top.sbTxData := sbTxData.io.out
   sbTxData.io.ctl := PadDriverCtlIO.full
-  val esdSbRxClk = Module(new EsdRoutable)
-  val esdSbRxData = Module(new EsdRoutable)
-  esdSbRxClk.io.D2D_signal := io.top.sbRxClk.asBool
-  esdSbRxData.io.D2D_signal := io.top.sbRxData.asBool
-  io.sb.rxClk := io.top.sbRxClk
-  io.sb.rxData := io.top.sbRxData
+  // Each sideband RX bump lands on a receiver, its ESD clamp and a buffer.
+  val sbRxClkRx = Module(new SbReceiver)
+  val sbRxDataRx = Module(new SbReceiver)
+  sbRxClkRx.io.Vin := io.top.sbRxClk.asBool
+  sbRxDataRx.io.Vin := io.top.sbRxData
+  io.sb.rxClk := sbRxClkRx.io.Vout.asClock
+  io.sb.rxData := sbRxDataRx.io.Vout
   // The half rate pairs as the bump drivers take them.
   io.debug.sbTxClkD0 := io.sb.txClk.d0
   io.debug.sbTxClkD1 := io.sb.txClk.d1
@@ -656,64 +672,71 @@ class Phy(
 
   // RX Lanes
   val rxLaneDout = Wire(
-    Vec(Phy.numRxDataLanes(numLanes), Bits(Phy.SerdesRatio.W))
+    Vec(Phy.numRxLanes(numLanes), Bits(Phy.SerdesRatio.W))
   )
   withClockAndReset(io.clkRst.phyTestClk, io.clkRst.phyTestRst.asAsyncReset) {
-    // Set up clocking
+    // Set up clocking. The forwarded clock is a bump pair, but everything after
+    // it is single-ended, so only the P lane is an RX tile, with a tap ahead
+    // of its deserializer. The N bump has a termination and an ESD clamp and
+    // nothing else; its termination takes that lane's `RES_ON`.
     val rxClkP = Module(new RxClkLane)
-    rxClkP.connectCtl(io.regs.rxctl(Phy.clkPLane(numLanes)).tile)
-    rxClkP.io.clk_gate_en := io.clkRst.rxClkEn
-    rxClkP.io.clkin := io.top.rxClkP
-    // The RX forwarded clock is a bump pair, but everything after the clock
-    // lanes is single-ended, so only the P lane drives the network. The N lane
-    // still terminates its bump and has its own AFE control.
+    rxClkP.io.clkGateEn := io.clkRst.rxClkEn
+    val rxClkN = Module(new RxTermination)
+    rxClkN.io.D2D_RX := io.top.rxClkN.asBool
+    rxClkN.io.RES_ON := io.regs.rxctl(Phy.clkNLane(numLanes)).tile.RES_ON
     // The RX clock is the RX forwarded clock or this die's TxClkQ after the
-    // global delay line, so the RX samples on the phase the TX sends.
+    // global delay line, so the RX samples on the phase the TX sends. It
+    // clocks every RX lane, the P clock lane's deserializer included: on
+    // TxClkQ, that samples the forwarded clock as data.
     clkDist.io.rxClk := Mux(
       io.clkRst.rxClkFromTxQ,
       clkTile.io.TxClkQ,
       rxClkP.io.clkout
     )
 
-    val rxClkN = Module(new RxClkLane)
-    rxClkN.connectCtl(io.regs.rxctl(Phy.clkNLane(numLanes)).tile)
-    rxClkN.io.clk_gate_en := io.clkRst.rxClkEn
-    rxClkN.io.clkin := io.top.rxClkN
-
-    // Every lane that carries a word is the same: a deserializer, then a bit
-    // shuffle.
-    for (lane <- 0 until Phy.numRxDataLanes(numLanes)) {
+    // Every lane is the same: a deserializer, then a bit shuffle.
+    for (lane <- 0 until Phy.numRxLanes(numLanes)) {
       val laneName = Phy.laneName("rx", lane, numLanes)
 
-      val rxLane = Module(new RxDataLane)
-      rxLane.suggestName(laneName)
-      rxLane.io.ctl := io.regs.rxctl(lane).tile
-      rxLane.io.dcc := io.regs.rxctl(lane).dcc
-      io.regs.rxDccCmpQ(lane) := rxLane.io.cmpQ
+      // A data lane is named by its role alone (`rxdata0`), with no prefix
+      // from this `val`, as the physical flow knows it.
+      val rxLane: RxDataLaneIO =
+        if (lane == Phy.clkPLane(numLanes)) rxClkP.io
+        else
+          noPrefix {
+            val dataLane = Module(new RxDataLane)
+            dataLane.suggestName(laneName)
+            dataLane.io
+          }
+      rxLane.ctl := io.regs.rxctl(lane).tile
+      rxLane.dcc := io.regs.rxctl(lane).dcc
+      io.regs.rxDccCmpQ(lane) := rxLane.cmpQ
       // As on TX, the bump fan-out is the one place a lane index becomes a
       // role.
       if (lane < numLanes) {
-        rxLane.io.din := io.top.rxData(lane)
+        rxLane.din := io.top.rxData(lane)
       } else if (lane == Phy.validLane(numLanes)) {
-        rxLane.io.din := io.top.rxValid
+        rxLane.din := io.top.rxValid
+      } else if (lane == Phy.trackLane(numLanes)) {
+        rxLane.din := io.top.rxTrack
       } else {
-        rxLane.io.din := io.top.rxTrack
+        rxLane.din := io.top.rxClkP.asBool
       }
 
       // Bit remap applied immediately after the deserializer, mirroring the
       // TX side.
       val rxShuffler = Module(new Shuffler(Phy.SerdesRatio))
       rxShuffler.suggestName(s"${laneName}_shuffler")
-      rxShuffler.io.din := rxLane.io.dout.asUInt
+      rxShuffler.io.din := rxLane.dout.asUInt
       rxShuffler.io.permutation := io.regs.rxctl(lane).shuffler
       if (lane == 0) {
-        io.debug.rxDataLsb := rxLane.io.dout(0)
+        io.debug.rxDataLsb := rxLane.dout(0)
       }
 
       rxLaneDout(lane) := rxShuffler.io.dout
-      rxLane.io.clk := clkDist.io.rxLaneClk(lane)
+      rxLane.clk := clkDist.io.rxLaneClk(lane)
       // The tile's divider reset is active high, `rxDividerRstb` active low.
-      rxLane.io.rst := (!io.clkRst.rxDividerRstb.asBool).asAsyncReset
+      rxLane.rst := (!io.clkRst.rxDividerRstb.asBool).asAsyncReset
     }
   }
 
@@ -727,7 +750,7 @@ class Phy(
     RegNext(rxLaneDout, 0.U.asTypeOf(chiselTypeOf(rxLaneDout)))
   }
   val rxLaneWord = VecInit(
-    (0 until Phy.numRxDataLanes(numLanes)).map(lane =>
+    (0 until Phy.numRxLanes(numLanes)).map(lane =>
       Mux(
         io.regs.rxctl(lane).sample_negedge,
         rxLaneDoutNeg(lane),
@@ -757,5 +780,7 @@ class Phy(
   }
   io.rx.valid := rxLaneDelayed(Phy.validLane(numLanes))
   io.rx.track := rxLaneDelayed(Phy.trackLane(numLanes))
+  // The P clock lane's word carries no data to frame, so it takes no UI delay.
+  io.rx.clkp := rxLaneWord(Phy.clkPLane(numLanes))
 
 }

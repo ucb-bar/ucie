@@ -5,19 +5,20 @@ module ucie_rst_sync (
 );
   reg [2:0] ff;
 
-  always @(posedge clk or negedge rstbAsync) begin
-    if (!rstbAsync)
-      ff <= 3'b000;
-    else
-      ff <= {ff[1:0], 1'b1};
-  end
-  // The reset is a level, as in a flop. A reset already low when the
-  // simulation starts has no edge for the block above, and the clock may be
-  // stopped then. `wait` sees the level.
+  // Three flops with an asynchronous reset. The reset is a level, as in a
+  // flop: while it is low the flops are clear. That also covers a reset
+  // already low when the simulation starts, which has no edge, with the clock
+  // stopped. One block drives `ff`: Verilator mis-schedules a signal that two
+  // blocks with different triggers drive.
   always begin
-    wait (rstbAsync === 1'b0);
-    ff <= 3'b000;
-    @(rstbAsync);
+    if (rstbAsync === 1'b0) begin
+      ff <= 3'b000;
+      @(rstbAsync);
+    end else begin
+      @(posedge clk or negedge rstbAsync);
+      if (rstbAsync === 1'b1)
+        ff <= {ff[1:0], 1'b1};
+    end
   end
 
   assign rstbSync = ff[2];

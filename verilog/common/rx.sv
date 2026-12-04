@@ -1,7 +1,7 @@
 `timescale 1ps/100fs
 
-// Shims matching the `RX_EDIT_DCC` and `rx_clock_lane` blackboxes in
-// `phy/macros/Rx.scala`, so a design emitted from Chisel can be simulated
+// Shims matching the `RX_EDIT_DCC`, `rx_clock_lane` and `rx_termination`
+// blackboxes in `phy/macros/Rx.scala`, so a design emitted from Chisel can be simulated
 // against the tile models below. The port widths are fixed here rather than
 // taken from `constants.vams` because they have to track the Chisel side.
 //
@@ -159,23 +159,63 @@ module RX_EDIT_DCC (
   );
 endmodule
 
-// The forwarded-clock RX tile, a stand-in on the Chisel side: the data tile's
-// termination and front-end controls, and a gate on the recovered clock.
+// The forwarded-clock RX tile, a stand-in on the Chisel side: the RX data
+// tile, with a tap on its front end's output, ahead of the deserializer,
+// leaving through a gate as `clkout`. The deserializer half is the data tile's
+// shim above. The tap is `rxclk_tile`, a second front end on the same bump
+// with its termination off, so the bump still sees one termination.
 module rx_clock_lane (
-  input clkin,
-  output clkout,
-  input clk_gate_en,
+  input D2D_RX,
+  input CLK_IN_RX,
+  input RESET,
+  output CLK16,
+  output [15:0] O_ST5,
+  output [15:0] E_ST5,
+  input [31:0] Dctrl,
   input [5:0] RES_ON,
-  input [7:0] VREF
+  input [7:0] VREF,
+  input [82:0] en_n,
+  input [78:0] en_p_b,
+  input [1:0] cap_sel,
+  input [1:0] cap_sel_b,
+  input sense_en,
+  input sense_en_b,
+  input [6:0] rdac_code,
+  input cmp_swap,
+  input cmp_swap_b,
+  input cmp_clk,
+  output cmp_q,
+  output clkout,
+  input clk_gate_en
 );
+  RX_EDIT_DCC lane (
+    .D2D_RX(D2D_RX),
+    .CLK_IN_RX(CLK_IN_RX),
+    .RESET(RESET),
+    .CLK16(CLK16),
+    .O_ST5(O_ST5),
+    .E_ST5(E_ST5),
+    .Dctrl(Dctrl),
+    .RES_ON(RES_ON),
+    .VREF(VREF),
+    .en_n(en_n),
+    .en_p_b(en_p_b),
+    .cap_sel(cap_sel),
+    .cap_sel_b(cap_sel_b),
+    .sense_en(sense_en),
+    .sense_en_b(sense_en_b),
+    .rdac_code(rdac_code),
+    .cmp_swap(cmp_swap),
+    .cmp_swap_b(cmp_swap_b),
+    .cmp_clk(cmp_clk),
+    .cmp_q(cmp_q)
+  );
+
   rxclk_tile_intf intf();
   assign intf.clk_gate_en = clk_gate_en;
   assign clkout = intf.clkout;
-  rx_res_on term_code (
-    .RES_ON(RES_ON),
-    .zen(intf.zen),
-    .zctl(intf.zctl)
-  );
+  assign intf.zen = 1'b0;
+  assign intf.zctl = '0;
   assign intf.vref_sel = VREF;
   rx_afe_sequencer afe_seq (
     .a_en(intf.a_en),
@@ -188,7 +228,30 @@ module rx_clock_lane (
   assign intf.vss = 1'b0;
   rxclk_tile tile(
     .intf(intf),
-    .clkin(clkin)
+    .clkin(D2D_RX)
+  );
+endmodule
+
+// The N forwarded-clock bump's termination and ESD clamp, a stand-in on the
+// Chisel side: the RX tiles' termination, with nothing behind it.
+module rx_termination (
+  input D2D_RX,
+  input [5:0] RES_ON
+);
+  wire zen;
+  wire [`TERMINATION_CTL_BITS-1:0] zctl;
+  wire vss;
+  assign vss = 1'b0;
+  rx_res_on term_code (
+    .RES_ON(RES_ON),
+    .zen(zen),
+    .zctl(zctl)
+  );
+  termination term(
+    .vin(D2D_RX),
+    .en(zen),
+    .zctl(zctl),
+    .vss(vss)
   );
 endmodule
 

@@ -152,6 +152,8 @@ class PhyTestRegLoopback(
   }
   dut.io.rx.bits.valid := received(numLanes)
   dut.io.rx.bits.track := received(numLanes + 1)
+  // The RX P clock lane is only captured, and nothing here reads it.
+  dut.io.rx.bits.clkp := 0.U
 }
 
 object PhyTestRegLoopback {

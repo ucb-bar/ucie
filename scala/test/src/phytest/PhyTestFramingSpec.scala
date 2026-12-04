@@ -175,6 +175,8 @@ class PhyTestLfsrLoopback(
     Mux(io.inject.valid, io.inject.bits, linkDelayed(dut.io.tx.bits.valid))
   dut.io.rx.bits.track :=
     Mux(io.inject.valid, 0.U, delayed(linkDelayed(dut.io.tx.bits.track)))
+  // The RX P clock lane is only captured, and nothing here reads it.
+  dut.io.rx.bits.clkp := 0.U
   for (lane <- 0 until numLanes) {
     dut.io.rx.bits.data(lane) := Mux(
       io.inject.valid,

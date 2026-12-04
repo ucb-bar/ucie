@@ -83,10 +83,12 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   val txClkDivClk = Output(Clock())
   val rxClkDivClk = Output(Clock())
 
+  // The RX clock: the forwarded clock off the P clock lane's tap, or TxClkQ.
+  // It goes to every RX lane, the P clock lane's deserializer included.
   val rxClk = Input(Clock())
   // Every lane clock is single-ended; each TX tile makes its own complement.
   val txLaneClk = Output(Vec(numLanes + 4, Clock()))
-  val rxLaneClk = Output(Vec(numLanes + 2, Clock()))
+  val rxLaneClk = Output(Vec(numLanes + 3, Clock()))
 
   // The tester's own lanes, off the in-phase TX clock: the TX data debug lane,
   // the loopback transmitter, and the loopback receiver, in that order. The
@@ -207,7 +209,7 @@ class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
 
     val rxClk = Input(Clock())
     val txLaneClk = Output(UInt(20.W))
-    val rxLaneClk = Output(UInt(18.W))
+    val rxLaneClk = Output(UInt(19.W))
 
     val testTxLaneClk = Output(UInt(ClkDistNetwork.numTestLanes.W))
 
