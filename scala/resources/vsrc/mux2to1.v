@@ -1,7 +1,15 @@
-module mux2to1 (
+module mux2to1 #(
+  parameter real DELAY_PS = 15.0
+) (
   input  [1:0] Q,
   input  [0:0] sel,
-  output       clk_divided
+  output        clk_divided
 );
-  assign clk_divided = Q[sel];
+  timeunit 1ps;
+  timeprecision 1fs;
+  wire d0 = Q[sel];
+  reg  d1;
+  initial d1 = 1'b0;
+  always @(d0) d1 <= #(DELAY_PS) d0;
+  assign clk_divided = d1;
 endmodule
