@@ -218,8 +218,10 @@ class PhyTestRegsIO(
   //     number of edges, so this does not change. The 32 UI default covers a
   //     burst that ends 17 UI or more into an RX word, which a divider
   //     realign and then one 40 UI gap set up (`ucie/docs/phytest_bringup.md`,
-  //     section 8). Two packets (64 UI) cover every alignment. This also holds
-  //     in `TxTestMode.manual`, whose pattern does not set the clock lanes.
+  //     section 8). Two packets (64 UI) cover every alignment. The RX lanes'
+  //     backup handoff (`sample_negedge`) takes each word a word later, so it
+  //     needs 32 UI more: 50 to 80 UI, three packets. This also holds in
+  //     `TxTestMode.manual`, whose pattern does not set the clock lanes.
   //   - UCIe sends no preamble. With `txClkPreamble` = 0, the clock's first
   //     edge must sample the first data UI. At the global delay's reset
   //     value, the clock trails the data by just over a UI and that UI is
@@ -1097,7 +1099,7 @@ class PhyTest(
   // queue enqueues on the rising edge half a word later, as the mainband's
   // queues do on `rxDivClk`. `sample_negedge` registers the word on the
   // falling edge instead: a backup in case the tile updates on the other
-  // edge. No added latency either way.
+  // edge. That edge takes the word before, so it adds a word of latency.
   val rxLoopbackWordNeg = withClockAndReset(
     (!rxLoopbackLane.io.divclk).asClock,
     (!rxLoopbackRstSync.io.rstbSync).asAsyncReset

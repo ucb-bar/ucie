@@ -3147,6 +3147,14 @@ class UcieTL(
       // time, so the gate crosses into the packet clock through a
       // synchronizer. The rest are quasi-static registers shared by every
       // controller.
+      //
+      // The synchronizer resets with its sources, on the PHY test reset, so
+      // the clock lanes are known when the TX clock first starts and a
+      // datapath reset leaves the gate as set. That reset releases on the PHY
+      // test clock, not `txDivClk`. This is safe: `controllerSel` and
+      // `txClkGate` reset with it, so `gateNow` and every flop are 0 as it
+      // releases, and no flop changes. Static timing needs an exception for
+      // its recovery and removal checks.
       val testRegs = regs.module.io.test
       val gateNow = Mux(
         selUcie,
@@ -3155,8 +3163,10 @@ class UcieTL(
       )
       txGater.io.gate := withClockAndReset(
         phy.io.clkRst.txDivClk,
-        phy.io.clkRst.txDatapathRstSync.asAsyncReset
-      ) { freechips.rocketchip.util.SynchronizerShiftReg(gateNow, 2) }
+        phy.io.clkRst.phyTestRst.asAsyncReset
+      ) {
+        freechips.rocketchip.util.AsyncResetSynchronizerShiftReg(gateNow, 2, 0)
+      }
       txGater.io.preamble := testRegs.txClkPreamble
       txGater.io.postamble := testRegs.txClkPostamble
       txGater.io.idlePackets := testRegs.txIdlePackets

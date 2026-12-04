@@ -65,14 +65,21 @@ module main_clk_sel_core(
                   (mainClkSel == 2'd1) ? PLLclk_8G :
                   (mainClkSel == 2'd2) ? x2 : clk_bypass;
 
+  // A real flop with no reset powers up 0 or 1, so each divider flop reads an
+  // X on its own output as 0. Otherwise an X clock edge at time 0 would stick
+  // in an X-propagation run, since a divider never leaves X by itself.
+  function automatic hi(input v);
+    hi = (v === 1'b1);
+  endfunction
+
   // ---- TX data dividers, on the main clock's falling edges ----
   // The /4's Johnson counter is {Q1, Q0}: Q0 takes !Q1 and Q1 takes Q0, so Q1
   // is Q0 a main clock period later.
   reg data_d2 = 1'b0;
   reg [1:0] data_d4 = 2'b00;
   always @(negedge clk_main) begin
-    data_d2 <= ~data_d2;
-    data_d4 <= {data_d4[0], ~data_d4[1]};
+    data_d2 <= !hi(data_d2);
+    data_d4 <= {hi(data_d4[0]), !hi(data_d4[1])};
   end
 
   // ---- TX quadrature dividers, on whichever edge `S2DSel` picks ----
@@ -80,8 +87,8 @@ module main_clk_sel_core(
   wire q4_clk = TxClkQDiv4PhaseS2DSel ? ~clk_main : clk_main;
   reg q_d2 = 1'b0;
   reg [1:0] q_d4 = 2'b00;
-  always @(posedge q2_clk) q_d2 <= ~q_d2;
-  always @(posedge q4_clk) q_d4 <= {q_d4[0], ~q_d4[1]};
+  always @(posedge q2_clk) q_d2 <= !hi(q_d2);
+  always @(posedge q4_clk) q_d4 <= {hi(q_d4[0]), !hi(q_d4[1])};
 
   // The rotate selects: the /2's output or its complement, a period later;
   // the /4's Q0, Q1, !Q0 or !Q1, each a period after the one before.

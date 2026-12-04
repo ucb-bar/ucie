@@ -32,4 +32,12 @@ module ucie_clk_div4(
      if (!resetb) clkout_3 <= 1'b0;
      else         clkout_3 <= ~clkout_3;
    end
+   // The reset is a level, as in a flop. A reset already low when the
+   // simulation starts has no edge for the blocks above, and the clock is
+   // stopped then. `wait` sees the level.
+   always begin
+     wait (resetb === 1'b0);
+     {clkout_0, clkout_1, clkout_2, clkout_3} <= 4'b0;
+     @(resetb);
+   end
 endmodule
