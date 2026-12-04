@@ -1,6 +1,8 @@
 // The RX data lane tile's delivered model. Changed: the time unit moved from a
-// `timescale into each module, a two-state pad under Verilator, and the delays
-// rounded. Keep in step with the delivered model.
+// `timescale into each module, a two-state pad under Verilator, the delays
+// rounded, and the latch's `@*` written out as a list. With timing on, a
+// `@*` around a delay runs in Verilator as a loop that never waits. Keep in
+// step with the delivered model.
 //
 // Functional model of RX_EDIT_DCC (1:32 deserializing D2D receiver), for digital
 // integration. It follows the schematic stage by stage, so the bit order, the clock edges and the
@@ -151,7 +153,7 @@ always @(negedge clk) begin                            // Comparator (CLKB) + SR
     #(T_HOLD);
     even <= #(T_DEC) (t_chg > t_e - T_SETUP) ? 1'bx : din;
 end
-always @* if (!clk) odd_dly <= #(T_GATE) odd;          // DES_ODD input latch: ODD -> ODD_DELAY
+always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;          // DES_ODD input latch: ODD -> ODD_DELAY
 
 // ---------------------------------------------------------------- deserializer
 // Each DES / DES_Digital cell: OLD = input at the rising edge, NEW = input at the falling edge,

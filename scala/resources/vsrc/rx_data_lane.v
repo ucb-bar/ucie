@@ -104,6 +104,11 @@ module rx_data_lane (
    input vref_sel_5,
    input vref_sel_6
 );
+  // `CLK_TO_OUT_PS` is finer than some harnesses' default precision. Set here
+  // rather than with `timescale, which would apply to later files too.
+  timeunit 1ps;
+  timeprecision 1fs;
+
   // The tile needs the clock running for WAKE_CYCLES cycles after reset before
   // its analog front end settles; until then it captures nothing.
   //
@@ -111,18 +116,28 @@ module rx_data_lane (
   // is not modelled here -- the VAMS models are where behaviour at that level
   // belongs.
   parameter integer WAKE_CYCLES = 8;
+  // The tile's clock-to-out delay. The value is a placeholder: any delay above
+  // zero and under a UI gives the same words. It must be above zero so that a
+  // flop clocked on the edge that launches a word, like the `sample_negedge`
+  // one, takes the word before. With no delay it would race the update, and
+  // which word it took would depend on the simulator's event order.
+  localparam real CLK_TO_OUT_PS = 1.0;
   reg [2:0] ctr;
   reg divClock;
   reg [31:0] shiftReg;
   reg [31:0] outputReg;
   reg [7:0] wakeCtr;
   wire awake = (wakeCtr >= WAKE_CYCLES);
-  always @(negedge rstb) begin
+  // The reset is a level, as in a flop. `wait` also sees a reset that is
+  // already low when the simulation starts, which has no edge to trigger on.
+  always begin
+    wait (rstb === 1'b0);
     divClock <= 1'b0;
     ctr <= 3'b0;
     shiftReg <= 32'b0;
     outputReg <= 32'b0;
     wakeCtr <= 8'b0;
+    @(rstb);
   end
   always @(posedge clk) begin
     if (rstb) begin
@@ -132,13 +147,14 @@ module rx_data_lane (
       if (ctr == 3'b0) begin
         divClock <= ~divClock;
       end
-      // The word goes out on the falling edge of `divClock`: the divider
+      // The word is complete on the falling edge of `divClock`: the divider
       // leaves reset like the global one (`ucie_clk_div4`) and rises on the
-      // first edge of `clk`, so a tile reset with the global divider updates
-      // `dout` as its `clkout_3` falls. `Phy` enqueues on `clkout_3` rising,
-      // half a word period from the update.
+      // first edge of `clk`, so a tile reset with the global divider finishes
+      // a word as its `clkout_3` falls. `dout` follows `CLK_TO_OUT_PS` later.
+      // `Phy` enqueues on `clkout_3` rising, half a word period from the
+      // update.
       if (ctr == 3'b0 && divClock == 1'b1 && awake) begin
-        outputReg <= shiftReg;
+        outputReg <= #(CLK_TO_OUT_PS) shiftReg;
       end
     end
   end

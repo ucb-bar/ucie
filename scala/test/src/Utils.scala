@@ -58,9 +58,12 @@ object Utils {
 
   // The analog behavioral models trip Verilator lint warnings (for example,
   // the serializer model drives its shift register and divided clock from
-  // more than one always block), and warnings are fatal by default.
+  // more than one always block), and warnings are fatal by default. Timing is
+  // on so the models' delays apply, as they do in every other simulator.
   val quietVerilatorSettings =
-    CompilationSettings.default.withDisableFatalExitOnWarnings(true)
+    CompilationSettings.default
+      .withDisableFatalExitOnWarnings(true)
+      .withTiming(Some(CompilationSettings.Timing.TimingEnabled))
 
   /** For a design with a delivered lane tile, whose model has delays: Verilator
     * 5 rejects them unless timing is on.
@@ -132,12 +135,49 @@ verilator \\
     path.toIO.setExecutable(true)
   }
 
+  /** VCS with every unreset register and memory starting at X, and
+    * X-propagation, so an X reaching a condition propagates instead of picking
+    * a branch. A test then fails if it depends on a register with no reset.
+    */
+  def writeVcsXInitSimScript(
+      path: Path,
+      topModule: String,
+      sourceFilesList: Path,
+      incDirs: Seq[Path] = Seq.empty
+  ) = writeVcsScript(path, topModule, sourceFilesList, incDirs, xInit = true)
+
   def writeVcsSimScript(
       path: Path,
       topModule: String,
       sourceFilesList: Path,
       incDirs: Seq[Path] = Seq.empty
+  ) = writeVcsScript(path, topModule, sourceFilesList, incDirs, xInit = false)
+
+  private def writeVcsScript(
+      path: Path,
+      topModule: String,
+      sourceFilesList: Path,
+      incDirs: Seq[Path],
+      xInit: Boolean
   ) = {
+    // With X initial values, an assertion on a clock that has an edge at time
+    // 0 sees its reset still X, before the driver asserts it. So assertions
+    // neither print nor stop at time 0, only. The defines go in a file compiled
+    // first: VCS's wrapper script re-evaluates its arguments, which breaks a `$`
+    // or a parenthesis.
+    val xDefines = path / os.up / "x_init_defines.sv"
+    if (xInit) {
+      os.makeDir.all(path / os.up)
+      os.write.over(
+        xDefines,
+        "`define STOP_COND ($time > 0)\n`define ASSERT_VERBOSE_COND ($time > 0)\n"
+      )
+    }
+    val xSources = if (xInit) s"$xDefines " else ""
+    val initFlags =
+      if (xInit) "-xprop=tmerge"
+      else
+        "+define+RANDOMIZE_MEM_INIT +define+RANDOMIZE_REG_INIT +define+RANDOMIZE_GARBAGE_ASSIGN +define+RANDOMIZE_INVALID_ASSIGN"
     os.makeDir.all(path / os.up)
     // `-Xcflags` passes flags to the C that VCS generates and compiles itself,
     // which `-CFLAGS` does not reach. Its `rmapats.c` calls undeclared runtime
@@ -155,15 +195,22 @@ vcs \\
   -LDFLAGS "$$LDFLAGS" \\
   -notice -line +lint=all,noVCDE,noONGS,noUI -error=PCWM-L -error=noZMMCM \\
   -timescale=1ps/100fs -quiet -q +rad +vcs+lic+wait +vc+list \\
-  -f ${sourceFilesList.toString} -sverilog +systemverilogext+.sv+.svi+.svh+.svt -assert svaext +libext+.sv +v2k +verilog2001ext+.v95+.vt+.vp +libext+.v \\
+  $xSources-f ${sourceFilesList.toString} -sverilog +systemverilogext+.sv+.svi+.svh+.svt -assert svaext +libext+.sv +v2k +verilog2001ext+.v95+.vt+.vp +libext+.v \\
   -debug_access+all -kdb -lca \\
   -top $topModule \\${incDirs.map(dir => s"\n  +incdir+$dir \\").mkString("")}
   +define+layer$$Verification$$Assert$$Temporal \\
   +define+layer$$Verification$$Assume$$Temporal \\
   +define+layer$$Verification$$Cover$$Temporal \\
-  +define+VCS +define+FSDB +define+RANDOMIZE_MEM_INIT +define+RANDOMIZE_REG_INIT +define+RANDOMIZE_GARBAGE_ASSIGN +define+RANDOMIZE_INVALID_ASSIGN \\
+  +define+VCS +define+FSDB $initFlags \\
   -o simulation -Mdir=vcs-sources > >(tee -a vcs.out) 2> >(tee -a vcs.err >&2)
+lines_before=$$(wc -l < simulation.out 2>/dev/null || echo 0)
 ./simulation +fsdbfile=waveform.fsdb > >(tee -a simulation.out) 2> >(tee -a simulation.err >&2)
+# VCS exits 0 after a `$$fatal` or `$$error`, so fail on its message instead.
+# The log is appended to, so only this run's lines count.
+if tail -n +$$((lines_before + 1)) simulation.out | grep -qE '^(Fatal|Error): '; then
+  echo "the simulation reported an error; see simulation.out" >&2
+  exit 1
+fi
 """
     )
     path.toIO.setExecutable(true)

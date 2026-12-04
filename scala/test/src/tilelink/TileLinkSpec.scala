@@ -773,7 +773,27 @@ endtask
   * helper the eye reports use. One copy keeps the sweeps comparable.
   */
 object TestDriverItems {
-  val scoring: String = """
+
+  /** Counts each TX divider reset, and how often the TX gate was not shut then.
+    * Needs [[clocking]].
+    */
+  val txClkResets: String = """
+// Each TX divider reset (`txClkGenRstb` asserts with it), and how often the TX
+// gate's synchronizer, on either TX clock, still held an open.
+reg tx_rst_mon_en = 1'b0;
+integer tx_rsts = 0, tx_rsts_gate_open = 0;
+always @(negedge `CLOCKING_TILE.TxClkGenRstb) if (tx_rst_mon_en) begin
+  tx_rsts = tx_rsts + 1;
+  if (`CLOCKING_TILE.txClkGate.en_sync !== 6'b0 ||
+      `CLOCKING_TILE.txClkGate.en_data !== 1'b0 ||
+      `CLOCKING_TILE.txClkGate.q_sync !== 3'b0 ||
+      `CLOCKING_TILE.txClkGate.en_q !== 1'b0)
+    tx_rsts_gate_open = tx_rsts_gate_open + 1;
+end
+"""
+
+  /** The order a coarse phase sweep visits the codes in. */
+  val txPhaseSweep: String = """
 // The `c`-th of `n` coarse phase codes in the order a sweep visits them: the
 // even codes, then the odd. A code's low bit picks the main clock edge the
 // TxClkQ divider counts on, and the divider has no reset, so changing that
@@ -781,7 +801,9 @@ object TestDriverItems {
 function automatic integer tx_phase_sweep_code(input integer c, input integer n);
   return c < n / 2 ? 2 * c : 2 * (c - n / 2) + 1;
 endfunction
+"""
 
+  val scoring: String = txPhaseSweep + """
 // Which framing, if any, read clean for each scored lane at the last
 // measurement: 0 nominal, 1 a UI early, 2 a UI late, 3 real bit errors,
 // 4 the lane received nothing.
@@ -1206,7 +1228,7 @@ begin : eye
   $display("TEST PASSED");
 end
     """.trim,
-    moduleItems = """
+    moduleItems = TestDriverItems.txPhaseSweep + """
 integer lane_framing[`TRAIN_SCORE_LANES];
 
 // Waits for a burst to finish arriving.
@@ -1621,10 +1643,13 @@ begin : phytest_latency
     min_units * `CLK_POSTAMBLE_UI);
   if (min_units != worst[0])
     $fatal(1, "manual mode needs a different postamble from LFSR mode");
-  // What the docs recommend untrained: two whole packets, which covers every
-  // alignment and keeps the RX word boundary where it was.
-  if (worst[0] * `CLK_POSTAMBLE_UI > 2 * 32 || worst[1] * `CLK_POSTAMBLE_UI > 2 * 32)
+  // What the docs recommend untrained: two whole packets on the default RX
+  // handoff, and three on the backup, which takes each word a word later.
+  // Whole packets keep the RX word boundary where it was.
+  if (worst[0] * `CLK_POSTAMBLE_UI > 2 * 32)
     $fatal(1, "two packets of postamble no longer cover every alignment");
+  if (worst[1] * `CLK_POSTAMBLE_UI > 3 * 32)
+    $fatal(1, "three packets of postamble no longer cover every alignment on the backup RX handoff");
 
   // The forwarded clock running again, which the last gated run parked.
   `WRITE_UCIE(regDrv, `TX_CLK_GATE, 64'h0);
@@ -3026,20 +3051,100 @@ begin : tx_gate_reset
   if (fails != 0) $fatal(1, "%0d TX gate reset checks failed", fails);
 end
           """.trim,
-    moduleItems = TestDriverItems.clocking + """
+    moduleItems = TestDriverItems.clocking + TestDriverItems.txClkResets
+  )
+}
 
-// Each TX divider reset (`txClkGenRstb` asserts with it), and how often the TX
-// gate's synchronizer, on either TX clock, still held an open.
-reg tx_rst_mon_en = 1'b0;
-integer tx_rsts = 0, tx_rsts_gate_open = 0;
-always @(negedge `CLOCKING_TILE.TxClkGenRstb) if (tx_rst_mon_en) begin
-  tx_rsts = tx_rsts + 1;
+/** A chip reset in the middle of a run, then the bring-up again.
+  *
+  * In Iris the block's chip reset is the uncore reset: the pad reset,
+  * stretched, then synchronized to the chip clock. It asserts at once and
+  * releases on a chip clock edge, as here. It lands at TX /2 with an LFSR run
+  * going and the TX gate open. It resets the TX dividers and the TX gate
+  * together, so the gate must be shut after it. Then the bring-up procedure
+  * (the clocks, then `setup_ucie`) must give a clean link at the same tap, and
+  * each TX divider reset it makes must find the gate shut.
+  */
+class WarmResetTestDriver extends SVTestDriver {
+  override def timeoutCycles: Int = 400000
+  setStimulus(
+    "WarmResetTestDriver",
+    """
+begin : warm_reset
+  integer tap, clean, open_at_reset;
+  set_main_clk(64'h3, 64'h1);
+  setup_ucie();
+  seed_lfsrs();
+  tap = -1;
+  for (int t = 0; t < 4 && tap < 0; t++) begin
+    try_tap(t * 16, clean);
+    if (clean) tap = t * 16;
+  end
+  if (tap < 0) $fatal(1, "no tap carries a clean run at /2 before the reset");
+  $display("Clean at tap %0d before the reset", tap);
+
+  // An endless run, so traffic is moving when the reset lands.
+  `WRITE_UCIE(regDrv, `TX_DATA_MODE, `DATA_MODE_INFINITE);
+  `WRITE_UCIE(regDrv, `RX_DATA_MODE, `DATA_MODE_INFINITE);
+  reset_fsms();
+  `WRITE_UCIE(regDrv, `TX_EXECUTE, 64'h1);
+  repeat (200) @(posedge digitalClock);
+  if (`CLOCKING_TILE.txClkGate.en_sync !== 6'h3f)
+    $fatal(1, "the TX gate should be open before the reset");
+
+  tx_rst_mon_en = 1;
+  #333;
+  reset = 1'b1;
+  repeat (20) @(posedge digitalClock);
+  reset = 1'b0;
+  repeat (5) @(posedge digitalClock);
+  // The gate's reset and the dividers' assert together, so the monitor may
+  // see the gate either way at this one.
+  open_at_reset = tx_rsts_gate_open;
+  $display("The chip reset made %0d TX divider resets", tx_rsts);
+  if (tx_rsts != 1)
+    $fatal(1, "the chip reset should make one TX divider reset");
   if (`CLOCKING_TILE.txClkGate.en_sync !== 6'b0 ||
-      `CLOCKING_TILE.txClkGate.en_data !== 1'b0 ||
-      `CLOCKING_TILE.txClkGate.q_sync !== 3'b0 ||
-      `CLOCKING_TILE.txClkGate.en_q !== 1'b0)
-    tx_rsts_gate_open = tx_rsts_gate_open + 1;
+      `CLOCKING_TILE.txClkGate.q_sync !== 3'b0)
+    $fatal(1, "the TX gate should be shut after the chip reset");
+  `EXPECT_UCIE(regDrv, `UCIE_RST, 64'h1);
+  `EXPECT_UCIE(regDrv, `CLK_EN, 64'h0);
+
+  set_main_clk(64'h3, 64'h1);
+  setup_ucie();
+  seed_lfsrs();
+  try_tap(tap, clean);
+  if (!clean) $fatal(1, "tap %0d is not clean after the reset", tap);
+  $display("Clean at tap %0d after the reset. %0d more TX divider resets, %0d with the gate open",
+           tap, tx_rsts - 1, tx_rsts_gate_open - open_at_reset);
+  if (tx_rsts_gate_open != open_at_reset)
+    $fatal(1, "the bring-up reset the TX dividers with the TX gate open");
 end
+          """.trim,
+    moduleItems = TestDriverItems.clocking + TestDriverItems.txClkResets +
+      TestDriverItems.scoring + """
+
+// Two LFSR runs at global delay `taps`, then whether every data lane read
+// clean. Every divider is realigned behind the new delay with both clocks
+// gated, as the bring-up guide asks (section 2.5).
+task automatic try_tap(input integer taps, output integer clean);
+  begin
+    set_clk_en(0);
+    set_rx_clk_en(0);
+    set_global_delay(taps);
+    reset_dividers();
+    set_clk_en(1);
+    set_rx_clk_en(1);
+    run_lfsr(`TRAIN_PACKETS);
+    wait_for_packets();
+    run_lfsr(`TRAIN_PACKETS);
+    wait_for_packets();
+    score_lanes();
+    clean = 1;
+    for (int l = 0; l < `TRAIN_DATA_LANES; l++)
+      if (lane_framing[l] != 0) clean = 0;
+  end
+endtask
 """
   )
 }
@@ -4491,6 +4596,29 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
         new SimTop(new TxGateResetTestDriver),
         Utils.writeXrunSimScript,
         Utils.buildRoot / "UcieTL_should_find_the_TX_gate_shut_whenever_the_reset_helpers_reset_the_TX_dividers_using_Xcelium"
+      )
+    }
+
+    it("should come back clean from a chip reset mid-run using Xcelium") {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new WarmResetTestDriver),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "UcieTL_should_come_back_clean_from_a_chip_reset_mid_run_using_Xcelium"
+      )
+    }
+
+    it(
+      "should come back clean from a chip reset mid-run with registers starting at X using VCS"
+    ) {
+      // Unreset flops start at X, and X-propagation carries them into
+      // conditions instead of picking a branch, so bring-up must not depend on
+      // a register without a reset.
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new WarmResetTestDriver),
+        Utils.writeVcsXInitSimScript,
+        Utils.buildRoot / "UcieTL_should_come_back_clean_from_a_chip_reset_mid_run_with_X_init_using_VCS"
       )
     }
 
