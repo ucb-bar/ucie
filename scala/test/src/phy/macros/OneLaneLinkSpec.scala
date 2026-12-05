@@ -32,16 +32,21 @@ case class LinkRate(
   * @param marginBits
   *   bits whose timing margins are logged at the best position (the bathtub's
   *   data)
-  * @param rjPs
-  *   random jitter, ps rms, added independently to every edge of the TX data,
-  *   TX clock and RX clock tree arms (a placeholder until the extracted figure
-  *   is in)
+  * @param jitter
+  *   per-lane random jitter on the TX data, TX clock and RX clock arms (the
+  *   component budget in the bench), else none
+  * @param pllPn
+  *   the PLL model's DCO phase noise on
+  * @param treeRjPs
+  *   clock tree branch random jitter, ps rms per edge (TT 0.105, SS 0.15)
   */
 case class LinkRun(
     seed: Int,
     bits: Long,
     marginBits: Long = 100000,
-    rjPs: Double = 0.0
+    jitter: Boolean = true,
+    pllPn: Boolean = true,
+    treeRjPs: Double = 0.105
 )
 
 // One data lane of a forwarded-clock link, from the reference clock to the
@@ -133,7 +138,8 @@ class OneLaneLinkBench(r: LinkRate, run: LinkRun) extends ExtModule {
     .replace("@RATE@", r.name)
     .replace("@BITS@", run.bits.toString)
     .replace("@MARGIN_BITS@", run.marginBits.toString)
-    .replace("@RJ@", run.rjPs.toString)
+    .replace("@JIT@", if (run.jitter) "1" else "0")
+    .replace("@J_TREE@", run.treeRjPs.toString)
 
   setInline("OneLaneLinkBench.sv", sv)
 }
@@ -246,7 +252,37 @@ module OneLaneLinkBench(
   localparam real SKEW_CLIP = 0.5;
   localparam real CH_MM_UI = 0.08;
   localparam real TXQ_OFS = 0.0;  // systematic TXQ-vs-TX tree offset, if modelled
-  localparam real RJ = @RJ@;
+  // Random jitter per lane arm, ps rms, root-sum-square of its parts (TT,
+  // 1 kHz-4 GHz). Each part is independent between arms, so none of it
+  // cancels; jitter common to data and clock (reference, PLL, front end)
+  // comes from the PLL model's phase noise instead.
+  //   clock tree branch: post-layout StarRC pss+pnoise, ctree_sim
+  //     (TX data 0.095-0.111, TXQ 0.102-0.109, RX 0.097-0.117)
+  //   global delay line 0.332, local delay line 0.080, DCC 0.022, S2D 0.050:
+  //     iris_design.tex jitter budget (GDL and S2D with no run found; the
+  //     LDL number is the old v2 line; DCC schematic)
+  //   not included, no number yet: reference clock, main_clk_sel_core,
+  //     global_delayline_gate, muxes (runs pending)
+  localparam integer JIT = @JIT@;
+  // Clock tree branch, per edge: the full tree number is uncorrelated between
+  // data and clock (TX data and TXQ share no repeater stage; the root driver
+  // and everything upstream are common, in the PLL model's phase noise). TT
+  // 0.105 ps nominal; ucie1 ss_cworst_m40 0.15 ps as the corner case (ucie
+  // clocking verification, ctree_sim <tree>_s78/sim/*_repINVD24_pnoise).
+  localparam real J_TREE_TX = @J_TREE@, J_TREE_TXQ = @J_TREE@, J_TREE_RX = @J_TREE@;
+  localparam real J_GDL = 0.332, J_LDL = 0.080, J_DCC = 0.022, J_S2D = 0.050;
+  // TX final 2:1 serializer + predrivers + driver, CLK edge to the D2D_TX
+  // crossing: 43.2 fs (schematic pss + sampled pnoise, 1 kHz-4 GHz, TT;
+  // trannoise 40-43 fs; delay-line-design session, rj_txrx/tx). On both TX
+  // lanes (data and clock).
+  localparam real J_SER = 0.0432;
+  // RX AFE + comparator + SR latch, input-referred timing noise of the
+  // decision: 52 fs, the worse data polarity (rising 52.4, falling 45.5,
+  // pooled 49.1 fs; schematic trannoise delay-ramp CDF, TT; rj_txrx/rx).
+  localparam real J_SMP = 0.052;
+  localparam real RJ_TXD = JIT * $sqrt(J_TREE_TX ** 2 + J_SER ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
+  localparam real RJ_TXC = JIT * $sqrt(J_GDL ** 2 + J_TREE_TXQ ** 2 + J_SER ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
+  localparam real RJ_RX = JIT * $sqrt(J_TREE_RX ** 2 + J_SMP ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
   // Bit-error window: the sampling edge must be within the middle EYE_UI.
   localparam real EYE_UI = 0.785;
   localparam real GUARD = (1.0 - EYE_UI) / 2.0 * UI;
@@ -267,12 +303,12 @@ module OneLaneLinkBench(
 
   // ---- Clock tree arms and channel ----
   real d_txd = MU_TX, d_txc = MU_TX, d_chd = CH, d_chc = CH, d_rx = MU_RX;
-  real rj_tx = 0.0, rj_ch = 0.0;
-  OneLaneLinkDelay #(.SEED(64'd@SEED@ * 8 + 1)) u_txd (.in(gateOutTxClk), .d(d_txd), .rj(rj_tx), .out(txLaneClkD));
-  OneLaneLinkDelay #(.SEED(64'd@SEED@ * 8 + 2)) u_txc (.in(gateOutTxClkQ), .d(d_txc), .rj(rj_tx), .out(txLaneClkC));
+  real rj_txd = 0.0, rj_txc = 0.0, rj_rx = 0.0, rj_ch = 0.0;
+  OneLaneLinkDelay #(.SEED(64'd@SEED@ * 8 + 1)) u_txd (.in(gateOutTxClk), .d(d_txd), .rj(rj_txd), .out(txLaneClkD));
+  OneLaneLinkDelay #(.SEED(64'd@SEED@ * 8 + 2)) u_txc (.in(gateOutTxClkQ), .d(d_txc), .rj(rj_txc), .out(txLaneClkC));
   OneLaneLinkDelay #(.SEED(64'd@SEED@ * 8 + 3)) u_chd (.in(txDoutD), .d(d_chd), .rj(rj_ch), .out(rxDinD));
   OneLaneLinkDelay #(.SEED(64'd@SEED@ * 8 + 4)) u_chc (.in(txDoutC), .d(d_chc), .rj(rj_ch), .out(rxDinC));
-  OneLaneLinkDelay #(.SEED(64'd@SEED@ * 8 + 5)) u_rx (.in(rxClkOut), .d(d_rx), .rj(rj_tx), .out(rxLaneClk));
+  OneLaneLinkDelay #(.SEED(64'd@SEED@ * 8 + 5)) u_rx (.in(rxClkOut), .d(d_rx), .rj(rj_rx), .out(rxLaneClk));
 
   // ---- Random numbers (xorshift64; Verilator ignores $urandom's seed) ----
   longint unsigned rng = 64'd@SEED@ * 64'h9E3779B97F4A7C15 + 64'd1;
@@ -428,7 +464,7 @@ module OneLaneLinkBench(
     real ph_sum;
     integer ph_n;
     integer j, jf;
-    real ph, per, h;
+    real ph, per, h, ph_ref, d;
     #(LINE_MAX + 4 * T_OUT);
     gdq.delete();
     gfq.delete();
@@ -447,7 +483,13 @@ module OneLaneLinkBench(
       if (j >= 0) begin
         ph = gqq[i] - gdq[j];
         per = gdq[j + 1] - gdq[j];
-        ph_sum += ph;
+        // Average on the circle: near the wrap the samples straddle 0 and
+        // the period, and a plain mean of them would land in between.
+        if (ph_n == 0) ph_ref = ph;
+        d = ph - ph_ref;
+        while (d > T_OUT / 2.0) d -= T_OUT;
+        while (d <= -T_OUT / 2.0) d += T_OUT;
+        ph_sum += ph_ref + d;
         ph_n++;
         jf = -1;
         for (int k = 0; k < gfq.size(); k++)
@@ -459,7 +501,11 @@ module OneLaneLinkBench(
       end
     end
     edgeSel = m1 > m0;
-    ph_meas = (ph_n > 0) ? ph_sum / ph_n : -1.0;
+    if (ph_n > 0) begin
+      ph_meas = ph_sum / ph_n;
+      while (ph_meas >= T_OUT) ph_meas -= T_OUT;
+      while (ph_meas < 0.0) ph_meas += T_OUT;
+    end else ph_meas = -1.0;
   endtask
 
   // ---- TxClkQ position: phase code (half main clock cycles) + global taps ----
@@ -563,8 +609,8 @@ module OneLaneLinkBench(
     pll_edges = 0;
     #(1.0e6);
     f_pll = pll_edges;
-    $display("@RATE@: PLL at %.1f MHz (target %.1f); UI %.2f ps; error window %.3f UI (guard %.2f ps a side); RJ %.2f ps rms an arm",
-             f_pll, F_REF_MHZ * NDIV, UI, EYE_UI, GUARD, RJ);
+    $display("@RATE@: PLL at %.1f MHz (target %.1f); UI %.2f ps; error window %.3f UI (guard %.2f ps a side); RJ %.3f / %.3f / %.3f ps rms (TX data / TX clock / RX arm)",
+             f_pll, F_REF_MHZ * NDIV, UI, EYE_UI, GUARD, RJ_TXD, RJ_TXC, RJ_RX);
     $display("@RATE@: seed @SEED@: skew TX data %0.2f, TX clock %0.2f, RX %0.2f ps; channel mismatch %0.2f ps (%0.3f UI)",
              s_txd, s_txc, s_rx, m_ch, m_ch / UI);
     if (f_pll < 0.998 * F_REF_MHZ * NDIV || f_pll > 1.002 * F_REF_MHZ * NDIV)
@@ -572,7 +618,9 @@ module OneLaneLinkBench(
     gateRst = 1'b0;
     txRst = 1'b0;
     rxRst = 1'b0;
-    rj_tx = RJ;
+    rj_txd = RJ_TXD;
+    rj_txc = RJ_TXC;
+    rj_rx = RJ_RX;
     #(2000.0);
     sweep();
     $display("TEST PASSED");
@@ -635,6 +683,8 @@ module OneLaneLinkBench(
       end
       set_pos(pv[bi]);
       dph = ph_meas - phv[bi];
+      while (dph > T_OUT / 2.0) dph -= T_OUT;
+      while (dph <= -T_OUT / 2.0) dph += T_OUT;
       if (dph < 0.0) dph = -dph;
       tries++;
     end while (dph > 3.0 && tries < 16);
@@ -669,9 +719,19 @@ class OneLaneLinkHarness(r: LinkRate, run: LinkRun) extends RawModule {
   val rxD = Module(new VerilogRxDataLane)
   val rxC = Module(new VerilogRxClkLane)
   val s = r.settings
+  // DCO phase noise on (the model's -113 dBc/Hz white at 100 MHz, -6 dBc/Hz
+  // flicker at 10 kHz): common to the data and clock paths, so only what
+  // differs over their delay difference reaches the sampler.
+  val pllParams: Map[String, chisel3.experimental.Param] =
+    if (run.pllPn)
+      Map(
+        "PN_EN" -> chisel3.experimental.IntParam(1),
+        "PN_SEED" -> chisel3.experimental.IntParam(run.seed)
+      )
+    else Map.empty
 
   val pllClk = if (r.use12G) {
-    val pll = Module(new Pll12g)
+    val pll = Module(new Pll12g(pllParams))
     pll.io.clk_ref := bench.refClk
     pll.io.reset := bench.pllReset
     pll.io.auto_en := bench.pllAutoEn
@@ -682,7 +742,7 @@ class OneLaneLinkHarness(r: LinkRate, run: LinkRun) extends RawModule {
     pll.io.Dbias := bench.pllDbias
     pll.io.clk_out
   } else {
-    val pll = Module(new Pll8g)
+    val pll = Module(new Pll8g(pllParams))
     pll.io.clk_ref := bench.refClk
     pll.io.reset := bench.pllReset
     pll.io.auto_en := bench.pllAutoEn
@@ -791,10 +851,15 @@ object OneLaneLinkSpec {
   )
   def seed(i: Int) = 1 + 10 * i
   // Bit counts and jitter from the environment, so long runs need no edit:
-  // ONELANE_SWEEP_BITS (per sweep point), ONELANE_RJ_PS.
+  // ONELANE_SWEEP_BITS (per sweep point); ONELANE_JITTER=0 and
+  // ONELANE_PLL_PN=0 turn the jitter off.
   def env(k: String, d: String) = sys.env.getOrElse(k, d)
   val sweepBits = env("ONELANE_SWEEP_BITS", "4096").toDouble.toLong
-  val rjPs = env("ONELANE_RJ_PS", "0.3").toDouble
+  val jitter = env("ONELANE_JITTER", "1") != "0"
+  val pllPn = env("ONELANE_PLL_PN", "1") != "0"
+  // ONELANE_TREE_CORNER=SS: the clock tree's ss_cworst_m40 jitter.
+  val treeRjPs =
+    if (env("ONELANE_TREE_CORNER", "TT").toUpperCase == "SS") 0.15 else 0.105
   def dir(r: LinkRate, what: String) =
     Utils.buildRoot / s"OneLaneLink_${what}_${r.name}"
 }
@@ -813,7 +878,13 @@ class OneLaneLinkSpec extends AnyFunSpec {
         Utils.simulate(
           new OneLaneLinkHarness(
             r,
-            LinkRun(seed(i), sweepBits, rjPs = rjPs)
+            LinkRun(
+              seed(i),
+              sweepBits,
+              jitter = jitter,
+              pllPn = pllPn,
+              treeRjPs = treeRjPs
+            )
           ),
           Utils.writeVerilatorSimScript,
           dir(r, "phase")
