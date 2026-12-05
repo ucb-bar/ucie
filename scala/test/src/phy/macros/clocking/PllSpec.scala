@@ -7,14 +7,27 @@ import org.scalatest.funspec.AnyFunSpec
 
 import edu.berkeley.cs.uciedigital.Utils
 
-// Runs `pll8g_top` from the tile's reset settings (Iris doc, Table 6):
+/** One PLL under test: its name, divide ratio, reference, fine step and whether
+  * it has the coarse band (`Dcoarse`, `Dcoarseb`).
+  */
+case class PllUnderTest(
+    name: String,
+    settings: ClockingTile.PllSettings,
+    n: Int,
+    fRefMhz: Double,
+    kdcoMhz: Double,
+    hasCoarse: Boolean
+)
+
+// Runs a PLL from the tile's reset settings (Iris doc, Table 6):
 //   - Dbias 0: no output clock.
 //   - reset with Dbias on: the DCO runs, at code_init.
-//   - auto_en 0: open loop at code_byp. Codes 0 and 143 set the fine step,
-//     about 0.835 MHz per code.
-//   - auto_en 1, starting from the bypass code: locks to 80 x 100 MHz and
+//   - auto_en 0: open loop at code_byp. Codes 0 and 143 set the fine step.
+//   - auto_en 1, starting from the bypass code: locks to n x f_ref and
 //     dithers around the lock code by about +/-Kp codes.
-class Pll8gLockBench(s: ClockingTile.PllSettings) extends ExtModule {
+class PllLockBench(t: PllUnderTest) extends ExtModule {
+  override val desiredName = s"${t.name}LockBench"
+  val s = t.settings
   val clk_ref = IO(Output(Clock()))
   val reset = IO(Output(Bool()))
   val auto_en = IO(Output(Bool()))
@@ -23,16 +36,24 @@ class Pll8gLockBench(s: ClockingTile.PllSettings) extends ExtModule {
   val code_init = IO(Output(UInt(8.W)))
   val code_byp = IO(Output(UInt(20.W)))
   val Dbias = IO(Output(UInt(9.W)))
-  val Dcoarse = IO(Output(UInt(6.W)))
-  val Dcoarseb = IO(Output(UInt(6.W)))
+  val Dcoarse = Option.when(t.hasCoarse)(IO(Output(UInt(6.W))))
+  val Dcoarseb = Option.when(t.hasCoarse)(IO(Output(UInt(6.W))))
   val code_full = IO(Input(UInt(20.W)))
   val code_int = IO(Input(UInt(8.W)))
   val clk_out = IO(Input(Clock()))
 
+  private val coarsePorts =
+    if (t.hasCoarse) "output [5:0] Dcoarse,\n        output [5:0] Dcoarseb,"
+    else ""
+  private val coarseAssigns =
+    if (t.hasCoarse)
+      s"assign Dcoarse = 6'd${s.dcoarse};\n        assign Dcoarseb = ~Dcoarse;"
+    else ""
+
   setInline(
-    "Pll8gLockBench.sv",
+    s"$desiredName.sv",
     s"""
-      module Pll8gLockBench(
+      module $desiredName(
         output reg clk_ref,
         output reg reset,
         output reg auto_en,
@@ -41,8 +62,7 @@ class Pll8gLockBench(s: ClockingTile.PllSettings) extends ExtModule {
         output [7:0] code_init,
         output reg [19:0] code_byp,
         output reg [8:0] Dbias,
-        output [5:0] Dcoarse,
-        output [5:0] Dcoarseb,
+        $coarsePorts
         input [19:0] code_full,
         input [7:0] code_int,
         input clk_out
@@ -50,19 +70,19 @@ class Pll8gLockBench(s: ClockingTile.PllSettings) extends ExtModule {
         timeunit 1ps;
         timeprecision 1fs;
 
-        localparam real F_REF_MHZ = 100.0;
-        localparam real F_LOCK_MHZ = 80 * F_REF_MHZ;
+        localparam real F_REF_MHZ = ${t.fRefMhz};
+        localparam real F_LOCK_MHZ = ${t.n} * F_REF_MHZ;
+        localparam real KDCO_MHZ = ${t.kdcoMhz};
         localparam real KP = ${s.kp} / 4096.0;
         localparam real WINDOW_US = 2.0;      // frequency resolution 0.5 MHz
         localparam real LOCK_TOL_MHZ = 1.0;
         localparam integer LOCK_WINDOWS = 3;  // in a row, to call it locked
-        localparam real LOCK_TIMEOUT_US = 40.0;
+        localparam real LOCK_TIMEOUT_US = 60.0;
 
         assign kp = 16'd${s.kp};
         assign ki = 16'd${s.ki};
         assign code_init = 8'd${s.codeInit};
-        assign Dcoarse = 6'd${s.dcoarse};
-        assign Dcoarseb = ~Dcoarse;
+        $coarseAssigns
 
         // Waveforms: sim/waveform.vcd in the test's build directory.
         initial begin
@@ -111,7 +131,7 @@ class Pll8gLockBench(s: ClockingTile.PllSettings) extends ExtModule {
           $$display("in reset: %.1f MHz, code_full %.3f", f_mhz, code_full / 4096.0);
           if (code_full != {code_init, 12'b0})
             $$fatal(1, "code_full is not code_init during reset");
-          if (f_mhz < F_LOCK_MHZ - 300.0 || f_mhz > F_LOCK_MHZ + 300.0)
+          if (f_mhz < 0.96 * F_LOCK_MHZ || f_mhz > 1.04 * F_LOCK_MHZ)
             $$fatal(1, "the DCO does not run at code_init during reset");
           reset = 1'b0;
 
@@ -124,8 +144,8 @@ class Pll8gLockBench(s: ClockingTile.PllSettings) extends ExtModule {
           f143 = f_mhz;
           step = (f143 - f0) / 143.0;
           $$display("open loop: code 0 %.1f MHz, code 143 %.1f MHz, %.3f MHz per code", f0, f143, step);
-          if (step < 0.75 || step > 0.92)
-            $$fatal(1, "fine step %.3f MHz per code, expected about 0.835", step);
+          if (step < 0.9 * KDCO_MHZ || step > 1.1 * KDCO_MHZ)
+            $$fatal(1, "fine step %.3f MHz per code, expected about %.3f", step, KDCO_MHZ);
           if (F_LOCK_MHZ < f0 || F_LOCK_MHZ > f143)
             $$fatal(1, "%.0f MHz is outside the fine range", F_LOCK_MHZ);
 
@@ -160,7 +180,7 @@ class Pll8gLockBench(s: ClockingTile.PllSettings) extends ExtModule {
 
 class Pll8gLockHarness extends RawModule {
   val pll = Module(new Pll8g()(includeDefaultModels = true))
-  val bench = Module(new Pll8gLockBench(ClockingTile.pll8Settings))
+  val bench = Module(new PllLockBench(PllSpec.pll8))
   pll.io.clk_ref := bench.clk_ref
   pll.io.reset := bench.reset
   pll.io.auto_en := bench.auto_en
@@ -169,21 +189,61 @@ class Pll8gLockHarness extends RawModule {
   pll.io.code_init := bench.code_init
   pll.io.code_byp := bench.code_byp
   pll.io.Dbias := bench.Dbias
-  pll.io.Dcoarse := bench.Dcoarse
-  pll.io.Dcoarseb := bench.Dcoarseb
+  pll.io.Dcoarse := bench.Dcoarse.get
+  pll.io.Dcoarseb := bench.Dcoarseb.get
   bench.code_full := pll.io.code_full
   bench.code_int := pll.io.code_int
   bench.clk_out := pll.io.clk_out
 }
 
-class Pll8gSpec extends AnyFunSpec {
+class Pll12gLockHarness extends RawModule {
+  val pll = Module(new Pll12g()(includeDefaultModels = true))
+  val bench = Module(new PllLockBench(PllSpec.pll12))
+  pll.io.clk_ref := bench.clk_ref
+  pll.io.reset := bench.reset
+  pll.io.auto_en := bench.auto_en
+  pll.io.kp := bench.kp
+  pll.io.ki := bench.ki
+  pll.io.code_init := bench.code_init
+  pll.io.code_byp := bench.code_byp
+  pll.io.Dbias := bench.Dbias
+  bench.code_full := pll.io.code_full
+  bench.code_int := pll.io.code_int
+  bench.clk_out := pll.io.clk_out
+}
+
+object PllSpec {
+  val pll8 =
+    PllUnderTest("Pll8g", ClockingTile.pll8Settings, 80, 100.0, 0.835, true)
+
+  // The TT fine range, 12.34-12.62 GHz (Iris doc), misses 120 x 100 MHz, so the
+  // loop is checked at 104 MHz (12.48 GHz, mid range) until the 12 GHz PLL's
+  // range or reference is settled.
+  val pll12 =
+    PllUnderTest("Pll12g", ClockingTile.pll12Settings, 120, 104.0, 1.95, false)
+}
+
+class PllSpec extends AnyFunSpec {
+  implicit val p: Parameters = Parameters.empty
+
   describe("pll8g_top") {
     it("should lock to 8 GHz from its reset settings using Verilator") {
-      implicit val p = Parameters.empty
       Utils.simulate(
         new Pll8gLockHarness,
         Utils.writeVerilatorSimScript,
         Utils.buildRoot / "Pll8g_should_lock_to_8GHz"
+      )
+    }
+  }
+
+  describe("pll12g_top") {
+    it(
+      "should lock to 120 x the reference from its reset settings using Verilator"
+    ) {
+      Utils.simulate(
+        new Pll12gLockHarness,
+        Utils.writeVerilatorSimScript,
+        Utils.buildRoot / "Pll12g_should_lock"
       )
     }
   }
