@@ -1,10 +1,4 @@
-// The TX lane tile's delivered model. Changed: the time unit moved from a
-// `timescale into each module, a two-state pad under Verilator, the delays
-// rounded, and each latch's `@*` written out as a list. With timing on, a
-// `@*` around a delay runs in Verilator as a loop that never waits. Keep in
-// step with the delivered model.
-//
-// Functional model of TX_EDIT4_DCC (32:1 serializing D2D transmitter), for digital
+// Functional model of UCIE_TX_CJ/TX_EDIT4_DCC (32:1 serializing D2D transmitter), for digital
 // integration. It follows the schematic stage by stage, so the bit order, the clock edges and the
 // frame alignment come out as in the circuit; analog behaviour (swing, equalization, jitter, duty
 // cycle) is not modelled. The supplies VDD, VDDQ and VSS are not ports here. Pins that exist only
@@ -27,21 +21,22 @@
 // The digital side should launch E_ST5/O_ST5 from CLK16 (e.g. on its falling edge) so that they are
 // stable at the rising edge of CLK16.
 //
-// Needs dcc.v (module dcc) in the compile list, unless the dcc is left
+// Needs analogip_tstechn7/verilog/dcc.v (module dcc) in the compile list, unless the dcc is left
 // out with +define+TX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
 
+`timescale 1ps/1fs
 
 module TX_EDIT4_DCC #(
-    parameter real T_DCDL0    = 20.0,  // Delay line, all Dctrl bits 0 (ps)
-    parameter real T_DCDL_LSB = 0.6,   // Extra delay per Dctrl bit set (ps); about 40 ps with all 32 set
-    parameter real T_CLKBUF   = 50.0,  // dcc + s2d + clock buffers to CLK (ps)
-    parameter real T_DIV2     = 2.0,   // CLK  rise -> CLK2  (ps)
-    parameter real T_DIV4     = 10.0,  // CLK2 rise -> CLK4  (ps)
-    parameter real T_DIV8     = 15.0,  // CLK4 rise -> CLK8  (ps)
-    parameter real T_DIV16    = 20.0,  // CLK8 rise -> CLK16 (ps)
+    parameter real T_DCDL0    = 20.7,  // Delay line, all Dctrl bits 0 (ps)
+    parameter real T_DCDL_LSB = 0.60,  // Extra delay per Dctrl bit set (ps); all 32 set: 39.9 ps
+    parameter real T_CLKBUF   = 49.6,  // dcc + s2d + clock buffers to CLK (ps)
+    parameter real T_DIV2     = 2.4,   // CLK  rise -> CLK2  (ps)
+    parameter real T_DIV4     = 10.5,  // CLK2 rise -> CLK4  (ps)
+    parameter real T_DIV8     = 13.7,  // CLK4 rise -> CLK8  (ps)
+    parameter real T_DIV16    = 21.4,  // CLK8 rise -> CLK16 (ps)
     parameter real T_GATE     = 3.0,   // Clock-to-output of each flop/latch (ps)        [placeholder]
-    parameter real T_DRV      = 30.0,  // CLK edge -> D2D_TX (ps)
+    parameter real T_DRV      = 29.3,  // CLK edge -> D2D_TX (ps), 50 fF load
     parameter real DCC_DUTY_IN = 50.0, // Passed to the dcc model
     parameter real DCC_STEP    = 0.15,
     parameter real DCC_OFFSET  = 0.0
@@ -70,10 +65,6 @@ module TX_EDIT4_DCC #(
     input         cmp_clk,
     output        cmp_q
 );
-    // From the delivered model's `timescale, set here so it doesn't carry
-    // into later files.
-    timeunit 1ps;
-    timeprecision 1fs;
 
 // ---------------------------------------------------------------- clock path
 function integer ones32(input [31:0] v);
@@ -137,22 +128,16 @@ TX_EDIT4_DCC_branch #(.TD(T_GATE)) u_b (.clk2(clk2), .clk4(clk4), .clk8(clk8), .
 // SER_for_2to1: both inputs are latched on the rising edge of CLK; the CLK = 1 half sends branch A
 // (EVEN1 latch), the CLK = 0 half sends branch B (ODD1 -> ODD2 latches).
 reg a_l1, b_l1, b_l2;
-always @(clk or a_st1) if (!clk) a_l1 <= #(T_GATE) a_st1;
-always @(clk or b_st1) if (!clk) b_l1 <= #(T_GATE) b_st1;
-always @(clk or b_l1) if ( clk) b_l2 <= #(T_GATE) b_l1;
+always @* if (!clk) a_l1 <= #(T_GATE) a_st1;
+always @* if (!clk) b_l1 <= #(T_GATE) b_st1;
+always @* if ( clk) b_l2 <= #(T_GATE) b_l1;
 wire ser = clk ? a_l1 : b_l2;
 
 // Driver_Pre_Driver: pull-up = INP & ENP[k], pull-down = INN & ENN[k], INP = ser, INN = ~ser.
 wire up = (ser === 1'b1) && (|ENP);
 wire dn = (ser === 1'b0) && (|ENN);
 wire unknown = (ser !== 1'b0 && ser !== 1'b1) && ((|ENP) || (|ENN));
-`ifdef VERILATOR
-// An off driver reads 0 here, as the receiver's termination would make it,
-// since a z can't pass through a port in a Verilator build.
-assign #(T_DRV) D2D_TX = up;
-`else
 assign #(T_DRV) D2D_TX = unknown ? 1'bx : up ? 1'b1 : dn ? 1'b0 : 1'bz;
-`endif
 
 endmodule
 
@@ -164,10 +149,6 @@ module TX_EDIT4_DCC_branch #(parameter real TD = 3.0) (
     input  [15:0] d,
     output        st1
 );
-    // From the delivered model's `timescale, set here so it doesn't carry
-    // into later files.
-    timeunit 1ps;
-    timeprecision 1fs;
 wire [7:0] st4;
 wire [3:0] st3;
 wire [1:0] st2;
@@ -187,9 +168,9 @@ endgenerate
 // st2[0] is sent while CLK2 is high, st2[1] while CLK2 is low.
 reg ev2, od1, od2;
 wire c = ~clk2;
-always @(c or st2[0]) if ( c) ev2 <= #(TD) st2[0];
-always @(c or st2[1]) if ( c) od1 <= #(TD) st2[1];
-always @(c or od1) if (!c) od2 <= #(TD) od1;
+always @* if ( c) ev2 <= #(TD) st2[0];
+always @* if ( c) od1 <= #(TD) st2[1];
+always @* if (!c) od2 <= #(TD) od1;
 assign st1 = c ? od2 : ev2;
 endmodule
 
@@ -201,10 +182,6 @@ module TX_EDIT4_DCC_serdig #(parameter real TD = 3.0) (
     input  clk, odd, even,
     output out
 );
-    // From the delivered model's `timescale, set here so it doesn't carry
-    // into later files.
-    timeunit 1ps;
-    timeprecision 1fs;
 reg odd_d, even_d, even_n;
 always @(posedge clk) begin
     odd_d  <= #(TD) odd;
