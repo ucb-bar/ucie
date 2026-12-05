@@ -47,9 +47,10 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
         localparam real T = 125.0;
         localparam integer LAGS = 40;
         localparam integer TOGGLES = 40;
-        // The model's tap, and its delay with every tap off.
-        localparam real TAP_PS = 1.6;
-        localparam real OFS_PS = 820.0;
+        // The model's tap, and its delay with every tap off. The line also
+        // inverts, which adds half a period.
+        localparam real TAP_PS = 1.62;
+        localparam real OFS_PS = 823.0;
 
         // Line settings: none, and enough taps to move the lag a third of a period.
         localparam int SWEEP_TAPS[2] = '{0, 27};
@@ -118,7 +119,7 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
             for (k = 0; k < LAGS; k = k + 1) begin
               lag = (k + 0.5) * T / LAGS;
               // Total lag of the delayed TxClkQ, within a period.
-              phase = lag + line_delay;
+              phase = lag + line_delay + T / 2;
               while (phase >= T) phase = phase - T;
               rule_sel = phase < T / 4 || phase >= 3 * T / 4;
               for (s = 0; s < 2; s = s + 1) begin
@@ -134,6 +135,10 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
                     while (running) begin #(T / 2) Vin = 1; #(T / 2) Vin = 0; end
                   end
                   begin
+                    // Both clocks run all the time on silicon. Here they start
+                    // with each run, and TxClkQ reaches the gate only after the
+                    // line's delay: no toggle until its flops have clocked.
+                    #(lag + line_delay + 4 * T);
                     repeat (TOGGLES) begin
                       #($urandom_range(40 * 125000, 4 * 125000) / 1000.0);
                       enable = ~enable;

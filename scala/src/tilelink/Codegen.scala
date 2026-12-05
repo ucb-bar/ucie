@@ -339,12 +339,12 @@ object Codegen {
     * controller; on silicon, bring-up uses the code it trained.
     *
     * Sized for the reset clocking: main clock on the 8 GHz bypass pin, TX
-    * division /1, so a 125 ps period. The behavioral delay line is a fixed
-    * offset plus under 2 ps per tap. At 51 taps, TxClkQ trails TxClk by a
-    * quarter period, modulo the period. A part brought up at a different rate
-    * needs its own value.
+    * division /1, so a 125 ps period. The behavioral delay line inverts and
+    * delays by 823 ps plus 1.62 ps per tap: at 10 taps, 823 + 62.5 + 16.2 =
+    * 901.7 ps, so TxClkQ trails TxClk by about a quarter period, modulo the
+    * period. A part brought up at a different rate needs its own value.
     */
-  val digitalGlobalDelayTaps: Int = 51
+  val digitalGlobalDelayTaps: Int = 10
 
   /** Seed for both ends of a training run's LFSRs.
     *
