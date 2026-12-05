@@ -128,16 +128,21 @@ TX_EDIT4_DCC_branch #(.TD(T_GATE)) u_b (.clk2(clk2), .clk4(clk4), .clk8(clk8), .
 // SER_for_2to1: both inputs are latched on the rising edge of CLK; the CLK = 1 half sends branch A
 // (EVEN1 latch), the CLK = 0 half sends branch B (ODD1 -> ODD2 latches).
 reg a_l1, b_l1, b_l2;
-always @* if (!clk) a_l1 <= #(T_GATE) a_st1;
-always @* if (!clk) b_l1 <= #(T_GATE) b_st1;
-always @* if ( clk) b_l2 <= #(T_GATE) b_l1;
+always @(clk or a_st1) if (!clk) a_l1 <= #(T_GATE) a_st1;
+always @(clk or b_st1) if (!clk) b_l1 <= #(T_GATE) b_st1;
+always @(clk or b_l1) if ( clk) b_l2 <= #(T_GATE) b_l1;
 wire ser = clk ? a_l1 : b_l2;
 
 // Driver_Pre_Driver: pull-up = INP & ENP[k], pull-down = INN & ENN[k], INP = ser, INN = ~ser.
 wire up = (ser === 1'b1) && (|ENP);
 wire dn = (ser === 1'b0) && (|ENN);
 wire unknown = (ser !== 1'b0 && ser !== 1'b1) && ((|ENP) || (|ENN));
+`ifdef VERILATOR
+// No tristate output under two-state simulation (Verilator): an undriven pad reads 0.
+assign #(T_DRV) D2D_TX = up ? 1'b1 : 1'b0;
+`else
 assign #(T_DRV) D2D_TX = unknown ? 1'bx : up ? 1'b1 : dn ? 1'b0 : 1'bz;
+`endif
 
 endmodule
 
@@ -168,9 +173,9 @@ endgenerate
 // st2[0] is sent while CLK2 is high, st2[1] while CLK2 is low.
 reg ev2, od1, od2;
 wire c = ~clk2;
-always @* if ( c) ev2 <= #(TD) st2[0];
-always @* if ( c) od1 <= #(TD) st2[1];
-always @* if (!c) od2 <= #(TD) od1;
+always @(c or st2[0]) if ( c) ev2 <= #(TD) st2[0];
+always @(c or st2[1]) if ( c) od1 <= #(TD) st2[1];
+always @(c or od1) if (!c) od2 <= #(TD) od1;
 assign st1 = c ? od2 : ev2;
 endmodule
 

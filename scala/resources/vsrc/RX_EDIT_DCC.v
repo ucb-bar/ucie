@@ -119,9 +119,14 @@ always @(posedge clk8  or posedge RESET) clk16 <= #(T_DIV16) RESET ? 1'b0 : ~clk
 assign CLK16 = clk16;
 
 // ---------------------------------------------------------------- front end + comparators
+`ifdef VERILATOR
+// Two-state simulators (Verilator) take the z comparison below for a tristate port.
+wire din = D2D_RX;
+`else
 wire din = (D2D_RX === 1'b1) ? 1'b1 :
            (D2D_RX === 1'b0) ? 1'b0 :
            (D2D_RX === 1'bz && (|RES_ON) === 1'b1) ? 1'b0 : 1'bx;
+`endif
 
 // Comparators: a decision is x when D2D_RX changed within T_SETUP before or T_HOLD after the edge.
 realtime t_chg, t_o, t_e;
@@ -139,7 +144,7 @@ always @(negedge clk) begin                            // Comparator (CLKB) + SR
     #(T_HOLD);
     even <= #(T_DEC) (t_chg > t_e - T_SETUP) ? 1'bx : din;
 end
-always @* if (!clk) odd_dly <= #(T_GATE) odd;          // DES_ODD input latch: ODD -> ODD_DELAY
+always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;         // DES_ODD input latch: ODD -> ODD_DELAY
 
 // ---------------------------------------------------------------- deserializer
 // Each DES / DES_Digital cell: OLD = input at the rising edge, NEW = input at the falling edge,
