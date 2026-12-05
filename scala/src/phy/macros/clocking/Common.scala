@@ -86,11 +86,16 @@ object ClockingTile {
       dcoarse: Int
   )
 
+  /** PLL8 nominal settings (Iris doc, Tables 5 and 6): closed loop from
+    * code 72, Kp 8979/4096, Ki 1180/4096, Dcoarse 6'b111100. Bypass code is
+    * also 72 (Q8.12). Dbias 374 gives Vbias = 0.2 V.
+    */
+  val pll8Settings = PllSettings(true, 8979, 1180, 72, 72 << 12, 374, 0x3c)
+
   /** Placeholders until the PLL designer gives nominal settings. All zero
     * except the RDAC, which is mid-scale so an enabled PLL runs. The behavioral
-    * models only check whether the RDAC is zero.
+    * model only checks whether the RDAC is zero.
     */
-  val pll8Settings = PllSettings(false, 0, 0, 0, 0, 0x100, 0)
   val pll12Settings = PllSettings(false, 0, 0, 0, 0, 0x100, 0)
 
   /** Width of PLL8's coarse frequency code. */
