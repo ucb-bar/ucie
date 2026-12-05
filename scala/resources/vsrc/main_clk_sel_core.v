@@ -1,6 +1,8 @@
-// Behavioral model of the TX clock generator, `main_clk_sel_core`.
+// Behavioral model of the TX clock generator, `main_clk_sel_core`
+// (dw_2026_tsmc7_ucie3_misc_clocking_ip, schematic netlisted Dec 1 2026).
 //
-// The X2 multiplier doubles PLL8 whenever PLL8 runs; it has no enable. The
+// The X2 multiplier doubles PLL8 whenever PLL8 runs; it has no enable, and
+// it has duty-cycle distortion (below). The
 // UCIe main clock is PLL12, PLL8, the X2 clock or the analog bypass pin
 // (`mainClkSel` 0 to 3), with no gate after it: the TX clock gate is after the
 // global delay line, in another macro, so everything here runs whenever its
@@ -20,8 +22,26 @@
 // select's complement, which the cell's transmission gates need and this model
 // ignores.
 //
+// The PLL and bypass inputs pass a CKND24 before the source mux and another
+// after it, so the main clock is in phase with them; the X2 clock passes only
+// the one after, so with `mainClkSel` 2 the main clock is the X2 inverted:
+// short high pulses (about 20 ps of 62.5), alternating 66.8 / 58.3 ps. The
+// cell then shrinks these pulses until some are lost (about 15.1 GHz at /1);
+// this model keeps them all.
+//
 // The cell has no reset; the dividers start from fixed values for simulation.
-module main_clk_sel_core(
+//
+// Checks:
+//   - error: each `S2DSel_B` must be the complement of its `S2DSel` (both
+//     high or both low turns on both or neither transmission gate);
+//   - warning, once each: this model is ideal where the cell is not
+//     (post-layout TT, Iris doc): the X2 source drops pulses (about 15.1 GHz
+//     at /1, and the /2s and /4s fail), and the /2s and /4s fail from a main
+//     clock above about 13 GHz (16 GHz bypass works at /1 only).
+module main_clk_sel_core #(
+  parameter real DBL_LOW_PS = 19.9,  // X2 output low pulse
+  parameter real DBL_SKEW_PS = 4.25  // X2 period alternation, +/-
+) (
   input PLLclk_8G,
   input PLLclk_12G,
   input clk_bypass,
@@ -44,26 +64,26 @@ module main_clk_sel_core(
   timeunit 1ps;
   timeprecision 1fs;
 
-  // ---- X2 multiplier ----
-  // A pulse a quarter of a PLL8 period long on every PLL8 edge, rising and
-  // falling: two cycles for each of PLL8's, at an even duty cycle. The quarter
-  // period is half the last gap between PLL8 edges; a gap of a nanosecond or
-  // more is PLL8 stopping, not a half period, and is not taken.
-  real pll8_last = -1.0;
-  real pll8_half = 62.5;
-  reg x2 = 1'b0;
+  // ---- X2 multiplier (clk_doubler) ----
+  // Its output, `clk_16G`, sits high and drops low for DBL_LOW_PS on every
+  // PLL8 edge, rising and falling: two cycles for each of PLL8's. The pulses
+  // from falling edges come DBL_SKEW_PS later than the half period, so the
+  // periods alternate T/2 + skew, T/2 - skew. Post-layout TT at 8 GHz
+  // (Iris doc): 66.8 / 58.3 ps periods, 19.9 ps low pulses, so about 68 %
+  // high. (Which edge's pulse is the late one is not recorded; the falling
+  // edge's here.) DBL_LOW_PS 31.25 and DBL_SKEW_PS 0 give an ideal doubler at
+  // 8 GHz.
+  reg x2 = 1'b1;
   always @(PLLclk_8G) begin
-    if (pll8_last >= 0.0 && $realtime - pll8_last < 1000.0)
-      pll8_half = $realtime - pll8_last;
-    pll8_last = $realtime;
-    x2 = 1'b1;
-    #(pll8_half / 2.0) x2 = 1'b0;
+    if (PLLclk_8G === 1'b0) #(DBL_SKEW_PS);
+    x2 = 1'b0;
+    #(DBL_LOW_PS) x2 = 1'b1;
   end
 
   // ---- UCIe main clock mux ----
   wire clk_main = (mainClkSel == 2'd0) ? PLLclk_12G :
                   (mainClkSel == 2'd1) ? PLLclk_8G :
-                  (mainClkSel == 2'd2) ? x2 : clk_bypass;
+                  (mainClkSel == 2'd2) ? ~x2 : clk_bypass;
 
   // A real flop with no reset powers up 0 or 1, so each divider flop reads an
   // X on its own output as 0. Otherwise an X clock edge at time 0 would stick
@@ -96,6 +116,54 @@ module main_clk_sel_core(
   wire q_div4 = (TxClkQDiv4PhaseSel == 2'd0) ? q_d4[0] :
                 (TxClkQDiv4PhaseSel == 2'd1) ? q_d4[1] :
                 (TxClkQDiv4PhaseSel == 2'd2) ? ~q_d4[0] : ~q_d4[1];
+
+  // ---- Checks ----
+  // At start-up (the pins may be tied, and never change) and on any change.
+  task automatic check_s2d;
+    if (!$isunknown({TxClkQDiv2PhaseS2DSel, TxClkQDiv2PhaseS2DSel_B}))
+      assert (TxClkQDiv2PhaseS2DSel_B == ~TxClkQDiv2PhaseS2DSel)
+      else $error("main_clk_sel_core: TxClkQDiv2PhaseS2DSel_B %b is not ~TxClkQDiv2PhaseS2DSel %b",
+                  TxClkQDiv2PhaseS2DSel_B, TxClkQDiv2PhaseS2DSel);
+    if (!$isunknown({TxClkQDiv4PhaseS2DSel, TxClkQDiv4PhaseS2DSel_B}))
+      assert (TxClkQDiv4PhaseS2DSel_B == ~TxClkQDiv4PhaseS2DSel)
+      else $error("main_clk_sel_core: TxClkQDiv4PhaseS2DSel_B %b is not ~TxClkQDiv4PhaseS2DSel %b",
+                  TxClkQDiv4PhaseS2DSel_B, TxClkQDiv4PhaseS2DSel);
+  endtask
+  initial begin
+    #1;
+    check_s2d;
+  end
+  always @(TxClkQDiv2PhaseS2DSel or TxClkQDiv2PhaseS2DSel_B or
+           TxClkQDiv4PhaseS2DSel or TxClkQDiv4PhaseS2DSel_B) begin
+    #1;
+    check_s2d;
+  end
+
+  // Main clock periods; `fast_n` counts those in a row shorter than 1/13 GHz,
+  // so a short period from switching the source mux does not count.
+  real main_last = -1.0;
+  real main_period = 0.0;
+  integer fast_n = 0;
+  always @(posedge clk_main) begin
+    if (main_last >= 0.0) main_period = $realtime - main_last;
+    main_last = $realtime;
+    fast_n = (main_period > 0.0 && main_period < 1.0e6 / 13.0e3) ? fast_n + 1 : 0;
+  end
+  wire uses_div = (TxClkSel == 2'd0) || (TxClkSel == 2'd3) ||
+                  (TxClkQSel == 2'd0) || (TxClkQSel == 2'd3);
+  bit warned_x2 = 1'b0;
+  bit warned_fast = 1'b0;
+  always @(posedge clk_main) begin
+    if (mainClkSel == 2'd2 && !warned_x2) begin
+      warned_x2 = 1'b1;
+      $warning("main_clk_sel_core: the X2 source (mainClkSel 10) drops pulses in the post-layout cell; this model is ideal");
+    end
+    if (uses_div && fast_n >= 4 && !warned_fast) begin
+      warned_fast = 1'b1;
+      $warning("main_clk_sel_core: /2 or /4 selected from a %.2f GHz main clock; the post-layout dividers fail above about 13 GHz; this model is ideal",
+               1.0e3 / main_period);
+    end
+  end
 
   assign TxClk = (TxClkSel == 2'd0) ? data_d2 :
                  (TxClkSel == 2'd1) ? clk_main :

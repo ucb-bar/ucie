@@ -86,12 +86,17 @@ object ClockingTile {
       dcoarse: Int
   )
 
-  /** Placeholders until the PLL designer gives nominal settings. All zero
-    * except the RDAC, which is mid-scale so an enabled PLL runs. The behavioral
-    * models only check whether the RDAC is zero.
+  /** PLL8 nominal settings (Iris doc, Tables 5 and 6): closed loop from code
+    * 72, Kp 8979/4096, Ki 1180/4096, Dcoarse 6'b111100. Bypass code is also 72
+    * (Q8.12). Dbias 374 gives Vbias = 0.2 V.
     */
-  val pll8Settings = PllSettings(false, 0, 0, 0, 0, 0x100, 0)
-  val pll12Settings = PllSettings(false, 0, 0, 0, 0, 0x100, 0)
+  val pll8Settings = PllSettings(true, 8979, 1180, 72, 72 << 12, 374, 0x3c)
+
+  /** PLL12 nominal settings (Iris doc): as PLL8, with the gains scaled by 0.64
+    * for its 1.95 MHz fine step, Kp 5734/4096 and Ki 755/4096. It has no coarse
+    * band, so `dcoarse` is unused.
+    */
+  val pll12Settings = PllSettings(true, 5734, 755, 72, 72 << 12, 374, 0)
 
   /** Width of PLL8's coarse frequency code. */
   val pllDcoarseWidth = 6
@@ -416,8 +421,9 @@ class Pll8gIO extends PllIO {
 }
 
 // The 8 GHz PLL.
-class Pll8g(implicit includeDefaultModels: Boolean = false)
-    extends BlackBox
+class Pll8g(params: Map[String, chisel3.experimental.Param] = Map.empty)(
+    implicit includeDefaultModels: Boolean = false
+) extends BlackBox(params)
     with HasBlackBoxResource {
   val io = IO(new Pll8gIO)
   override val desiredName = "pll8g_top"
@@ -428,8 +434,9 @@ class Pll8g(implicit includeDefaultModels: Boolean = false)
 }
 
 // The 12 GHz PLL.
-class Pll12g(implicit includeDefaultModels: Boolean = false)
-    extends BlackBox
+class Pll12g(params: Map[String, chisel3.experimental.Param] = Map.empty)(
+    implicit includeDefaultModels: Boolean = false
+) extends BlackBox(params)
     with HasBlackBoxResource {
   val io = IO(new PllIO)
   override val desiredName = "pll12g_top"
