@@ -1,6 +1,7 @@
 package edu.berkeley.cs.uciedigital.phy.macros.clocking
 
 import chisel3._
+import chisel3.experimental.ExtModule
 import org.chipsalliance.cde.config.Parameters
 import org.scalatest.funspec.AnyFunSpec
 
@@ -201,6 +202,188 @@ class GlobalDelaylineGateHarness extends RawModule {
   sweep.VoutData := gate.io.TxClk_out
 }
 
+// `rst` on the gate alone, TxClkQ driven directly at a lag behind TxClk, for
+// both `clkGateEdgeSel` settings and two lags:
+//   - held in reset at power-up with the clocks running and `clkEn` high,
+//     and with `clkEn` toggled during reset: both outputs stay low;
+//   - released with `clkEn` low: still low; then a `clkEn` burst: both
+//     outputs start and stop with the synchronizer's latency, and pass the
+//     same number of pulses;
+//   - the intended order, `clkEn` low, outputs shut, then `rst`: no pulses;
+//   - asserted while both run (not intended; the model warns): each output's
+//     last pulse is whole and starts within a period of `rst` (the last flop
+//     on each side and the clock gate cells are not reset, so they follow on
+//     the next edge);
+//   - no runts anywhere.
+class GlobalDelaylineGateResetBench extends ExtModule {
+  val TxClk = IO(Output(Clock()))
+  val TxClkQ = IO(Output(Clock()))
+  val clkEn = IO(Output(Bool()))
+  val clkGateEdgeSel = IO(Output(Bool()))
+  val rst = IO(Output(Bool()))
+  val TxClk_out = IO(Input(Clock()))
+  val TxClkQ_out = IO(Input(Clock()))
+
+  setInline(
+    "GlobalDelaylineGateResetBench.sv",
+    """
+      module GlobalDelaylineGateResetBench(
+        output reg TxClk,
+        output reg TxClkQ,
+        output reg clkEn,
+        output reg clkGateEdgeSel,
+        output reg rst,
+        input TxClk_out,
+        input TxClkQ_out
+      );
+        timeunit 1ps;
+        timeprecision 1fs;
+
+        localparam real T = 125.0;  // 8 GHz
+        real lag = 40.0;
+
+        initial begin
+          $dumpfile("waveform.vcd");
+          $dumpvars;
+        end
+
+        initial TxClk = 1'b0;
+        always #(T / 2) TxClk = ~TxClk;
+        // TxClk delayed by `lag`, each edge in its own process so a lag over
+        // half a period loses none.
+        initial TxClkQ = 1'b0;
+        always @(posedge TxClk) #(lag) TxClkQ = 1'b1;
+        always @(negedge TxClk) #(lag) TxClkQ = 1'b0;
+
+        // Pulses, runts and the last rise of each output.
+        integer d_n = 0, q_n = 0, runts = 0;
+        realtime d_rise = -1, q_rise = -1;
+        realtime d_first = -1, q_first = -1;
+        always @(posedge TxClk_out) begin
+          d_n++;
+          d_rise = $realtime;
+          if (d_n == 1) d_first = $realtime;
+        end
+        always @(negedge TxClk_out)
+          if (d_rise >= 0 && $realtime - d_rise < T / 2 - 0.01) runts++;
+        always @(posedge TxClkQ_out) begin
+          q_n++;
+          q_rise = $realtime;
+          if (q_n == 1) q_first = $realtime;
+        end
+        always @(negedge TxClkQ_out)
+          if (q_rise >= 0 && $realtime - q_rise < T / 2 - 0.01) runts++;
+
+        task automatic clear;
+          d_n = 0;
+          q_n = 0;
+        endtask
+
+        real t_rst, t_en, t_dis;
+        integer i;
+        initial begin
+          rst = 1'b1;
+          clkEn = 1'b1;
+          clkGateEdgeSel = 1'b0;
+          #(20 * T);
+          $display("power-up in reset, clkEn high: %0d TxClk_out, %0d TxClkQ_out pulses", d_n, q_n);
+          if (d_n != 0 || q_n != 0) $fatal(1, "outputs run during reset at power-up");
+
+          for (i = 0; i < 4; i++) begin
+            clkGateEdgeSel = i[0];
+            lag = i[1] ? 100.0 : 40.0;
+            $display("lag %.0f ps, edgeSel %0d:", lag, clkGateEdgeSel);
+
+            // clkEn toggled during rst: nothing gets through.
+            clear;
+            clkEn = 1'b0;
+            #(2.4 * T) clkEn = 1'b1;
+            #(7.1 * T) clkEn = 1'b0;
+            #(3.3 * T);
+            $display("  clkEn toggled in rst: %0d TxClk_out, %0d TxClkQ_out pulses", d_n, q_n);
+            if (d_n != 0 || q_n != 0) $fatal(1, "outputs run during reset");
+
+            // Released with clkEn low: still shut.
+            rst = 1'b0;
+            #(20 * T);
+            $display("  released, clkEn low: %0d TxClk_out, %0d TxClkQ_out pulses", d_n, q_n);
+            if (d_n != 0 || q_n != 0) $fatal(1, "outputs run with clkEn low");
+
+            // A burst: clkEn up, then down. Both outputs start and stop with
+            // the synchronizer's latency and pass the same number of pulses.
+            #((0.23 + 0.21 * i) * T);
+            clkEn = 1'b1;
+            t_en = $realtime;
+            #(20 * T);
+            #((0.61 - 0.13 * i) * T);
+            clkEn = 1'b0;
+            t_dis = $realtime;
+            #(12 * T);
+            $display("  burst: first TxClk_out %.2f, TxClkQ_out %.2f periods after clkEn rose; last %.2f, %.2f periods after it fell; %0d / %0d pulses",
+                     (d_first - t_en) / T, (q_first - t_en) / T, (d_rise - t_dis) / T, (q_rise - t_dis) / T, d_n, q_n);
+            if (d_n != q_n) $fatal(1, "TxClk_out and TxClkQ_out passed different numbers of pulses");
+            if ((d_first - t_en) / T < 4.0 || (d_first - t_en) / T > 8.0 ||
+                (d_rise - t_dis) / T < 4.0 || (d_rise - t_dis) / T > 8.0)
+              $fatal(1, "clkEn latency out of range");
+
+            // The intended order: clkEn low, both outputs shut, then rst.
+            // Nothing changes at the outputs.
+            clkEn = 1'b1;
+            #(20 * T);
+            clkEn = 1'b0;
+            #(10 * T);
+            clear;
+            #((0.37 + 0.19 * i) * T);
+            rst = 1'b1;
+            #(6 * T);
+            rst = 1'b0;
+            #(6 * T);
+            $display("  rst after clkEn fell and the gate shut: %0d TxClk_out, %0d TxClkQ_out pulses", d_n, q_n);
+            if (d_n != 0 || q_n != 0) $fatal(1, "pulses around a rst with the gate shut");
+
+            // Not the intended order: rst while running, at a few phases of
+            // the period (the model warns).
+            clkEn = 1'b1;
+            #(20 * T);
+            clear;
+            #(10 * T);
+            if (d_n < 9 || q_n < 9) $fatal(1, "outputs do not run with clkEn high");
+            #((0.17 + 0.29 * i) * T);
+            rst = 1'b1;
+            t_rst = $realtime;
+            #(6 * T);
+            $display("  rst at %.1f ns: last TxClk_out rise %.1f ps after, last TxClkQ_out rise %.1f ps after",
+                     t_rst / 1000.0, d_rise - t_rst, q_rise - t_rst);
+            if (d_rise - t_rst > T || q_rise - t_rst > T + lag)
+              $fatal(1, "an output ran on for more than a period after rst");
+            clear;
+            #(6 * T);
+            if (d_n != 0 || q_n != 0) $fatal(1, "outputs run during reset");
+          end
+          rst = 1'b0;
+          #(20 * T);
+          $display("%0d runts", runts);
+          if (runts != 0) $fatal(1, "runts");
+          $display("TEST PASSED");
+          $finish;
+        end
+      endmodule
+    """.trim
+  )
+}
+
+class GlobalDelaylineGateResetHarness extends RawModule {
+  val gate = Module(new GlobalDelaylineGate()(includeDefaultModels = true))
+  val bench = Module(new GlobalDelaylineGateResetBench)
+  gate.io.TxClk := bench.TxClk
+  gate.io.TxClkQ := bench.TxClkQ
+  gate.io.clkEn := bench.clkEn
+  gate.io.clkGateEdgeSel := bench.clkGateEdgeSel
+  gate.io.rst := bench.rst
+  bench.TxClk_out := gate.io.TxClk_out
+  bench.TxClkQ_out := gate.io.TxClkQ_out
+}
+
 class GlobalDelaylineGateSpec extends AnyFunSpec {
   describe("global_delayline_gate") {
     it(
@@ -211,6 +394,17 @@ class GlobalDelaylineGateSpec extends AnyFunSpec {
         new GlobalDelaylineGateHarness,
         Utils.writeXrunSimScript,
         Utils.buildRoot / "GlobalDelaylineGate_should_gate_the_quadrature_clock_after_the_data_clock"
+      )
+    }
+
+    it(
+      "should stop both clocks on rst within a period, without runts, using Verilator"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new GlobalDelaylineGateResetHarness,
+        Utils.writeVerilatorSimScript,
+        Utils.buildRoot / "GlobalDelaylineGate_rst"
       )
     }
   }
