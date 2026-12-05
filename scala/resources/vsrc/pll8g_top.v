@@ -359,12 +359,20 @@ module pll8g_dco #(
     end
   end
 
-  // Dcoarseb must be the complement of Dcoarse. Checked 1 ps after a change so
-  // both have settled; skipped while either is X.
-  always @(Dcoarse or Dcoarseb) begin
-    #1;
+  // Dcoarseb must be the complement of Dcoarse. Checked 1 ps after start-up
+  // (the pins may be tied, and never change) and after any change, so both
+  // have settled; skipped while either is X.
+  task automatic check_dcoarseb;
     if (!$isunknown({Dcoarse, Dcoarseb}))
       assert (Dcoarseb == ~Dcoarse)
       else $error("pll8g_dco: Dcoarseb %b is not ~Dcoarse %b", Dcoarseb, Dcoarse);
+  endtask
+  initial begin
+    #1;
+    check_dcoarseb;
+  end
+  always @(Dcoarse or Dcoarseb) begin
+    #1;
+    check_dcoarseb;
   end
 endmodule
