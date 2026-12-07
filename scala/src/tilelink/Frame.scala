@@ -12,7 +12,14 @@ import freechips.rocketchip.tilelink.{TLBundleA, TLBundleD}
   * what goes in a frame lives in `UcieTLProtocol`.
   */
 object UcieTLFrame {
+
+  /** The wire is a 32-byte TL bus: a beat's `mask` and `data` lanes are those
+    * of a 256-bit bus, so a byte at address `x` sits in lane `x % 32`. Both
+    * dies' TL ports must be this wide (`UcieStreamingProtocol.connectTL`
+    * checks); other widths would place bytes in different lanes.
+    */
   val dataBits = 256
+  val beatBytes = dataBits / 8
 
   /** Bits in a framed TL packet: the wider of the two channel payloads plus the
     * one-bit tag that says which channel it is. The mainband pads this out to
