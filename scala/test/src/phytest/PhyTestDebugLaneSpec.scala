@@ -50,8 +50,6 @@ class PhyTestDebugLaneHarness(
   val laneClk = RegInit(false.B)
   laneClk := !laneClk
   dut.io.debug.testTxLaneClk.foreach(_ := laneClk.asClock)
-  dut.io.debug.txClk.foreach(_ := laneClk.asClock)
-  dut.io.debug.rxClk.foreach(_ := false.B.asClock)
   // The tile no longer brings out its own divided clock, so the harness
   // supplies the one the tester hands words over on. Like the PHY's global TX
   // divider it is held by the same reset as the lane serdes, so the two come up
@@ -72,8 +70,10 @@ class PhyTestDebugLaneHarness(
     dut.io.debug.sbTxDataD1
   ).foreach(_ := false.B)
   dut.io.debug.rxDivClk := false.B.asClock
+  dut.io.debug.phyTestClk := clock
   Seq(
     dut.io.debug.txClkQDiv16,
+    dut.io.debug.txClkQDiv256,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
     dut.io.debug.refClk,
