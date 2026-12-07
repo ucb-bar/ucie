@@ -93,7 +93,7 @@ object ClockingTile {
   val pll8Settings = PllSettings(true, 8979, 1180, 72, 72 << 12, 374, 0x3c)
 
   /** PLL12 nominal settings (Iris doc): as PLL8, with the gains scaled by 0.64
-    * for its 1.95 MHz fine step, Kp 5734/4096 and Ki 755/4096. It has no coarse
+    * for its 2 MHz fine step, Kp 5734/4096 and Ki 755/4096. It has no coarse
     * band, so `dcoarse` is unused.
     */
   val pll12Settings = PllSettings(true, 5734, 755, 72, 72 << 12, 374, 0)

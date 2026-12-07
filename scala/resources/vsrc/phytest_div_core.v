@@ -1,28 +1,4 @@
-// Behavioral model of the PHY test clock divider, `phytest_div_core`
-// (dw_2026_tsmc7_ucie3_misc_clocking_ip, schematic netlisted Dec 2 2026).
-//
-// As in the cell:
-//   - `mux2to1`: `PLL_sel` high picks PLLclk_8G, low PLLclk_12G.
-//   - `divide3_fast` on it, then two `divide2` (/6, /12) and a
-//     `divide5_fast` (/15) off the /3; `divide8` (three `divide2`) on the
-//     source. All free running, with NO reset. The fast dividers are high 1
-//     cycle in 3 and 2 in 5 of their input, so /15 is high 6 source cycles of
-//     15; /6, /8 and /12 are even.
-//   - `mux4to1`: `sel[1:0]` 0 /6, 1 /8, 2 /15, 3 /12; then `mux2to1`:
-//     `sel[2]` 1 the divided clock, 0 `clk_bypass`.
-//   - `clk_sync_gate_rst` (as in `sb_div_core`): `phyTestClkEn` through three
-//     flops on the rising edge of the selected clock, the first two cleared by
-//     `rst`, the third not; then an ICG (CKLNQD4), whose latch is open while
-//     the clock is low.
-//   - `INVD24`: `PhyTestClk` is the gated clock inverted, so it idles high
-//     (duty: /15 60 %, the others 50 %).
-//
-// `rst` (active high, asynchronous) stops `PhyTestClk` through clock edges
-// only: it clears the first two flops at once, and the third flop and the ICG
-// latch follow on the next edges. It does not touch the dividers.
-//
-// Zero delay. The dividers start at 0 here; in the cell their phase at
-// power-up is arbitrary.
+// PHY test clock divider: divides the 8 or 12 GHz PLL clock by 6/8/12/15 (or bypass) to the gated PhyTestClk.
 module phytest_div_core(
   input PLLclk_8G,
   input PLLclk_12G,

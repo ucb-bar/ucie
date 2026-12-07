@@ -1,15 +1,6 @@
-// Behavioral model of the 8 GHz bang-bang PLL, `pll8g_top`.
-//
-//   clk_ref -> BBPD <- divide80 <- DCO -> clk_out
-//                |                  ^
-//                v                  |
-//   ~clk_ref -> PI controller -> code_int, + DSM dither (clk_out / 8)
-//
-// One module per instance in the cell's netlist, prefixed pll8g_. The BBPD,
-// dividers, PI controller and DSM follow the cell's RTL/netlist. The DCO is a
-// coarse table + linear fine gain, with optional phase noise (PN_EN).
+// 8 GHz bang-bang PLL (BBPD, PI controller, DSM-dithered DCO, /80 feedback) with optional DCO phase noise.
 module pll8g_top #(
-  parameter real KDCO_MHZ  = 0.835,  // fine gain, MHz per code (Iris doc, post-layout)
+  parameter real KDCO_MHZ  = 0.8,    // fine gain, MHz per code
   parameter integer CODE_MID = 72,   // code the coarse table was measured at
   parameter integer DBIAS_MIN = 96,  // below this the DCO does not start
   parameter real BBPD_RST_PS = 20.0, // PFD reset pulse
@@ -227,8 +218,8 @@ module pll8g_dsm1_dither (
 endmodule
 
 // DCO: f = F(Dcoarse) + KDCO * (code + dsm_enable - CODE_MID).
-// F(Dcoarse) is TT post-layout at code 72, Dbias 374 (Dec 3 sweep), indexed by
-// the number of bits set (only thermometer codes were simulated).
+// F(Dcoarse) is the frequency at code 72, Dbias 374, indexed by the number of
+// bits set (rounded).
 // Dcoarseb must be ~Dcoarse (asserted below).
 // Dbias (RDAC, Vbias = VDD * (511 - Dbias) / 512) scales f by dbias_scale():
 // flat above ~224, slowing toward the cutoff, off below DBIAS_MIN. reset does
@@ -242,7 +233,7 @@ endmodule
 //     h = 2B / f0^2, made from first-order lowpassed noise sources with
 //     corners 1 kHz to 10 MHz, two per decade, each of variance h * ln(sqrt(10)).
 module pll8g_dco #(
-  parameter real KDCO_MHZ = 0.835,
+  parameter real KDCO_MHZ = 0.8,
   parameter integer CODE_MID = 72,
   parameter integer DBIAS_MIN = 96,
   parameter integer PN_EN = 0,
@@ -262,13 +253,13 @@ module pll8g_dco #(
 
   function automatic real coarse_mhz(input [5:0] dc);
     case ($countones(dc))
-      0: coarse_mhz = 6949.5;
-      1: coarse_mhz = 7193.1;
-      2: coarse_mhz = 7455.2;
-      3: coarse_mhz = 7737.6;
-      4: coarse_mhz = 8040.1;
-      5: coarse_mhz = 8367.8;
-      default: coarse_mhz = 8722.6;
+      0: coarse_mhz = 6950.0;
+      1: coarse_mhz = 7200.0;
+      2: coarse_mhz = 7450.0;
+      3: coarse_mhz = 7750.0;
+      4: coarse_mhz = 8050.0;
+      5: coarse_mhz = 8350.0;
+      default: coarse_mhz = 8700.0;
     endcase
   endfunction
 
@@ -324,18 +315,14 @@ module pll8g_dco #(
     end
   endtask
 
-  // f(Dbias) / f(374), Dec 3 sweep at code 72, Dcoarse 111100, linearly
-  // interpolated. 96 was still slowing at the end of the run: approximate.
+  // f(Dbias) / f(374), approximate, linearly interpolated.
   function automatic real dbias_scale(input [8:0] d);
     real x;
     x = $itor(d);
-    if (x < 128.0)      dbias_scale = (5100.0 + (x - 96.0) / 32.0 * (7996.5 - 5100.0)) / 8040.1;
-    else if (x < 160.0) dbias_scale = (7996.5 + (x - 128.0) / 32.0 * (8031.9 - 7996.5)) / 8040.1;
-    else if (x < 192.0) dbias_scale = (8031.9 + (x - 160.0) / 32.0 * (8035.7 - 8031.9)) / 8040.1;
-    else if (x < 224.0) dbias_scale = (8035.7 + (x - 192.0) / 32.0 * (8038.7 - 8035.7)) / 8040.1;
-    else if (x < 256.0) dbias_scale = (8038.7 + (x - 224.0) / 32.0 * (8039.5 - 8038.7)) / 8040.1;
-    else if (x < 374.0) dbias_scale = (8039.5 + (x - 256.0) / 118.0 * (8040.1 - 8039.5)) / 8040.1;
-    else                dbias_scale = (8040.1 + (x - 374.0) / 137.0 * (8040.9 - 8040.1)) / 8040.1;
+    if (x < 128.0)      dbias_scale = 0.63 + (x - 96.0) / 32.0 * (0.995 - 0.63);
+    else if (x < 160.0) dbias_scale = 0.995 + (x - 128.0) / 32.0 * (0.999 - 0.995);
+    else if (x < 224.0) dbias_scale = 0.999 + (x - 160.0) / 64.0 * (1.0 - 0.999);
+    else                dbias_scale = 1.0;
   endfunction
 
   wire running = ({23'b0, Dbias} >= DBIAS_MIN) === 1'b1;  // X counts as off

@@ -1,17 +1,7 @@
-// Behavioral model of the 12 GHz bang-bang PLL, `pll12g_top`.
-//
-//   clk_ref -> BBPD <- divide60 <- Divider2 <- DCO -> clk_out
-//                |                     |        ^
-//                v                     v        |
-//   ~clk_ref -> PI controller ----- divide6 -> DSM dither (1 GHz)
-//
-// The same loop as `pll12g_top` (BBPD, PI controller, DSM), with a /2 first,
-// then /60 (feedback, /120 in all) and /6 (DSM clock). No coarse band: the DCO
-// is a linear fine gain only, with optional phase noise (PN_EN). One module per
-// instance in the cell's netlist, prefixed pll12g_.
+// 12 GHz bang-bang PLL (BBPD, PI controller, DSM-dithered DCO, /120 feedback) with optional DCO phase noise.
 module pll12g_top #(
-  parameter real F_MID_MHZ = 12480.4, // f at CODE_MID, Dbias 374 (Iris doc: TT 12.34-12.62 GHz)
-  parameter real KDCO_MHZ  = 1.95,    // fine gain, MHz per code (Iris doc, post-layout)
+  parameter real F_MID_MHZ = 12500.0, // f at CODE_MID, Dbias 374
+  parameter real KDCO_MHZ  = 2.0,     // fine gain, MHz per code
   parameter integer CODE_MID = 72,
   parameter integer DBIAS_MIN = 96,  // below this the DCO does not start
   parameter real BBPD_RST_PS = 20.0, // PFD reset pulse
@@ -253,8 +243,8 @@ endmodule
 //     h = 2B / f0^2, made from first-order lowpassed noise sources with
 //     corners 1 kHz to 10 MHz, two per decade, each of variance h * ln(sqrt(10)).
 module pll12g_dco #(
-  parameter real F_MID_MHZ = 12480.4,
-  parameter real KDCO_MHZ = 1.95,
+  parameter real F_MID_MHZ = 12500.0,
+  parameter real KDCO_MHZ = 2.0,
   parameter integer CODE_MID = 72,
   parameter integer DBIAS_MIN = 96,
   parameter integer PN_EN = 0,
@@ -322,18 +312,14 @@ module pll12g_dco #(
     end
   endtask
 
-  // f(Dbias) / f(374). Not simulated for this DCO: the 8 GHz DCO's shape
-  // (Dec 3 sweep, linearly interpolated) until a 12 GHz sweep exists.
+  // f(Dbias) / f(374): the 8 GHz DCO's approximate shape.
   function automatic real dbias_scale(input [8:0] d);
     real x;
     x = $itor(d);
-    if (x < 128.0)      dbias_scale = (5100.0 + (x - 96.0) / 32.0 * (7996.5 - 5100.0)) / 8040.1;
-    else if (x < 160.0) dbias_scale = (7996.5 + (x - 128.0) / 32.0 * (8031.9 - 7996.5)) / 8040.1;
-    else if (x < 192.0) dbias_scale = (8031.9 + (x - 160.0) / 32.0 * (8035.7 - 8031.9)) / 8040.1;
-    else if (x < 224.0) dbias_scale = (8035.7 + (x - 192.0) / 32.0 * (8038.7 - 8035.7)) / 8040.1;
-    else if (x < 256.0) dbias_scale = (8038.7 + (x - 224.0) / 32.0 * (8039.5 - 8038.7)) / 8040.1;
-    else if (x < 374.0) dbias_scale = (8039.5 + (x - 256.0) / 118.0 * (8040.1 - 8039.5)) / 8040.1;
-    else                dbias_scale = (8040.1 + (x - 374.0) / 137.0 * (8040.9 - 8040.1)) / 8040.1;
+    if (x < 128.0)      dbias_scale = 0.63 + (x - 96.0) / 32.0 * (0.995 - 0.63);
+    else if (x < 160.0) dbias_scale = 0.995 + (x - 128.0) / 32.0 * (0.999 - 0.995);
+    else if (x < 224.0) dbias_scale = 0.999 + (x - 160.0) / 64.0 * (1.0 - 0.999);
+    else                dbias_scale = 1.0;
   endfunction
 
   wire running = ({23'b0, Dbias} >= DBIAS_MIN) === 1'b1;  // X counts as off

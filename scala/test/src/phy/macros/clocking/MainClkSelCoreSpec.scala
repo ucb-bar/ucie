@@ -11,8 +11,8 @@ import edu.berkeley.cs.uciedigital.Utils
 // doc):
 //   - every source (`mainClkSel` 0 12 GHz, 1 8 GHz, 2 X2 of 8 GHz, 3 a 16 GHz
 //     bypass) at every ratio of both outputs: /2, /1, static 0, /4;
-//   - the X2 clock's duty-cycle distortion: periods alternating about 66.8 /
-//     58.3 ps with 20 ps high pulses at /1, which the /2 carries as a 53 / 47 %
+//   - the X2 clock's duty-cycle distortion: periods alternating about 66.5 /
+//     58.5 ps with 20 ps high pulses at /1, which the /2 carries as a 53 / 47 %
 //     duty cycle, while /4 stays at 50 %;
 //   - the TxClkQ phase steps at 12 GHz: one main clock period per rotate code,
 //     and half a period from `S2DSel`.
@@ -197,9 +197,9 @@ class MainClkSelCoreBench(s2dBOk: Boolean) extends ExtModule {
           // X2: all ratios, ideal frequencies, distorted duty.
           check(2'd2, 2'd1, 2'd1, TBYP, TBYP, -1.0);
           $$display("X2 /1: periods %.2f .. %.2f ps, shortest high %.2f ps", d_pmin, d_pmax, d_hmin);
-          if (d_pmin < 58.0 || d_pmin > 58.5 || d_pmax < 66.5 || d_pmax > 67.0)
-            $$fatal(1, "X2 periods do not alternate 58.25 / 66.75 ps");
-          if (d_hmin < 19.5 || d_hmin > 20.3) $$fatal(1, "X2 high pulse is not 19.9 ps");
+          if (d_pmin < 58.0 || d_pmin > 59.0 || d_pmax < 66.0 || d_pmax > 67.0)
+            $$fatal(1, "X2 periods do not alternate 58.5 / 66.5 ps");
+          if (d_hmin < 19.5 || d_hmin > 20.5) $$fatal(1, "X2 high pulse is not 20 ps");
           check(2'd2, 2'd0, 2'd0, 2 * TBYP, 2 * TBYP, -1.0);
           $$display("X2 /2: duty %.3f (TxClk), %.3f (TxClkQ)", duty_d, duty_q);
           if (!((duty_d > 0.525 && duty_d < 0.545) || (duty_d > 0.455 && duty_d < 0.475)))

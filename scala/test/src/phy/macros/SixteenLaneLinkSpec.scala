@@ -22,7 +22,7 @@ import edu.berkeley.cs.uciedigital.phy.macros.clocking._
   * @param pllPn
   *   the PLL model's DCO phase noise on
   * @param treeRjPs
-  *   clock tree branch random jitter, ps rms per edge (TT 0.105, SS 0.15)
+  *   clock tree branch random jitter, ps rms per edge (typical 0.1, slow 0.15)
   */
 case class MultiLaneRun(
     seed: Int,
@@ -30,7 +30,7 @@ case class MultiLaneRun(
     marginBits: Long = 100000,
     jitter: Boolean = true,
     pllPn: Boolean = true,
-    treeRjPs: Double = 0.105
+    treeRjPs: Double = 0.1
 )
 
 // A 16-lane forwarded-clock link: the one-lane link (OneLaneLinkSpec) with 16
@@ -44,8 +44,8 @@ case class MultiLaneRun(
 //                 arm i -> RX data lane i's sampling clock
 //
 // Each run draws, from its seed, per data lane i:
-//   - the TX and RX tree arms' skew: N(0, 0.3 ps), clipped to +/-0.5 ps (the
-//     extracted tree's per-lane mismatch at TT, its routing spread trimmed);
+//   - the TX and RX tree arms' skew: N(0, 0.3 ps), clipped to +/-0.5 ps (a
+//     typical per-lane tree mismatch, routing spread trimmed);
 //   - channel i's delay against the clock channel's: uniform within
 //     +/-0.07 UI.
 // One global TxClkQ position cannot centre every lane; each TX data lane's
@@ -218,56 +218,37 @@ module SixteenLaneLinkBench(
   localparam real T_MAIN = 1.0e6 / (F_REF_MHZ * NDIV);  // main clock period
   localparam real T_OUT = T_MAIN * DIV;                  // TX clock period
   localparam real UI = T_OUT / 2.0;                      // both edges carry a bit
-  localparam real TAP_G = 1.62;   // global delay line, ps a tap (model)
+  localparam real TAP_G = 1.6;   // global delay line, ps a tap (model)
   localparam real LINE_MAX = 1000.0;
   // TX_EDIT4_DCC / RX_EDIT_DCC model delays (their defaults).
-  localparam real T_DCDL0 = 20.7;
-  localparam real T_DCDL_LSB = 0.60;
-  localparam real T_CLKBUF = 49.6;
-  localparam real T_DRV = 29.3;
+  localparam real T_DCDL0 = 20.0;
+  localparam real T_DCDL_LSB = 0.6;
+  localparam real T_CLKBUF = 50.0;
+  localparam real T_DRV = 30.0;
   // Clock tree arms and channels (nominal), skew and mismatch.
-  localparam real MU_TX = 93.0;
-  localparam real MU_RX = 93.0;
+  localparam real MU_TX = 95.0;
+  localparam real MU_RX = 95.0;
   localparam real CH = 50.0;
   localparam real SIGMA = 0.3;
   localparam real SKEW_CLIP = 0.5;
   localparam real CH_MM_UI = 0.07;
-  // Random jitter per lane arm, ps rms (see OneLaneLinkSpec for the sources):
-  // clock tree branch (ctree_sim post-layout pnoise), global delay line,
-  // main_clk_sel_core, gate (rj_ip post-layout pnoise), local delay line
-  // 0.080, DCC 0.022, S2D 0.050 (iris_design.tex).
+  // Random jitter per lane arm, ps rms per edge, root-sum-square of its parts
+  // (typical corner, rounded). Each part is independent between arms; jitter
+  // common to data and clock (reference, PLL, clock front end) comes from the
+  // PLL model's phase noise instead.
   localparam integer JIT = @JIT@;
-  // Clock tree branch, per edge: the full tree number is uncorrelated between
-  // data and clock (TX data and TXQ share no repeater stage; the root driver
-  // and everything upstream are common, in the PLL model's phase noise). TT
-  // 0.105 ps nominal; ucie1 ss_cworst_m40 0.15 ps as the corner case (ucie
-  // clocking verification, ctree_sim <tree>_s78/sim/*_repINVD24_pnoise).
+  // Clock tree branch: TX data and TX quadrature trees share no stage, so the
+  // whole branch is uncorrelated between data and clock.
   localparam real J_TREE_TX = @J_TREE@, J_TREE_TXQ = @J_TREE@, J_TREE_RX = @J_TREE@;
-  localparam real J_GDL = 0.347, J_LDL = 0.080, J_DCC = 0.022, J_S2D = 0.050;
-  // IP random jitter, post-layout pss + sampled pnoise, 1 kHz-4 GHz, TT 25C
-  // 0.75 V, input floor removed in quadrature, worse edge polarity (ucie
-  // clocking verification, rj_ip/rj_summary.txt, Dec 5):
-  //   global delay line gdl6 297/323 (code 0), 312/347 (32), 329/370 (64) fs
-  //     rise/fall: code 32's fall, 0.347 (trannoise at code 32 read 1.7-2.7x
-  //     higher, open; pnoise used)
-  //   global_delayline_gate v11: TxClk 199/262, TxClkQ 190/265 fs
-  //   main_clk_sel_core after the TxClk/TxClkQ split (clk_main, ~185-199 fs,
-  //     is shared and left out): /1 ~180/190 and ~180/210 (trannoise),
-  //     /2 387/398 and 382/393, /4 416/422 and 418/420 fs (TxClk, TxClkQ)
-  //   muxes (mux2/4/8 107/126, 143/176, 177/216 fs) are not in this bench's
-  //     clock path.
-  localparam real J_GATE_D = 0.262, J_GATE_C = 0.265;
-  localparam real J_MCS_D = (DIV == 1) ? 0.190 : (DIV == 2) ? 0.398 : 0.422;
-  localparam real J_MCS_C = (DIV == 1) ? 0.210 : (DIV == 2) ? 0.393 : 0.420;
-  // TX final 2:1 serializer + predrivers + driver, CLK edge to the D2D_TX
-  // crossing: 43.2 fs (schematic pss + sampled pnoise, 1 kHz-4 GHz, TT;
-  // trannoise 40-43 fs; delay-line-design session, rj_txrx/tx). On both TX
-  // lanes (data and clock).
-  localparam real J_SER = 0.0432;
-  // RX AFE + comparator + SR latch, input-referred timing noise of the
-  // decision: 52 fs, the worse data polarity (rising 52.4, falling 45.5,
-  // pooled 49.1 fs; schematic trannoise delay-ramp CDF, TT; rj_txrx/rx).
-  localparam real J_SMP = 0.052;
+  // Global delay line, local delay line, DCC, S2D.
+  localparam real J_GDL = 0.35, J_LDL = 0.08, J_DCC = 0.02, J_S2D = 0.05;
+  // Clock gate, and main_clk_sel_core after the TxClk / TxClkQ split, per arm.
+  localparam real J_GATE_D = 0.25, J_GATE_C = 0.25;
+  localparam real J_MCS_D = (DIV == 1) ? 0.2 : 0.4;
+  localparam real J_MCS_C = (DIV == 1) ? 0.2 : 0.4;
+  // TX final serializer + driver (both TX lanes); RX front end + sampler.
+  localparam real J_SER = 0.04;
+  localparam real J_SMP = 0.05;
   localparam real RJ_TXD = JIT * $sqrt(J_TREE_TX ** 2 + J_MCS_D ** 2 + J_GATE_D ** 2 + J_SER ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
   localparam real RJ_TXC = JIT * $sqrt(J_GDL ** 2 + J_MCS_C ** 2 + J_GATE_C ** 2 + J_TREE_TXQ ** 2 + J_SER ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
   localparam real RJ_RX = JIT * $sqrt(J_TREE_RX ** 2 + J_SMP ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
@@ -993,9 +974,9 @@ object SixteenLaneLinkSpec {
   val marginBits = env("ONELANE_MARGIN_BITS", "1e5").toDouble.toLong
   val jitter = env("ONELANE_JITTER", "1") != "0"
   val pllPn = env("ONELANE_PLL_PN", "1") != "0"
-  // ONELANE_TREE_CORNER=SS: the clock tree's ss_cworst_m40 jitter.
+  // ONELANE_TREE_CORNER=SS: the clock tree's slow-corner jitter.
   val treeRjPs =
-    if (env("ONELANE_TREE_CORNER", "TT").toUpperCase == "SS") 0.15 else 0.105
+    if (env("ONELANE_TREE_CORNER", "TT").toUpperCase == "SS") 0.15 else 0.1
   def dir(r: LinkRate) = Utils.buildRoot / s"SixteenLaneLink_${r.name}"
 }
 

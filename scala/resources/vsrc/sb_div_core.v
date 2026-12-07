@@ -1,30 +1,4 @@
-// Behavioral model of the TX sideband divider, `sb_div_core`
-// (dw_2026_tsmc7_ucie3_misc_clocking_ip, schematic netlisted Dec 1 2026).
-//
-// As in the cell:
-//   - `mux2to1`: `PLL_sel` high picks PLLclk_8G, low PLLclk_12G.
-//   - `divide5_fast` on it, and `divide3_fast` (/15) and `divide2` (/10) on
-//     the /5. All free running, with NO reset. The fast dividers are high 2
-//     cycles in 5 and 1 in 3 of their input, so /5 is high 2 source cycles of
-//     5 and /15 5 of 15; /10 is even.
-//   - `mux4to1`: `sb_sel` 0 /5, 1 /10, 2 `clk_bypass`, 3 /15.
-//   - `clk_sync_gate_rst`: `sbClkEn` through three flops on the rising edge of
-//     the selected clock, the first two cleared by `rst`, the third not; then
-//     an ICG (CKLNQD4), whose latch is open while the clock is low.
-//   - `INVD24`: `SbClk` is the gated clock inverted, so it idles high.
-//
-// `rst` (active high, asynchronous) stops `SbClk` through clock edges only:
-// it clears the first two flops at once, and the third flop and the ICG
-// latch follow on the next edges. It does not touch the dividers.
-//
-// Zero delay. The dividers start at 0 here; in the cell their phase at
-// power-up is arbitrary.
-//
-// SbClk must be 800 MHz. While the gate is open (third sync flop high), the
-// model stops the simulation on any other setting: the valid ones are
-// PLL_sel 1, sb_sel 01 (8 GHz / 10); PLL_sel 0, sb_sel 11 (12 GHz / 15); and
-// sb_sel 10 with an 800 MHz clk_bypass (period checked to +/-5 %). The PLL
-// clocks' frequencies are not checked.
+// Sideband clock divider: divides the 8 or 12 GHz PLL clock by 5/10/15 (or bypass) to the gated 800 MHz SbClk.
 module sb_div_core(
   input PLLclk_8G,
   input PLLclk_12G,

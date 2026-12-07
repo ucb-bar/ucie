@@ -23,20 +23,20 @@
 // Which 32 received bits form one word depends on the phase of the RX dividers, i.e. on when RESET
 // was released relative to the incoming data; the model shows the same word boundary as the circuit.
 //
-// Needs analogip_tstechn7/verilog/dcc.v (module dcc) in the compile list, unless the dcc is left
+// Needs dcc.v (module dcc) in the compile list, unless the dcc is left
 // out with +define+RX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
 
 `timescale 1ps/1fs
 
 module RX_EDIT_DCC #(
-    parameter real T_DCDL0    = 20.7,  // Delay line, all Dctrl bits 0 (ps)
-    parameter real T_DCDL_LSB = 0.60,  // Extra delay per Dctrl bit set (ps); all 32 set: 39.9 ps
-    parameter real T_CLKBUF   = 49.6,  // dcc + s2d + clock buffers to CLK (ps)
-    parameter real T_DIV2     = 2.4,   // CLK  rise -> CLK2  (ps)
-    parameter real T_DIV4     = 10.5,  // CLK2 rise -> CLK4  (ps)
-    parameter real T_DIV8     = 13.7,  // CLK4 rise -> CLK8  (ps)
-    parameter real T_DIV16    = 21.4,  // CLK8 rise -> CLK16 (ps)
+    parameter real T_DCDL0    = 20.0,  // Delay line, all Dctrl bits 0 (ps)
+    parameter real T_DCDL_LSB = 0.6,   // Extra delay per Dctrl bit set (ps)
+    parameter real T_CLKBUF   = 50.0,  // dcc + s2d + clock buffers to CLK (ps)
+    parameter real T_DIV2     = 2.0,   // CLK  rise -> CLK2  (ps)
+    parameter real T_DIV4     = 10.0,  // CLK2 rise -> CLK4  (ps)
+    parameter real T_DIV8     = 15.0,  // CLK4 rise -> CLK8  (ps)
+    parameter real T_DIV16    = 20.0,  // CLK8 rise -> CLK16 (ps)
     parameter real T_GATE     = 3.0,   // Clock-to-output of each flop/latch (ps)        [placeholder]
     parameter real T_SETUP    = 3.0,   // Comparator aperture before the clock edge (ps)  [placeholder]
     parameter real T_HOLD     = 3.0,   // Comparator aperture after the clock edge (ps)   [placeholder]

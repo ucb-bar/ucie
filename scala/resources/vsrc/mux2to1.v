@@ -1,5 +1,6 @@
+// 2:1 clock mux: clk_divided = Q[sel], delayed by DELAY_PS.
 module mux2to1 #(
-  parameter real DELAY_PS = 22.0
+  parameter real DELAY_PS = 20.0
 ) (
   input  [1:0] Q,
   input  [0:0] sel,

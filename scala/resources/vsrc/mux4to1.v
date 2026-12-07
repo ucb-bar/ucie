@@ -1,5 +1,6 @@
+// 4:1 clock mux: clk_divided = Q[sel], delayed by DELAY_PS.
 module mux4to1 #(
-  parameter real DELAY_PS = 36.0
+  parameter real DELAY_PS = 35.0
 ) (
   input  [3:0] Q,
   input  [1:0] sel,

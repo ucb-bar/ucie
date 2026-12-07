@@ -1,36 +1,4 @@
-// Behavioral model of `global_delayline_gate`, the TX clock gate on both TX
-// clocks: the data clock `TxClk`, and the quadrature clock `TxClkQ` after the
-// global delay line (`global_delayline_v6`). From the schematic netlisted
-// Dec 1 2026 (dw_2026_tsmc7_ucie3_misc_clocking_ip); the CKBD4 input buffers
-// add delay only, which this model leaves out.
-//
-// `clkEn` is asynchronous to both TX clocks. Three flops on TxClk synchronize
-// it, and three more delay it to match the TxClkQ side. Each clock goes
-// through a clock gate cell (a latch open while the clock is low, then an AND)
-// driven by a flop on the same clock. Every path has a whole period, or ends
-// in a flop meant to take a clock crossing. No path has to fit in half a
-// period, because at 16 GHz a standard-cell latch may not.
-//
-// Three flops on TxClkQ take the decision from one of two taps, chosen by
-// `clkGateEdgeSel`. The lag is how far TxClkQ rises after TxClk.
-//   0: TxClk flop 4. Each TxClkQ pulse follows the TxClk pulse before it.
-//   1: TxClk flop 3 through a latch open while TxClk is low, half a period
-//      earlier. For a lag under half a period this acts like 0. Above that,
-//      each TxClkQ pulse follows the TxClk pulse after it.
-// Each tap has a race: the lag at which its change meets a TxClkQ edge. That
-// is near 0 for tap 0 and near half a period for tap 1, plus cell delays. At
-// the race, a gate change can take effect on either of two TxClkQ pulses, but
-// no pulse is cut short. Software sets `clkGateEdgeSel` to 1 when the lag is
-// within a quarter period of tap 0's race. While the gate stays open or shut,
-// both taps agree, so changing `clkGateEdgeSel` has no effect. This model has
-// no delays, so the races are exactly on TxClk's edges.
-//
-// `rst`, active high and asynchronous (through a BUFFD2), clears every flop but
-// the last on each side, which drives the clock gate cell and has its reset
-// tied off, and clears the TxClk tap's latch (LNCNQD2). So each output shuts
-// on its clock's next rising edge after `rst`, without a runt, and only once
-// that clock runs. The intended order is `clkEn` low, both outputs shut, then
-// `rst`; the model warns if `rst` rises while either gate is still open.
+// Glitch-free clock gate for TxClk and the delayed TxClkQ, with clkEn synchronized and aligned across the two clocks.
 module global_delayline_gate(
   input TxClk,
   input TxClkQ,

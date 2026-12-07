@@ -214,13 +214,13 @@ class Pll12gLockHarness extends RawModule {
 
 object PllSpec {
   val pll8 =
-    PllUnderTest("Pll8g", ClockingTile.pll8Settings, 80, 100.0, 0.835, true)
+    PllUnderTest("Pll8g", ClockingTile.pll8Settings, 80, 100.0, 0.8, true)
 
-  // The TT fine range, 12.34-12.62 GHz (Iris doc), misses 120 x 100 MHz, so the
+  // The fine range, about 12.36-12.64 GHz, misses 120 x 100 MHz, so the
   // loop is checked at 104 MHz (12.48 GHz, mid range) until the 12 GHz PLL's
   // range or reference is settled.
   val pll12 =
-    PllUnderTest("Pll12g", ClockingTile.pll12Settings, 120, 104.0, 1.95, false)
+    PllUnderTest("Pll12g", ClockingTile.pll12Settings, 120, 104.0, 2.0, false)
 }
 
 class PllSpec extends AnyFunSpec {

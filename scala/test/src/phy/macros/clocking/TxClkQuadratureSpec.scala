@@ -88,7 +88,7 @@ class TxClkQuadratureBench extends ExtModule {
         localparam real T8 = 125.0;
         localparam real T12 = 1000.0 / 12.0;
         localparam real T16 = 62.5;
-        localparam real LINE_MAX = 1035.0 + 104.0;  // SS code 64, with margin
+        localparam real LINE_MAX = 1050.0 + 110.0;  // slow corner, code 64, with margin
 
         initial clk_bypass = 1'b0;
         always #(T16 / 2) clk_bypass = ~clk_bypass;

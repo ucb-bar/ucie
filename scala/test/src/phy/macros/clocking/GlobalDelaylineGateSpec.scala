@@ -50,8 +50,8 @@ class GlobalDelaylineGateLagSweep extends ExtModule {
         localparam integer TOGGLES = 40;
         // The model's tap, and its delay with every tap off. The line also
         // inverts, which adds half a period.
-        localparam real TAP_PS = 1.62;
-        localparam real OFS_PS = 823.0;
+        localparam real TAP_PS = 1.6;
+        localparam real OFS_PS = 825.0;
 
         // Line settings: none, and enough taps to move the lag a third of a period.
         localparam int SWEEP_TAPS[2] = '{0, 27};
