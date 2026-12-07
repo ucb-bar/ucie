@@ -6,6 +6,8 @@ module ucie_clk_dist_network(
     output rxClkDivClk,
 
     input rxClk,
+    // Selects TxClkQ for the RX clock instead of the forwarded clock.
+    input rxClkFromTxQ,
     output [19:0] txLaneClk,
     output [18:0] rxLaneClk,
 
@@ -25,10 +27,11 @@ module ucie_clk_dist_network(
 
     // The tester's observation dividers: the clock into each, and what comes
     // back out of them.
-    output txClkQDebugDivClk,
+    output [1:0] txClkQDebugDivClk,
     output [1:0] txDebugDivClk,
     output [1:0] rxDebugDivClk,
     input txClkQDiv16,
+    input txClkQDiv256,
     input txClkDiv16,
     input txClkDiv256,
     input rxClkDiv16,
@@ -36,11 +39,10 @@ module ucie_clk_dist_network(
 
     // The clocks the tester's two observation muxes take, one copy per mux.
     output [1:0] muxTxClkQDiv16,
+    output [1:0] muxTxClkQDiv256,
     output [1:0] muxDigitalBypassClk,
     output [1:0] muxSidebandBypassClk,
     output [1:0] muxRefClk,
-    output [1:0] muxTxClk,
-    output [1:0] muxRxClk,
     output [1:0] muxTxClkDiv256,
     output [1:0] muxRxClkDiv256
 );
@@ -50,6 +52,9 @@ module ucie_clk_dist_network(
     // everything else on TX runs off the in-phase clock. RX has no tile on the
     // N clock lane; every other RX lane, the P clock lane's deserializer
     // included, runs off the RX clock.
+    // The RX clock mux, at the root of the RX tree.
+    wire rxClkSel = rxClkFromTxQ ? txClkQ : rxClk;
+
     localparam integer TXCLKP_LANE = 18;
     localparam integer TXCLKN_LANE = 19;
 
@@ -106,13 +111,13 @@ module ucie_clk_dist_network(
     clocking_distribution_model #(
         .propagation_delay_mu(`CLK_DIST_DELAY_MU),
         .propagation_delay_sigma(`CLK_DIST_DELAY_SIGMA)
-    ) rx_data_dist (.clk_in(rxClk), .clk_out(rxLaneClk[15:0]));
+    ) rx_data_dist (.clk_in(rxClkSel), .clk_out(rxLaneClk[15:0]));
 
     wire [15:0] rx_aux;
     clocking_distribution_model #(
         .propagation_delay_mu(`CLK_DIST_DELAY_MU),
         .propagation_delay_sigma(`CLK_DIST_DELAY_SIGMA)
-    ) rx_aux_dist (.clk_in(rxClk), .clk_out(rx_aux));
+    ) rx_aux_dist (.clk_in(rxClkSel), .clk_out(rx_aux));
     assign rxLaneClk[16] = rx_aux[0];
     assign rxLaneClk[17] = rx_aux[1];
     assign rxLaneClk[18] = rx_aux[2];
@@ -120,7 +125,7 @@ module ucie_clk_dist_network(
     assign txLaneClk = txLaneSrc;
     generate
         for (genvar i = 0; i < 19; i++) begin
-            assign rxLaneClk[i] = rxClk;
+            assign rxLaneClk[i] = rxClkSel;
         end
     endgenerate
 `endif
@@ -129,7 +134,7 @@ module ucie_clk_dist_network(
     // so the global dividers sit in the middle of the lane spread rather than
     // at one edge of it.
     assign txClkDivClk = txClk;
-    assign rxClkDivClk = rxClk;
+    assign rxClkDivClk = rxClkSel;
 
     assign testTxLaneClk = {3{txClk}};
 
@@ -138,16 +143,15 @@ module ucie_clk_dist_network(
     assign tileSidebandBypassClk = sidebandBypassClk;
     assign tileRefClk = refClk;
 
-    assign txClkQDebugDivClk = txClkQ;
+    assign txClkQDebugDivClk = {txClkQDiv16, txClkQ};
     assign txDebugDivClk = {txClkDiv16, txClk};
-    assign rxDebugDivClk = {rxClkDiv16, rxClk};
+    assign rxDebugDivClk = {rxClkDiv16, rxClkSel};
 
     assign muxTxClkQDiv16 = {2{txClkQDiv16}};
+    assign muxTxClkQDiv256 = {2{txClkQDiv256}};
     assign muxDigitalBypassClk = {2{digitalBypassClk}};
     assign muxSidebandBypassClk = {2{sidebandBypassClk}};
     assign muxRefClk = {2{refClk}};
-    assign muxTxClk = {2{txClk}};
-    assign muxRxClk = {2{rxClk}};
     assign muxTxClkDiv256 = {2{txClkDiv256}};
     assign muxRxClkDiv256 = {2{rxClkDiv256}};
 endmodule

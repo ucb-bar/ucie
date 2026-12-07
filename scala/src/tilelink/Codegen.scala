@@ -333,18 +333,31 @@ object Codegen {
   val txCtlEnnEqLsb: BigInt =
     txCtlLsb("ENN_EQ", TxLaneCtlIO.raw(0, 0, 0, 1, 0))
 
-  /** The Iris harness's centred global delay on the quadrature clock: a quarter
-    * of the TX clock period, which centres the forwarded clock in the data eye.
-    * Tests set it before gating the clock or handing the link to the UCIe
-    * controller; on silicon, bring-up uses the code it trained.
+  /** The Iris harness's centred global delay on the quadrature clock, set with
+    * [[digitalClkGateEdgeSel]]: the forwarded clock samples each UI half a UI
+    * in, and the first edge after a park samples a burst's first UI. Tests set
+    * both before gating the clock or handing the link to the UCIe controller;
+    * on silicon, bring-up uses the code it trained.
     *
     * Sized for the reset clocking: main clock on the 8 GHz bypass pin, TX
-    * division /1, so a 125 ps period. The behavioral delay line inverts and
-    * delays by 825 ps plus 1.6 ps per tap: at 10 taps, 825 + 62.5 + 16 = 903.5
-    * ps, so TxClkQ trails TxClk by about a quarter period, modulo the period. A
-    * part brought up at a different rate needs its own value.
+    * division /1, so a 125 ps period and a 62.5 ps UI. The behavioral delay
+    * line is 820 ps plus 1.6 ps per tap, so at 10 taps TxClkQ trails TxClk by
+    * 86 ps, modulo the period. With the edge select, each forwarded clock edge
+    * then leaves 39 ps ahead of its UI. The RX tile clocks its samplers 70 ps
+    * after its clock pin (its delay line at 0 taps, then its clock buffers), so
+    * the edge samples the UI 31 ps in. A part brought up at a different rate
+    * needs its own value.
     */
   val digitalGlobalDelayTaps: Int = 10
+
+  /** `clkGateEdgeSel` for [[digitalGlobalDelayTaps]]. With TxClkQ over half a
+    * period behind TxClk, 1 starts each TxClkQ pulse with the TxClk pulse after
+    * it rather than the one before. At 0 the forwarded clock trails the data by
+    * 86 ps, and the first edge after a park samples a burst's third UI. The
+    * behavioral gate has no races, so the bring-up guide's rule for picking
+    * this on silicon (section 1.2) does not apply here.
+    */
+  val digitalClkGateEdgeSel: Int = 1
 
   /** Seed for both ends of a training run's LFSRs.
     *
@@ -495,8 +508,9 @@ object Codegen {
 
   /** Forwarded clock postamble that `setup_ucie_digital` sets for the
     * controller, which shares PhyTest's gating registers. Two packets deliver a
-    * burst's last word at any RX word alignment, untrained. One packet does so
-    * only at some alignments (`ucie/docs/phytest_bringup.md`, section 8).
+    * burst's last word at any RX word alignment. One packet does so only when
+    * the burst ends at the end of an RX word, as after the clock burst in
+    * `ucie/docs/phytest_bringup.md`, section 8.3.
     */
   val controllerClkPostambleUi: Int = 2 * Phy.SerdesRatio
 

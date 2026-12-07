@@ -106,8 +106,6 @@ class PhyTestLfsrLoopback(
   // Only the debug bumps and the tester's own lanes watch these, and this test
   // exercises neither.
   dut.io.debug.testTxLaneClk.foreach(_ := false.B.asClock)
-  dut.io.debug.txClk.foreach(_ := false.B.asClock)
-  dut.io.debug.rxClk.foreach(_ := false.B.asClock)
   dut.io.debug.txDivClk := false.B.asClock
   Seq(
     dut.io.debug.sbTxClkD0,
@@ -116,8 +114,10 @@ class PhyTestLfsrLoopback(
     dut.io.debug.sbTxDataD1
   ).foreach(_ := false.B)
   dut.io.debug.rxDivClk := false.B.asClock
+  dut.io.debug.phyTestClk := clock
   Seq(
     dut.io.debug.txClkQDiv16,
+    dut.io.debug.txClkQDiv256,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
     dut.io.debug.refClk,
