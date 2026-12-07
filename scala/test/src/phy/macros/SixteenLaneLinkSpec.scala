@@ -233,10 +233,9 @@ module SixteenLaneLinkBench(
   localparam real SKEW_CLIP = 0.5;
   localparam real CH_MM_UI = 0.07;
   // Random jitter per lane arm, ps rms (see OneLaneLinkSpec for the sources):
-  // clock tree branch (ctree_sim post-layout pnoise), global delay line 0.332,
-  // local delay line 0.080, DCC 0.022, S2D 0.050 (iris_design.tex). Not
-  // included, no number yet: reference clock, main_clk_sel_core, gate, muxes
-  // (runs pending).
+  // clock tree branch (ctree_sim post-layout pnoise), global delay line,
+  // main_clk_sel_core, gate (rj_ip post-layout pnoise), local delay line
+  // 0.080, DCC 0.022, S2D 0.050 (iris_design.tex).
   localparam integer JIT = @JIT@;
   // Clock tree branch, per edge: the full tree number is uncorrelated between
   // data and clock (TX data and TXQ share no repeater stage; the root driver
@@ -244,7 +243,22 @@ module SixteenLaneLinkBench(
   // 0.105 ps nominal; ucie1 ss_cworst_m40 0.15 ps as the corner case (ucie
   // clocking verification, ctree_sim <tree>_s78/sim/*_repINVD24_pnoise).
   localparam real J_TREE_TX = @J_TREE@, J_TREE_TXQ = @J_TREE@, J_TREE_RX = @J_TREE@;
-  localparam real J_GDL = 0.332, J_LDL = 0.080, J_DCC = 0.022, J_S2D = 0.050;
+  localparam real J_GDL = 0.347, J_LDL = 0.080, J_DCC = 0.022, J_S2D = 0.050;
+  // IP random jitter, post-layout pss + sampled pnoise, 1 kHz-4 GHz, TT 25C
+  // 0.75 V, input floor removed in quadrature, worse edge polarity (ucie
+  // clocking verification, rj_ip/rj_summary.txt, Dec 5):
+  //   global delay line gdl6 297/323 (code 0), 312/347 (32), 329/370 (64) fs
+  //     rise/fall: code 32's fall, 0.347 (trannoise at code 32 read 1.7-2.7x
+  //     higher, open; pnoise used)
+  //   global_delayline_gate v11: TxClk 199/262, TxClkQ 190/265 fs
+  //   main_clk_sel_core after the TxClk/TxClkQ split (clk_main, ~185-199 fs,
+  //     is shared and left out): /1 ~180/190 and ~180/210 (trannoise),
+  //     /2 387/398 and 382/393, /4 416/422 and 418/420 fs (TxClk, TxClkQ)
+  //   muxes (mux2/4/8 107/126, 143/176, 177/216 fs) are not in this bench's
+  //     clock path.
+  localparam real J_GATE_D = 0.262, J_GATE_C = 0.265;
+  localparam real J_MCS_D = (DIV == 1) ? 0.190 : (DIV == 2) ? 0.398 : 0.422;
+  localparam real J_MCS_C = (DIV == 1) ? 0.210 : (DIV == 2) ? 0.393 : 0.420;
   // TX final 2:1 serializer + predrivers + driver, CLK edge to the D2D_TX
   // crossing: 43.2 fs (schematic pss + sampled pnoise, 1 kHz-4 GHz, TT;
   // trannoise 40-43 fs; delay-line-design session, rj_txrx/tx). On both TX
@@ -254,8 +268,8 @@ module SixteenLaneLinkBench(
   // decision: 52 fs, the worse data polarity (rising 52.4, falling 45.5,
   // pooled 49.1 fs; schematic trannoise delay-ramp CDF, TT; rj_txrx/rx).
   localparam real J_SMP = 0.052;
-  localparam real RJ_TXD = JIT * $sqrt(J_TREE_TX ** 2 + J_SER ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
-  localparam real RJ_TXC = JIT * $sqrt(J_GDL ** 2 + J_TREE_TXQ ** 2 + J_SER ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
+  localparam real RJ_TXD = JIT * $sqrt(J_TREE_TX ** 2 + J_MCS_D ** 2 + J_GATE_D ** 2 + J_SER ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
+  localparam real RJ_TXC = JIT * $sqrt(J_GDL ** 2 + J_MCS_C ** 2 + J_GATE_C ** 2 + J_TREE_TXQ ** 2 + J_SER ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
   localparam real RJ_RX = JIT * $sqrt(J_TREE_RX ** 2 + J_SMP ** 2 + J_LDL ** 2 + J_DCC ** 2 + J_S2D ** 2);
   // Bit-error window: the sampling edge must be within the middle EYE_UI.
   localparam real EYE_UI = 0.785;
@@ -827,9 +841,9 @@ module SixteenLaneLinkBench(
     $display("@RATE@ after deskew: worst-lane margin %.2f ps (%.3f UI), %0d timing errors in %0d bits per lane",
              worst_post, worst_post / UI, e_post, MARGIN_BITS);
     fd = $fopen("summary.csv", "w");
-    $fwrite(fd, "rate,common_pos,phase_h,gdl_code,phase_meas_ps,ui_ps,guard_ps,t_out_ps,worst_margin_pre_ps,errors_pre,worst_margin_post_ps,errors_post,margin_bits\n");
-    $fwrite(fd, "@RATE@,%0d,%0d,%0d,%.3f,%.3f,%.3f,%.3f,%.3f,%0d,%.3f,%0d,%0d\n", bp, code_h(bp), code_g(bp), ph_s[bp], UI,
-            GUARD, T_OUT, worst_pre, e_pre, worst_post, e_post, MARGIN_BITS);
+    $fwrite(fd, "rate,common_pos,phase_h,gdl_code,phase_meas_ps,ui_ps,guard_ps,t_out_ps,worst_margin_pre_ps,errors_pre,worst_margin_post_ps,errors_post,margin_bits,rj_txd_ps,rj_txc_ps,rj_rx_ps\n");
+    $fwrite(fd, "@RATE@,%0d,%0d,%0d,%.3f,%.3f,%.3f,%.3f,%.3f,%0d,%.3f,%0d,%0d,%.4f,%.4f,%.4f\n", bp, code_h(bp), code_g(bp), ph_s[bp], UI,
+            GUARD, T_OUT, worst_pre, e_pre, worst_post, e_post, MARGIN_BITS, RJ_TXD, RJ_TXC, RJ_RX);
     $fclose(fd);
     if (e_post != 0) $fatal(1, "errors after the deskew");
     dump_window();
