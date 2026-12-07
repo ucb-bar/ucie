@@ -633,10 +633,10 @@ object PhyTest {
     "refClk",
     "rxDataLsb",
     "txDataLsb",
-    "txClk",
-    "rxClk",
     "txClkDiv256",
-    "rxClkDiv256"
+    "rxClkDiv256",
+    "txClkQDiv256",
+    "phyTestClk"
   )
 
   /** Packets in the TX data debug lane's manual pattern. The lane has no SRAM:

@@ -137,18 +137,20 @@ class PhyDebugIO(numLanes: Int = 16) extends Bundle {
   val txDivClk = Output(Clock())
   // RX global divided clock, the one the RX lanes hand their words over on.
   val rxDivClk = Output(Clock())
+  // The PHY test clock, the tile's `PhyTestClk`; the router takes it to the
+  // muxes, as it does the two divided clocks above.
+  val phyTestClk = Output(Clock())
   // The clocks the lane clock distribution network delivers to the tester's
   // observation muxes, one buffered branch per mux:
-  //   - the quadrature TX clock divided by 16;
+  //   - the quadrature TX clock divided by 16 and by 256;
   //   - the digital bypass, sideband bypass and reference clocks, each after
   //     its clock receiver;
-  //   - the full-rate TX and forwarded RX clocks, and each divided by 256.
+  //   - the TX and forwarded RX clocks, each divided by 256.
   val txClkQDiv16 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val txClkQDiv256 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val digitalBypassClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val sidebandBypassClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val refClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
-  val txClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
-  val rxClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val txClkDiv256 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val rxClkDiv256 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   // Bit 0 of RX data lane 0's deserializer output, before the bit shuffle,
@@ -482,8 +484,6 @@ class Phy(
   // The tester's lanes and observation muxes also take clocks from the
   // network, so nothing else loads its roots.
   io.debug.testTxLaneClk := clkDist.io.testTxLaneClk
-  io.debug.txClk := clkDist.io.muxTxClk
-  io.debug.rxClk := clkDist.io.muxRxClk
   io.debug.digitalBypassClk := clkDist.io.muxDigitalBypassClk
   io.debug.sidebandBypassClk := clkDist.io.muxSidebandBypassClk
   io.debug.refClk := clkDist.io.muxRefClk
@@ -549,6 +549,7 @@ class Phy(
   rxClkDiv.io.resetb := io.clkRst.rxDividerRstb
   io.clkRst.rxDivClk := rxClkDiv.io.clkout_3
   io.debug.rxDivClk := io.clkRst.rxDivClk
+  io.debug.phyTestClk := clkTile.io.PhyTestClk
   val rxRstSync = Module(new RstSync)
   rxRstSync.io.rstbAsync := !rxDatapathRstReg
   rxRstSync.io.clk := io.clkRst.rxDivClk
@@ -556,15 +557,20 @@ class Phy(
 
   // Observation dividers.
   //
-  // The tester's muxes watch the quadrature TX clock divided by 16, and the TX
-  // and RX clocks divided by 256 through two dividers each. The network buffers
+  // The tester's muxes watch the quadrature TX clock divided by 16 and by 256,
+  // and the TX and RX clocks divided by 256, through two dividers each. The network buffers
   // every clock into a divider and every divided clock on from it, so none of
   // these wires is the router's. Each takes its direction's divider reset.
   val txClkQDebugDiv = Module(new ClkDiv4)
-  txClkQDebugDiv.io.clk := clkDist.io.txClkQDebugDivClk
+  val txClkQDebugDiv1 = Module(new ClkDiv4)
+  txClkQDebugDiv.io.clk := clkDist.io.txClkQDebugDivClk(0)
+  txClkQDebugDiv1.io.clk := clkDist.io.txClkQDebugDivClk(1)
   txClkQDebugDiv.io.resetb := io.clkRst.txDividerRstb
+  txClkQDebugDiv1.io.resetb := io.clkRst.txDividerRstb
   clkDist.io.txClkQDiv16 := txClkQDebugDiv.io.clkout_3
+  clkDist.io.txClkQDiv256 := txClkQDebugDiv1.io.clkout_3
   io.debug.txClkQDiv16 := clkDist.io.muxTxClkQDiv16
+  io.debug.txClkQDiv256 := clkDist.io.muxTxClkQDiv256
   val txDebugDiv0 = Module(new ClkDiv4)
   val txDebugDiv1 = Module(new ClkDiv4)
   txDebugDiv0.io.clk := clkDist.io.txDebugDivClk(0)
@@ -685,14 +691,12 @@ class Phy(
     rxClkN.io.D2D_RX := io.top.rxClkN.asBool
     rxClkN.io.RES_ON := io.regs.rxctl(Phy.clkNLane(numLanes)).tile.RES_ON
     // The RX clock is the RX forwarded clock or this die's TxClkQ after the
-    // global delay line, so the RX samples on the phase the TX sends. It
-    // clocks every RX lane, the P clock lane's deserializer included: on
-    // TxClkQ, that samples the forwarded clock as data.
-    clkDist.io.rxClk := Mux(
-      io.clkRst.rxClkFromTxQ,
-      clkTile.io.TxClkQ,
-      rxClkP.io.clkout
-    )
+    // global delay line, so the RX samples on the phase the TX sends; the
+    // network's clock mux picks one. It clocks every RX lane, the P clock
+    // lane's deserializer included: on TxClkQ, that samples the forwarded
+    // clock as data.
+    clkDist.io.rxClk := rxClkP.io.clkout
+    clkDist.io.rxClkFromTxQ := io.clkRst.rxClkFromTxQ
 
     // Every lane is the same: a deserializer, then a bit shuffle.
     for (lane <- 0 until Phy.numRxLanes(numLanes)) {
