@@ -23,7 +23,22 @@ module global_delayline_v6(
   real delay;
   always @(*) delay = taps * TAP_PS + OFS_PS;
 
+  // Each change of `Vin` reaches `Vout` `delay` later, in a process of its own
+  // that takes the level and the delay as the change happens. Verilator got
+  // `q_delayed <= #(delay) Vin` wrong: it inverted the clock whenever the delay
+  // modulo the clock period was over half a period, or the delay fell by more
+  // than that while the clock ran. The level and delay go in as task arguments:
+  // Xcelium never ran a `fork` that declared them, and Verilator looped on one
+  // that declared them inside its `begin`.
   reg q_delayed = 1'b0;
-  always @(Vin) q_delayed <= #(delay) Vin;
+  task automatic launch(input logic v, input real d);
+    fork
+      begin
+        #(d);
+        q_delayed <= v;
+      end
+    join_none
+  endtask
+  always @(Vin) launch(Vin, delay);
   assign Vout = q_delayed;
 endmodule
