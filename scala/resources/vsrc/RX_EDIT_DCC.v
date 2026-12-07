@@ -1,10 +1,4 @@
-// The RX data lane tile's delivered model. Changed: the time unit moved from a
-// `timescale into each module, a two-state pad under Verilator, the delays
-// rounded, and the latch's `@*` written out as a list. With timing on, a
-// `@*` around a delay runs in Verilator as a loop that never waits. Keep in
-// step with the delivered model.
-//
-// Functional model of RX_EDIT_DCC (1:32 deserializing D2D receiver), for digital
+// Functional model of UCIE_RX_CJ/RX_EDIT_DCC (1:32 deserializing D2D receiver), for digital
 // integration. It follows the schematic stage by stage, so the bit order, the clock edges and the
 // frame alignment come out as in the circuit; analog behaviour (termination, offset loop, VREF DACs,
 // sensitivity, jitter) is not modelled. The supplies VDD and VSS are not ports here. Pins that exist
@@ -33,10 +27,11 @@
 // out with +define+RX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
 
+`timescale 1ps/1fs
 
 module RX_EDIT_DCC #(
     parameter real T_DCDL0    = 20.0,  // Delay line, all Dctrl bits 0 (ps)
-    parameter real T_DCDL_LSB = 0.6,   // Extra delay per Dctrl bit set (ps); about 40 ps with all 32 set
+    parameter real T_DCDL_LSB = 0.6,   // Extra delay per Dctrl bit set (ps)
     parameter real T_CLKBUF   = 50.0,  // dcc + s2d + clock buffers to CLK (ps)
     parameter real T_DIV2     = 2.0,   // CLK  rise -> CLK2  (ps)
     parameter real T_DIV4     = 10.0,  // CLK2 rise -> CLK4  (ps)
@@ -72,10 +67,6 @@ module RX_EDIT_DCC #(
     input         cmp_clk,
     output        cmp_q
 );
-    // From the delivered model's `timescale, set here so it doesn't carry
-    // into later files.
-    timeunit 1ps;
-    timeprecision 1fs;
 
 // ---------------------------------------------------------------- clock path
 function integer ones32(input [31:0] v);
@@ -129,7 +120,7 @@ assign CLK16 = clk16;
 
 // ---------------------------------------------------------------- front end + comparators
 `ifdef VERILATOR
-// Two-state here: Verilator can't carry a z in through a port.
+// Two-state simulators (Verilator) take the z comparison below for a tristate port.
 wire din = D2D_RX;
 `else
 wire din = (D2D_RX === 1'b1) ? 1'b1 :
@@ -153,7 +144,7 @@ always @(negedge clk) begin                            // Comparator (CLKB) + SR
     #(T_HOLD);
     even <= #(T_DEC) (t_chg > t_e - T_SETUP) ? 1'bx : din;
 end
-always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;          // DES_ODD input latch: ODD -> ODD_DELAY
+always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;         // DES_ODD input latch: ODD -> ODD_DELAY
 
 // ---------------------------------------------------------------- deserializer
 // Each DES / DES_Digital cell: OLD = input at the rising edge, NEW = input at the falling edge,
@@ -189,10 +180,6 @@ module RX_EDIT_DCC_des #(parameter real TD = 3.0) (
     input      c, d,
     output reg q_old, q_new
 );
-    // From the delivered model's `timescale, set here so it doesn't carry
-    // into later files.
-    timeunit 1ps;
-    timeprecision 1fs;
 reg m;
 always @(posedge c) m <= #(TD) d;
 always @(negedge c) begin

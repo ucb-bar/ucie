@@ -1,10 +1,4 @@
-// The TX lane tile's delivered model. Changed: the time unit moved from a
-// `timescale into each module, a two-state pad under Verilator, the delays
-// rounded, and each latch's `@*` written out as a list. With timing on, a
-// `@*` around a delay runs in Verilator as a loop that never waits. Keep in
-// step with the delivered model.
-//
-// Functional model of TX_EDIT4_DCC (32:1 serializing D2D transmitter), for digital
+// Functional model of UCIE_TX_CJ/TX_EDIT4_DCC (32:1 serializing D2D transmitter), for digital
 // integration. It follows the schematic stage by stage, so the bit order, the clock edges and the
 // frame alignment come out as in the circuit; analog behaviour (swing, equalization, jitter, duty
 // cycle) is not modelled. The supplies VDD, VDDQ and VSS are not ports here. Pins that exist only
@@ -31,10 +25,11 @@
 // out with +define+TX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
 
+`timescale 1ps/1fs
 
 module TX_EDIT4_DCC #(
     parameter real T_DCDL0    = 20.0,  // Delay line, all Dctrl bits 0 (ps)
-    parameter real T_DCDL_LSB = 0.6,   // Extra delay per Dctrl bit set (ps); about 40 ps with all 32 set
+    parameter real T_DCDL_LSB = 0.6,   // Extra delay per Dctrl bit set (ps)
     parameter real T_CLKBUF   = 50.0,  // dcc + s2d + clock buffers to CLK (ps)
     parameter real T_DIV2     = 2.0,   // CLK  rise -> CLK2  (ps)
     parameter real T_DIV4     = 10.0,  // CLK2 rise -> CLK4  (ps)
@@ -70,10 +65,6 @@ module TX_EDIT4_DCC #(
     input         cmp_clk,
     output        cmp_q
 );
-    // From the delivered model's `timescale, set here so it doesn't carry
-    // into later files.
-    timeunit 1ps;
-    timeprecision 1fs;
 
 // ---------------------------------------------------------------- clock path
 function integer ones32(input [31:0] v);
@@ -147,9 +138,8 @@ wire up = (ser === 1'b1) && (|ENP);
 wire dn = (ser === 1'b0) && (|ENN);
 wire unknown = (ser !== 1'b0 && ser !== 1'b1) && ((|ENP) || (|ENN));
 `ifdef VERILATOR
-// An off driver reads 0 here, as the receiver's termination would make it,
-// since a z can't pass through a port in a Verilator build.
-assign #(T_DRV) D2D_TX = up;
+// No tristate output under two-state simulation (Verilator): an undriven pad reads 0.
+assign #(T_DRV) D2D_TX = up ? 1'b1 : 1'b0;
 `else
 assign #(T_DRV) D2D_TX = unknown ? 1'bx : up ? 1'b1 : dn ? 1'b0 : 1'bz;
 `endif
@@ -164,10 +154,6 @@ module TX_EDIT4_DCC_branch #(parameter real TD = 3.0) (
     input  [15:0] d,
     output        st1
 );
-    // From the delivered model's `timescale, set here so it doesn't carry
-    // into later files.
-    timeunit 1ps;
-    timeprecision 1fs;
 wire [7:0] st4;
 wire [3:0] st3;
 wire [1:0] st2;
@@ -201,10 +187,6 @@ module TX_EDIT4_DCC_serdig #(parameter real TD = 3.0) (
     input  clk, odd, even,
     output out
 );
-    // From the delivered model's `timescale, set here so it doesn't carry
-    // into later files.
-    timeunit 1ps;
-    timeprecision 1fs;
 reg odd_d, even_d, even_n;
 always @(posedge clk) begin
     odd_d  <= #(TD) odd;
