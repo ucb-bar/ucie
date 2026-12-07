@@ -110,8 +110,13 @@ UCIe port has its own seven, PLLs included.
     main-clock half periods, plus the difference between the cell's two paths, modulo the TX clock
     period. At ÷1 the taps alone span most of a period at 8 GHz, across both races.
   - It is applied with the delay code and phase (section 1.4). It matters only when the gate opens
-    or shuts. Reset is 0. No program sets it yet, because the race lags come from the cell, which
-    hasn't been built.
+    or shuts. Reset is 0.
+  - **It also picks which TxClk pulse TxClkQ starts with**, so it moves the forwarded clock a whole
+    TX period against the data. With a lag over half a period, 0 starts TxClkQ a lag behind TxClk
+    and 1 a period minus the lag ahead of it. A gated clock's first edge has to sample a burst's
+    first UI (section 8.2), which can take the setting the rule doesn't pick. The behavioral gate
+    has no races, so the tests and `test_gated_bursts` set it to 1 with the centred delay (step 5).
+    On silicon, pick a delay code where the rule and the first edge agree.
 - **PHY test and sideband gates (`phyTestClkEn`, `sbClkEn`).** Safe to write at any time. A change
   takes effect 3–4 periods of that clock later, and only while it runs.
 - **RX clock lane gate (`rxClkEn`).** In the clock lane cell, built like the TX gate: three flops
@@ -763,15 +768,17 @@ Two meter windows after the apply, check:
 - In loopback, `UCIE_CLK_METER_RX_DIV` reads the same. 0 means no forwarded clock arrives (step 7's
   table).
 
-**Nominal starting phases** put the forwarded clock half a UI from the data in the behavioral
-model, ignoring clock-tree/replica mismatch. The lag is the line's fixed delay plus taps × the tap
-delay, minus `txClkPhase` × 62.5 ps. Sweep for the real optimum (step 9).
+**Nominal starting phases** put the forwarded clock half a UI from the data at the RX samplers in
+the behavioral model, ignoring clock-tree/replica mismatch. The lag is the line's fixed delay (820 ps)
+plus taps × the tap delay (1.6 ps), minus `txClkPhase` × 62.5 ps, plus the RX tile's 70 ps from its
+clock pin to its samplers (its delay line at 0 taps, then its clock buffers). Sweep for the real
+optimum (step 9).
 
 | Rate (8 GHz main) | `txClkPhase` | Global delay taps | Lag, modulo a UI |
 |---|---|---|---|
-| ÷4, 4 GT/s | 0 | 31 | ≈ 125 ps = UI/2 |
-| ÷2, 8 GT/s | 1 | 31 | ≈ 62 ps = UI/2 |
-| ÷1, 16 GT/s | 0 | 51 | ≈ 31 ps = UI/2; `Codegen.digitalGlobalDelayTaps` |
+| ÷4, 4 GT/s | 1 | 30 | ≈ 125 ps = UI/2 |
+| ÷2, 8 GT/s | 0 | 30 | ≈ 63 ps = UI/2 |
+| ÷1, 16 GT/s | 0 | 10 | ≈ 31 ps = UI/2; `Codegen.digitalGlobalDelayTaps`. Set `clkGateEdgeSel` = 1 first (`Codegen.digitalClkGateEdgeSel`) so a gated clock's first edge samples a burst's first UI (section 8.2). |
 
 Don't start ÷1 at the reset delay: 64 taps with phase 0 sits close to a data edge.
 
@@ -945,8 +952,8 @@ and gated versus live delay changes.
   2. Arm `UCIE_RX_CAPTURE_MODE` = error, with `rxTriggerLaneMask` excluding unused lanes.
   3. Read counters under `UCIE_RX_PAUSE_COUNTERS`.
   4. At the end, check both FIFO flags, `UCIE_RX_LANE_ERRORED` and `UCIE_PLL_LOCK_LOST`.
-- **Scale-up.** Go to ÷2, then ÷1 (start at 51 taps), then PLL12 and X2. Before each, raise the PHY
-  test clock above the new packet clock.
+- **Scale-up.** Go to ÷2, then ÷1 (start at step 5's 10 taps, with `clkGateEdgeSel` = 1), then
+  PLL12 and X2. Before each, raise the PHY test clock above the new packet clock.
 
 ### Step 10: the sideband
 
@@ -1003,14 +1010,14 @@ reg_write64(base + UCIE_TX_EXECUTE, 1);
 
 Two packets of postamble deliver every burst at any RX word alignment of the behavioral tiles, or
 three with the RX lanes on their backup handoff. The silicon tile may need more; on the bench, a
-postamble sweep finds the least it needs (section 8.2).
-One packet (the reset value) needs the training in section 8.3: realign the RX dividers behind the
-parked clock, then one 40 UI gap. `test_gated_bursts` in `software/phytest-loopback.c` runs it at
-both park settings.
+postamble sweep finds the least it needs (section 8.2). One packet (the reset value) holds each
+burst's last word back until the next burst and loses the run's last, unless a 34 UI clock burst
+first lines the RX words up with the bursts (section 8.3). `test_gated_bursts` in
+`software/phytest-loopback.c` runs two at both park settings.
 
 | Symptom | Cause |
 |---|---|
-| Every burst about half wrong, clean with the clock running | The forwarded clock trails the data by more than a UI. Each edge samples the next UI, so the burst's first UI is lost (section 8.2). Centre it (step 9). |
+| Every burst about half wrong, clean with the clock running | The forwarded clock reaches the RX samplers more than a UI behind the data. Each edge samples the next UI, so the burst's first UI is lost (section 8.2). Centre it (step 9), with the `clkGateEdgeSel` that makes it lead (section 1.2). |
 | Each burst's last packet missing, the rest clean | Postamble too short for the alignment in effect. Sweep it (above). |
 | `UCIE_RX_IDLE_WORDS_OBSERVED` moves while parked | The clock isn't parking. Check `UCIE_TX_CLK_GATE` = 1 and that PhyTest has the mainband in manual mode. |
 | Clean parking low, errors when alternating | A high park, or the precondition edge 2 UI before the next burst, doesn't reach the RX intact. `UCIE_TX_CLK_PARK_ALTERNATE` = 0 parks low every time. The UCIe controller shares this gater setting. |
@@ -1404,7 +1411,7 @@ tracking drift in continuous mode.
 10. **The track lane is clocked from the in-phase TX clock,** like the data lanes. So it probably
     can't sense mid-eye drift the way Kodiak's track lane did (inference).
 11. **No RX-only divider realign helper.** `reset_dividers` resets both directions. Gate both
-    clocks around it (section 8.3, training step 3).
+    clocks around it (section 2.3, step 6). Section 2.4 realigns the RX alone by hand.
 12. **Fields wider than 32 bits need 64-bit writes.** 32-bit writes are dropped silently.
 13. **Moving valid onto another lane doesn't move that lane's data.**
 14. **The UCIe controller's RX crossing overflows above 25.6 GT/s,** where the RX divided clock
@@ -1416,28 +1423,16 @@ tracking drift in continuous mode.
     16 GT/s at a 500 MHz chip clock. `UCIE_TL_RX_FIFO_OVERFLOW` flags it.
 15. **The behavioral models** (`scala/resources/vsrc`) don't model analog behavior, wake-up after a
     clock restart, or lock loss. For eyes, vref or termination use `verilog/models` (see
-    `verilog/README.md`). Their word handoff timing matches the silicon tiles, but the RX tile's
-    latency is uncertain (item 17).
+    `verilog/README.md`). The TX and RX lane tiles are the delivered models, so their word handoff
+    timing and latency match the circuit's (item 17).
 16. **The UCIe controller's RX word alignment is measured with PhyTest.** `align_rx_words` needs
     the partner's TX sending PhyTest's LFSR run while it measures. Between two dies, the partner
     must run PhyTest at the same time (section 8.4).
-17. **The RX-side figures in section 8 assume the behavioral RX tile's latency.** There, the word
-    read on the RX divided clock's rising edge ended 17 UI before that edge. In the structural tile
-    (`verilog/common/rx.sv`) it ended 31 UI before. Section 8's receiver figures depend on which
-    the silicon tile is closer to:
-
-    | RX tile latency | 17 UI (behavioral) | 31 UI (structural) |
-    |---|---|---|
-    | Latency, TX dequeue to RX enqueue | 2.5 to 62.5 UI | 16.5 to 76.5 UI |
-    | Minimum postamble over every alignment | 18 to 48 UI | 32 to 62 UI |
-    | 32 UI postamble after section 8.3's training | every packet | 7 of 8 packets |
-    | 64 UI postamble, untrained | every packet | every packet |
-
-    The 31 UI column comes from rerunning the latency and gated-burst Verilator tests with 14 UI
-    added to the behavioral tile. The lost packet is the run's last: each burst's last word reaches
-    the RX queue only when the next burst's clock arrives. Training can't fix this at 31 UI: gaps
-    move the word boundary in 8 UI steps and never reach a working alignment. On the default RX
-    handoff, two packets of postamble cover every alignment at either latency.
+17. **Section 8's figures come from the delivered tile models** (`TX_EDIT4_DCC`, `RX_EDIT_DCC`),
+    which follow the schematic stage by stage. The RX tile hands a word to the RX queue 31 UI after
+    the UI that ends it, as the structural tile (`verilog/common/rx.sv`) does. So a gated burst
+    needs 32 to 62 UI of postamble, and one packet (the reset value) loses each run's last packet
+    unless a clock burst first lines the RX words up with the bursts (section 8.3). Neither model has the analog lanes' delays, which silicon adds.
 18. **TileLink frames with the clock gated need two packets of postamble**, or three with the RX
     lanes on their backup handoff. At the reset value of one packet, a frame that ends early in an
     RX word stays in the partner's deserializer until the next frame, which may never come.
@@ -1455,10 +1450,10 @@ tracking drift in continuous mode.
 
 ## 8. Latency, and the forwarded clock postamble
 
-Measured in simulation (TileLinkSpec's latency test). Setup: behavioral lanes at 16 GT/s, looped
-back with no channel delay; forwarded clock centred on the data (global delay 51 taps); gated
-bursts with no preamble, as in UCIe. The analog lanes add their own delays. The RX figures assume
-the behavioral RX tile (limitation 17).
+Measured in simulation (TileLinkSpec's latency test). Setup: the delivered tile models
+(limitation 17) at 16 GT/s, looped back with no channel delay; forwarded clock centred on the data
+(global delay 10 taps, `clkGateEdgeSel` = 1); gated bursts with no preamble, as in UCIe. The
+analog lanes add their own delays.
 
 ### 8.1 Latency
 
@@ -1469,10 +1464,10 @@ measured:
 
 | | Every alignment |
 |---|---|
-| Dequeue edge to the word's first UI at the bump | −16 UI (the tiles load the word halfway through the cycle that ends with the dequeue) |
-| Dequeue to RX enqueue, first UI's word | 2.5 to 32.5 UI |
-| Dequeue to RX enqueue, last UI's word | 32.5 to 62.5 UI |
-| With the TX lanes on their backup handoff | one word (32 UI) more |
+| Dequeue edge to the word's first UI at the bump | 31.6 UI |
+| Dequeue to RX enqueue, first UI's word | 63 to 93 UI |
+| Dequeue to RX enqueue, last UI's word | 93 to 123 UI |
+| With the TX lanes on their backup handoff | no change |
 | With the RX lanes on their backup handoff | one word (32 UI) more |
 
 - **Backup handoff registers** (`sample_negedge`) are off out of reset and opt-in per lane. They are
@@ -1490,38 +1485,40 @@ measured:
 
 ### 8.2 The postamble a burst needs
 
-Each UI of postamble is one clock edge. After the edge that samples a burst's last data UI, the
-receiver needs 17 more edges: 1 for the tile to put out the RX word, and 16 to the `rxDivClk`
-rising edge where the RX queue takes it. If the last data UI doesn't end its RX word, add the 1 to
-31 UI that finish the word. Rounded up to the 2 UI unit, the receiver needs 18 UI at best and 48 UI
-at worst. The backup RX handoff takes the word on the next falling edge of `rxDivClk`, 32 edges
-later, so it needs 50 UI at best and 80 UI at worst. The postamble starts right after the burst's
-last word.
+Each UI of postamble is one clock edge. The RX tile hands a word to the RX queue 31 UI after the UI
+that ends it, so after the edge that samples a burst's last data UI the receiver needs 31 more
+edges. If the last data UI doesn't end its RX word, add the 1 to 31 UI that finish the word.
+Rounded up to the 2 UI unit, the receiver needs 32 UI at best and 62 UI at worst. The backup RX
+handoff takes the word on the next falling edge of `rxDivClk`, 32 edges later, so it needs 64 UI at
+best and 94 UI at worst. The postamble starts right after the burst's last word.
 
 | Minimum postamble, over every RX alignment | Measured |
 |---|---|
-| Default RX handoff | **18 to 48 UI** |
-| Backup RX handoff (`sample_negedge`) | 50 to 80 UI |
-| Manual mode, at the worst alignment | 48 UI |
+| Default RX handoff | **32 to 62 UI** |
+| Backup RX handoff (`sample_negedge`) | 64 to 94 UI |
+| Manual mode, at the worst alignment | 62 UI |
 
 - **Centre the forwarded clock before gating it.** With no preamble, the first edge after the gate
   opens must sample the burst's first UI. A clock more than a UI behind the data, modulo the TX
-  period, samples the next UI instead, and every burst loses its first UI. A preamble
-  (`UCIE_TX_CLK_PREAMBLE`, in packets) hides this. UCIe has none, and the register resets
-  to 0.
+  period, samples the next UI instead, and every burst loses its first UI. At 16 GT/s the centred
+  setting is 10 taps with `clkGateEdgeSel` = 1 (step 5). A preamble (`UCIE_TX_CLK_PREAMBLE`, in
+  packets) hides this. UCIe has none, and the register resets to 0.
 - **Use a whole number of packets.** A partial packet moves the RX word boundary by the postamble
   mod 32 UI, and PhyTest's RX doesn't re-frame (section 7). One packet (32 UI, the reset value) is
-  enough after section 8.3's training. Two (64 UI) cover every alignment untrained, or three
-  (96 UI) on the backup RX handoff.
-- **On the bench**, a postamble sweep finds the minimum at the alignment in effect: 18 to 48 UI
-  (50 to 80 UI on the backup RX handoff), plus what the analog lanes add.
+  enough only for a burst that ends right at the end of an RX word, which a clock burst after the RX
+  divider reset sets up (section 8.3). Two (64 UI) cover every alignment, or three (96 UI) on the
+  backup RX handoff.
+- **On the bench**, a postamble sweep finds the minimum at the alignment in effect: 32 to 62 UI
+  (64 to 94 UI on the backup RX handoff), plus what the analog lanes add.
 - **Manual mode** can test any postamble the register can express, and needs the same minimum:
   every pattern packet counts as data. Its clock lanes come from `txClkP`/`txClkN` under the gate's
   mask, not from the pattern SRAM.
 
-### 8.3 Gating the UCIe way: one packet of postamble
+### 8.3 Gating the UCIe way
 
-PhyTest's TX meets UCIe strobe mode at reset values. The only write is `UCIE_TX_CLK_GATE` = 1.
+PhyTest's TX meets UCIe strobe mode at reset values, so `UCIE_TX_CLK_GATE` = 1 is the only write
+the spec needs. The RX tile needs more postamble than the reset value, though: two packets, or one
+after a clock burst that lines the RX words up with the bursts (below).
 
 | UCIe strobe mode asks for | PhyTest TX |
 |---|---|
@@ -1541,37 +1538,50 @@ PhyTest's TX meets UCIe strobe mode at reset values. The only write is `UCIE_TX_
   UCIe controller. Between runs it can start the clock only once the next word is queued, so after
   a high park a run's first data waits one word.
 
-**Training.** One packet of postamble delivers a burst only if its last UI is 17 UI or more into
-an RX word (section 8.2). After a divider realign behind a parked clock, every burst ends 15 UI
-into an RX word and needs 33 UI. One 40 UI gap moves the boundary 8 UI, so every burst then ends
-23 UI in and needs 25. Training needs the forwarded clock centred on the data (section 8.2), as
-mainband training leaves it. On the Iris harness `set_global_delay(51)` centres it. Once per link:
+**Two packets of postamble.** The RX tile hands a word to the RX queue 31 UI after the UI that
+ends it (section 8.2), so a burst needs its last RX word finished plus 31 UI. After a divider
+realign behind a parked clock, every burst ends 30 UI into an RX word and needs 33 UI. With one
+packet, each burst's last word reaches the RX queue only when the next burst's clock arrives, and a
+run's last never does. Only a burst that ends right at the end of an RX word gets by with one
+packet. A gap a multiple of 8 UI long, as UCIe asks, moves the boundary to 22, 14 or 6 UI in, which
+need more, so training with UCIe's gaps can't make one packet work. Two packets
+(`UCIE_TX_CLK_POSTAMBLE` = 32) cover every alignment, untrained. The forwarded clock still has to
+be centred (section 8.2). A clock that runs or parks for whole packets doesn't move the boundary,
+so ungating to reset the FSMs between runs is fine. `test_gated_bursts` in
+`software/phytest-loopback.c` does this at both park settings, and the Verilator tests check it on
+the silicon handoff timing, including that one packet loses the run's last packet.
 
-1. With the clock running, reset the datapath and FSMs (`pt_arm`, or `reset_fsms`).
-2. `UCIE_TX_CLK_GATE` = 1, so the clock parks.
-3. On the receiving die, realign the RX dividers behind the parked clock: `set_clk_en(0)` (in
-   loopback), `set_rx_clk_en(0)`, `reset_dividers`, then both back to 1.
-4. Send one burst with `UCIE_TX_CLK_POSTAMBLE` = 20 (40 UI), then set it back to 16 (32 UI).
+**One packet, after a clock burst.** One packet of postamble delivers every burst once each burst
+starts where an RX word starts. Only forwarded clock edges move the RX word boundary, and an RX
+divider reset behind a parked clock leaves bursts starting 30 UI into an RX word. So right after
+that reset, run the clock for 34 UI (a packet plus 2 UI) with valid low: one manual packet of
+zeros with `UCIE_TX_CLK_POSTAMBLE` = 1. That moves the boundary onto the bursts
+(`UCIE_RX_FRAME_OFFSET` reads 0). From then on no preamble and one packet of postamble deliver
+every burst at either park setting, since whole-packet gaps and a 32 UI postamble move nothing.
 
-After that, a clock that runs or parks for whole packets doesn't move the boundary, so ungating to
-reset the FSMs between runs is fine. `test_gated_bursts` in `software/phytest-loopback.c` does
-this at both park settings, and the Verilator tests check it on the silicon handoff timing,
-including that the untrained case loses its last packet.
+- **Repeat the clock burst** after every RX divider reset, and after anything else that runs the
+  clock for part of a packet.
+- **On silicon**, the analog lanes may leave a different boundary. Read `UCIE_RX_FRAME_OFFSET`
+  after a run and make the burst a packet plus (32 − offset) mod 32 UI.
+- **Between two dies**, the partner's TX sends the burst, after this die's RX divider reset.
+- **`UCIE_TX_UI_DELAY` doesn't replace it.** It only lines each data lane up with the RX words.
+  The gated clock window stays fixed to the TX packets, so delaying the data within it costs as
+  much postamble as it saves, and the run's last packet is still lost.
+
+The Verilator test "should keep gated bursts whole with one packet of postamble after a 34 UI
+clock burst" checks all of this. The software and `setup_ucie_digital` keep two packets, which
+need no clock burst.
 
 UCIe's 16 UI minimum would need a change to the divider macro. 32 UI needs none.
-
-If the silicon RX tile is closer to the structural tree (31 UI rather than 17, limitation 17),
-each burst's last word stays in the tile until the next burst even after training. Then use two
-packets (64 UI) of postamble, untrained.
 
 **TileLink frames and the UCIe controller.** The same gating applies to mainband TileLink frames
 (`UCIE_TX_CLK_GATE` = 1 with `mainbandMode` = `tl`). It also applies to the UCIe controller once
 it negotiates strobe mode and reaches ACTIVE, which it signals to the PHY as `mbTxClkGate`. In
 ACTIVE the controller queues only real words, and `TxClkGater` sends the idle words between them.
 MBINIT.PARAM's clock mode is taken as 0 = strobe, 1 = continuous; check that against the spec.
-`rx_clk_mode_sel` resets to 0, so out of reset the controller asks for strobe. Neither path gets
-PhyTest's training, so `setup_ucie_digital` sets two packets (64 UI) of postamble, which covers
-every alignment. Set the same for TileLink frames.
+`rx_clk_mode_sel` resets to 0, so out of reset the controller asks for strobe. `setup_ucie_digital`
+sets two packets (64 UI) of postamble, which covers every alignment. Set the same for TileLink
+frames.
 
 ### 8.4 Lining the RX words up for the UCIe controller
 

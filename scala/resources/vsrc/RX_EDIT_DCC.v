@@ -21,7 +21,7 @@
 //
 //                  O_ST5[k] = k-th odd bit,  E_ST5[k] = k-th even bit   (k = 0 .. 15)
 //
-//              O_ST5/E_ST5 change on the FALLING edge of CLK16 (DES_Digital_16to32 uses DFNQ flops);
+//              O_ST5/E_ST5 change on the FALLING edge of CLK16 (DES_Digital_16to32 uses negative-edge flip-flops);
 //              read them on the rising edge of CLK16.
 // Input:       a z on D2D_RX reads as 0 when any RES_ON bit is high (termination to VSS), else x.
 //              VREF (offset-loop DAC code) does not change the logic value.
