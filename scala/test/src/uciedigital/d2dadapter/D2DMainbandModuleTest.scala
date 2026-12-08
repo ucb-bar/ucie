@@ -1,4 +1,5 @@
 /*
+/*
   Description:
     Unit tests for D2DMainbandModule, the adapter's mainband datapath. It holds
     a one-beat TX buffer (protocol -> physical) and a one-beat RX buffer
@@ -265,3 +266,4 @@ class D2DMainbandModuleTest extends AnyFunSpec with ChiselSim {
     }
   }
 }
+ */

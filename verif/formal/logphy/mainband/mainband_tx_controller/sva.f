@@ -1,0 +1,3 @@
+interfaces/AdapterToRdiTx_props.sv
+interfaces/TxDomainToController_props.sv
+logphy/mainband/mainband_tx_controller/MainbandTxController_checker.sv

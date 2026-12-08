@@ -1,0 +1,135 @@
+// Checks how the controller's PHY boundary lands on the Chisel PHY. Words
+// cross unchanged, the Rx Track word is the PHY's own, and while the
+// controller owns the PHY a disabled lane is tri-stated and Tx EQ follows
+// the controller. Otherwise PhyTest's tile settings reach the tiles as set.
+
+module PhySignalTranslation_checker
+  import verif_cfg_pkg::*;
+#(
+  localparam int N = N_LANES,
+  localparam int W = SER_RATIO,
+  localparam int S = N_LANES + 4
+) (
+  input logic clk,
+  input logic rst,
+  input logic ctl_sel,
+  input logic [N-1:0] tx_data_en,
+  input logic tx_valid_en,
+  input logic tx_track_en,
+  input logic tx_clk_en,
+  input logic idle_tx,
+  input logic eq_en,
+  input logic term_en,
+  input logic pll_lock_in,
+  input logic pll_lock_out,
+  input logic [N*W-1:0] mb_tx_data,
+  input logic [W-1:0] mb_tx_valid,
+  input logic [W-1:0] mb_tx_trk,
+  input logic [W-1:0] mb_tx_clkp,
+  input logic [W-1:0] mb_tx_clkn,
+  input logic [N*W-1:0] phy_tx_data,
+  input logic [W-1:0] phy_tx_valid,
+  input logic [W-1:0] phy_tx_track,
+  input logic [W-1:0] phy_tx_clkp,
+  input logic [W-1:0] phy_tx_clkn,
+  input logic [N*W-1:0] phy_rx_data,
+  input logic [W-1:0] phy_rx_valid,
+  input logic [W-1:0] phy_rx_track,
+  input logic [N*W-1:0] mb_rx_data,
+  input logic [W-1:0] mb_rx_valid,
+  input logic [W-1:0] mb_rx_trk,
+  input logic [S*ENP_W-1:0] tx_enp_in,
+  input logic [S*ENP_W-1:0] tx_enn_in,
+  input logic [S*EQ_W-1:0] tx_enp_eq_in,
+  input logic [S*EQ_W-1:0] tx_enn_eq_in,
+  input logic [S*TX_REST_W-1:0] tx_rest_in,
+  input logic [S*ENP_W-1:0] tx_enp_out,
+  input logic [S*ENP_W-1:0] tx_enn_out,
+  input logic [S*EQ_W-1:0] tx_enp_eq_out,
+  input logic [S*EQ_W-1:0] tx_enn_eq_out,
+  input logic [S*TX_REST_W-1:0] tx_rest_out,
+  input logic [S*RES_W-1:0] rx_res_on_in,
+  input logic [S*RX_REST_W-1:0] rx_rest_in,
+  input logic [S*RES_W-1:0] rx_res_on_out,
+  input logic [S*RX_REST_W-1:0] rx_rest_out
+);
+
+  default clocking cb @(posedge clk); endclocking
+  default disable iff (rst);
+
+  // Each tile's controller enable, in the PHY's lane order
+  logic [S-1:0] tx_en;
+  assign tx_en = {tx_clk_en, tx_clk_en, tx_track_en, tx_valid_en, tx_data_en};
+
+  // ==========================================================================
+  // Words
+  // ==========================================================================
+  assert_pst_tx_words: assert property (
+    phy_tx_data == mb_tx_data && phy_tx_valid == mb_tx_valid &&
+    phy_tx_track == mb_tx_trk && phy_tx_clkp == mb_tx_clkp &&
+    phy_tx_clkn == mb_tx_clkn);
+  assert_pst_rx_words: assert property (
+    mb_rx_data == phy_rx_data && mb_rx_valid == phy_rx_valid);
+  // REPAIRCLK judges Track on what the remote actually sent
+  assert_pst_rx_track: assert property (mb_rx_trk == phy_rx_track);
+  assert_pst_pll_lock: assert property (pll_lock_out == pll_lock_in);
+
+  // ==========================================================================
+  // Tile controls
+  // ==========================================================================
+  // Timing, delay and bit order are PhyTest's alone
+  assert_pst_tx_rest: assert property (tx_rest_out == tx_rest_in);
+  assert_pst_rx_rest: assert property (rx_rest_out == rx_rest_in);
+
+  // PhyTest's settings stand when it owns the PHY
+  assert_pst_tx_tester: assert property (
+    !ctl_sel |->
+      tx_enp_out == tx_enp_in && tx_enn_out == tx_enn_in &&
+      tx_enp_eq_out == tx_enp_eq_in && tx_enn_eq_out == tx_enn_eq_in);
+  assert_pst_rx_term_tester: assert property (
+    !ctl_sel |-> rx_res_on_out == rx_res_on_in);
+
+  for (genvar i = 0; i < S; i++) begin : g_lane
+    logic [ENP_W-1:0] enp_i, enn_i, enp_o, enn_o;
+    logic [EQ_W-1:0] enp_eq_i, enn_eq_i, enp_eq_o, enn_eq_o;
+    assign enp_i = tx_enp_in[i*ENP_W +: ENP_W];
+    assign enn_i = tx_enn_in[i*ENP_W +: ENP_W];
+    assign enp_o = tx_enp_out[i*ENP_W +: ENP_W];
+    assign enn_o = tx_enn_out[i*ENP_W +: ENP_W];
+    assign enp_eq_i = tx_enp_eq_in[i*EQ_W +: EQ_W];
+    assign enn_eq_i = tx_enn_eq_in[i*EQ_W +: EQ_W];
+    assign enp_eq_o = tx_enp_eq_out[i*EQ_W +: EQ_W];
+    assign enn_eq_o = tx_enn_eq_out[i*EQ_W +: EQ_W];
+
+    // A lane the controller disables is tri-stated, every driver and EQ segment
+    // off. ENP_EQ is active low.
+    assert_pst_tx_off: assert property (
+      ctl_sel && !tx_en[i] |->
+        enp_o == '0 && enn_o == '0 && enp_eq_o == '1 && enn_eq_o == '0);
+    // An enabled lane drives at PhyTest's strength, in electrical idle too,
+    // since idle holds the lanes low with the Transmitters enabled
+    assert_pst_tx_drive: assert property (
+      ctl_sel && tx_en[i] |-> enp_o == enp_i && enn_o == enn_i);
+    // Tx EQ only when the controller enables it
+    assert_pst_tx_eq_on: assert property (
+      ctl_sel && tx_en[i] && eq_en |->
+        enp_eq_o == enp_eq_i && enn_eq_o == enn_eq_i);
+    assert_pst_tx_eq_off: assert property (
+      ctl_sel && tx_en[i] && !eq_en |-> enp_eq_o == '1 && enn_eq_o == '0);
+  end
+
+  // While selected, Rx termination is on only where PhyTest set it and the
+  // controller enables it, so the tiles agree with Rx Termination Status
+  assert_pst_rx_term: assert property (
+    ctl_sel |-> rx_res_on_out == (term_en ? rx_res_on_in : '0));
+  cover_pst_rx_term_off: cover property (
+    ctl_sel && !term_en && rx_res_on_in[RES_W-1:0] != '0);
+
+  cover_pst_idle_driven: cover property (
+    ctl_sel && idle_tx && tx_data_en[0] && tx_enp_in[ENP_W-1:0] != '0);
+  cover_pst_lane_off: cover property (
+    ctl_sel && !tx_data_en[0] && tx_data_en[1]);
+
+endmodule
+
+bind PhySignalTranslationView PhySignalTranslation_checker u_checker (.*);

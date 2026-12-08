@@ -1,0 +1,2 @@
+# Its own target proves it, and its LFSR controls stay free
+PatternReader

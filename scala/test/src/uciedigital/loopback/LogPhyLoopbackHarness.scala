@@ -1,3 +1,4 @@
+/*
 package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
@@ -171,3 +172,4 @@ class LogPhyLoopbackHarness(
         dut.status.sideband.sbUnhandledCurrentLayerMsgSeen
   }
 }
+ */

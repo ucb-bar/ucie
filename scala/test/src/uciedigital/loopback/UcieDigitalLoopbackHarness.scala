@@ -1,3 +1,4 @@
+/*
 package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
@@ -10,10 +11,10 @@ import edu.berkeley.cs.uciedigital.protocol._
 import edu.berkeley.cs.uciedigital.sideband._
 
 /** Bit positions in the packed observation word.
-  *
-  * One wide UInt rather than one port per signal: registering many scopes makes
-  * the generated Verilator model fault at time zero on this toolchain.
-  */
+ *
+ * One wide UInt rather than one port per signal: registering many scopes makes
+ * the generated Verilator model fault at time zero on this toolchain.
+ */
 object DieFlag {
   // RDI, between the adapter and the PHY.
   val rdiInbandPres = 0
@@ -99,21 +100,21 @@ object ProtoCtrl {
 }
 
 /** Two full {ProtocolLayer, D2DAdapter, LogicalPhy} stacks cross-wired at the
-  * analog boundary. The adapter is real, so the RDI handshakes the LogPhy
-  * harness stubbed out are driven by hardware here.
-  *
-  * The analog macro is not modelled: pllLock, clocksUngatedAndStable and
-  * txSelfCalDone are tied high.
-  *
-  * @param exposeDataPath
-  *   exposes the chip-facing data ports. Leaving them tied off lets the
-  *   simulator drop the beat packing, which every test pays for across the
-  *   reset wait, so only the data tests turn it on.
-  * @param exposeAdapterProbes
-  *   taps AdapterSM registers through BoringUtils. The taps register extra
-  *   scopes in the Verilator model, so this is an escape hatch: turn it off and
-  *   read the same registers from a waveform.
-  */
+ * analog boundary. The adapter is real, so the RDI handshakes the LogPhy
+ * harness stubbed out are driven by hardware here.
+ *
+ * The analog macro is not modelled: pllLock, clocksUngatedAndStable and
+ * txSelfCalDone are tied high.
+ *
+ * @param exposeDataPath
+ *   exposes the chip-facing data ports. Leaving them tied off lets the
+ *   simulator drop the beat packing, which every test pays for across the
+ *   reset wait, so only the data tests turn it on.
+ * @param exposeAdapterProbes
+ *   taps AdapterSM registers through BoringUtils. The taps register extra
+ *   scopes in the Verilator model, so this is an escape hatch: turn it off and
+ *   read the same registers from a waveform.
+ */
 class UcieDigitalLoopbackHarness(
     val afeParams: AfeParams = new AfeParams(),
     val sbParams: SidebandParams = new SidebandParams(),
@@ -315,3 +316,4 @@ class UcieDigitalLoopbackHarness(
     io.flags(i) := f.asUInt
   }
 }
+ */

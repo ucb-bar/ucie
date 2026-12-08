@@ -1,0 +1,1 @@
+logphy/mainband/mainband_rx_descrambler/MainbandRxDescrambler_checker.sv
