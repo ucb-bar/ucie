@@ -26,7 +26,7 @@ case class UcieCreditPool(channels: UcieStreamChannel*) {
   require(channels.nonEmpty, "a credit pool needs at least one channel")
 }
 
-// Frame layout. Channels are tagged in order, pool by pool.
+// Channels and pools of a protocol. Channels are numbered in order, pool by pool.
 case class UcieStreamLayout(
     pools: Seq[UcieCreditPool],
     flowControl: UcieFlowControl,
@@ -40,14 +40,228 @@ case class UcieStreamLayout(
   val poolOf: Seq[Int] = // Pool index of each channel
     pools.zipWithIndex.flatMap { case (pool, p) => pool.channels.map(_ => p) }
   val credits = flowControl == UcieFlowControl.Credits
-  val tagBits = log2Ceil(nChannels)
-  val headerBits = if (credits) 2 + nPools * creditBits else 0
   val payloadBits = channels.map(_.gen.getWidth)
-  val recordBits = payloadBits.map(_ + headerBits)
-  val frameBits = recordBits.max + tagBits
 
   def poolChannels(p: Int): Seq[Int] =
     (0 until nChannels).filter(poolOf(_) == p)
+}
+
+// One frame's contents, before packing and after unpacking
+class UcieFrameContents(layout: UcieStreamLayout) extends Bundle {
+  val channel = UInt(log2Up(layout.nChannels).W)
+  val beatValid = Bool()
+  val creditValid = Bool()
+  val credits = Vec(layout.nPools, UInt(layout.creditBits.W))
+  val payload = UInt(layout.payloadBits.max.W) // Zero-extended
+}
+
+sealed trait UcieFrameField
+object UcieFrameField {
+  case object BeatValid extends UcieFrameField
+  case object CreditValid extends UcieFrameField
+  case object Credits extends UcieFrameField // Every pool's credits, pool 0 first
+  case class Credit(pool: Int, bits: Int = 0) extends UcieFrameField // 0: UcieTLParams.creditBits
+  case class Tag(bits: Int = 0) extends UcieFrameField // 0: just wide enough for the channels
+  case class Payload(padTo: Int = 0) extends UcieFrameField // 0: each channel's own width
+  case class Pad(bits: Int) extends UcieFrameField
+}
+
+// The fields of a frame, MSB first. Set with UcieTLParams.frameFormat.
+case class UcieFrameFormat(fields: UcieFrameField*) {
+  import UcieFrameField._
+
+  // The fields of channel c's frames, with concrete widths. Credit fields are
+  // dropped without credits, and a default-width tag with one channel.
+  def resolve(l: UcieStreamLayout, c: Int): Seq[UcieFrameField] = fields.flatMap {
+    case BeatValid | CreditValid | Credit(_, _) | Credits if !l.credits => Nil
+    case Credits => (0 until l.nPools).map(Credit(_, l.creditBits))
+    case Credit(p, b) => Seq(Credit(p, if (b == 0) l.creditBits else b))
+    case Tag(0) if l.nChannels == 1 => Nil
+    case Tag(b) => Seq(Tag(if (b == 0) log2Ceil(l.nChannels) else b))
+    case Payload(b) => Seq(Payload(if (b == 0) l.payloadBits(c) else b))
+    case f => Seq(f)
+  }
+
+  def width(f: UcieFrameField): Int = f match {
+    case BeatValid | CreditValid => 1
+    case Credit(_, b) => b
+    case Tag(b) => b
+    case Payload(b) => b
+    case Pad(b) => b
+    case Credits => throw new IllegalArgumentException("resolve Credits first")
+  }
+
+  // (field, hi, lo) of channel c's frames
+  def ranges(l: UcieStreamLayout, c: Int): Seq[(UcieFrameField, Int, Int)] = {
+    val fs = resolve(l, c)
+    val los = fs.map(width).scanRight(0)(_ + _).tail
+    fs.zip(los).map { case (f, lo) => (f, lo + width(f) - 1, lo) }
+  }
+
+  def frameBits(l: UcieStreamLayout): Int =
+    (0 until l.nChannels).map(resolve(l, _).map(width).sum).max
+
+  def check(l: UcieStreamLayout): Unit = {
+    val fs = resolve(l, 0)
+    def count(p: PartialFunction[UcieFrameField, Boolean]): Int =
+      fs.count(p.applyOrElse(_, (_: UcieFrameField) => false))
+    require(count { case Payload(_) => true } == 1, "a frame format needs one Payload")
+    val tags = count { case Tag(_) => true }
+    require(tags <= 1, "a frame format can have only one Tag")
+    require(tags == 1 || l.nChannels == 1, "a frame format with several channels needs a Tag")
+    // Explicit widths, as written
+    fields.foreach {
+      case Tag(b) if b > 0 =>
+        require(b >= log2Ceil(l.nChannels), s"Tag($b) is too narrow for ${l.nChannels} channels")
+      case Payload(b) if b > 0 =>
+        require(b >= l.payloadBits.max, s"Payload(padTo = $b) is narrower than the ${l.payloadBits.max}-bit payload")
+      case Credit(p, b) =>
+        require(p < l.nPools, s"Credit($p) names a pool that does not exist")
+        require(b == 0 || b >= l.creditBits, s"Credit($p, $b) is narrower than ${l.creditBits} credit bits")
+      case Pad(b) => require(b > 0, "Pad needs a positive width")
+      case _ =>
+    }
+    if (l.credits) {
+      require(count { case BeatValid => true } == 1, "a frame format with credits needs one BeatValid")
+      require(count { case CreditValid => true } == 1, "a frame format with credits needs one CreditValid")
+      for (p <- 0 until l.nPools)
+        require(count { case Credit(q, _) => q == p } == 1, s"a frame format with credits needs one credit field for pool $p")
+    }
+    // The receiver reads the tag before it knows the channel
+    val tagAt = (0 until l.nChannels).map(c => ranges(l, c).collectFirst { case (Tag(_), _, lo) => lo })
+    require(tagAt.distinct.size == 1, s"the tag moves with the channel (bits ${tagAt.flatten.mkString(", ")}); put it below the payload or pad the payload")
+  }
+
+  def pack(l: UcieStreamLayout, x: UcieFrameContents): UInt = {
+    val frames = (0 until l.nChannels).map { c =>
+      val bits: Seq[UInt] = resolve(l, c).map {
+        case BeatValid => x.beatValid
+        case CreditValid => x.creditValid
+        case Credit(p, b) => x.credits(p).pad(b)
+        case Tag(b) => c.U(b.W)
+        case Payload(b) => x.payload(l.payloadBits(c) - 1, 0).pad(b)
+        case Pad(b) => 0.U(b.W)
+        case Credits => 0.U
+      }
+      Cat(bits).pad(frameBits(l))
+    }
+    Mux1H((0 until l.nChannels).map(x.channel === _.U), frames)
+  }
+
+  def unpack(l: UcieStreamLayout, frame: UInt): UcieFrameContents = {
+    val x = Wire(new UcieFrameContents(l))
+    def bits(c: Int)(p: PartialFunction[UcieFrameField, Boolean]): UInt = {
+      val (_, hi, lo) = ranges(l, c).find(r => p.applyOrElse(r._1, (_: UcieFrameField) => false)).get
+      frame(hi, lo)
+    }
+    def fit(u: UInt, w: Int): UInt = u.pad(w)(w - 1, 0)
+
+    x.channel := ranges(l, 0)
+      .collectFirst { case (Tag(_), hi, lo) => fit(frame(hi, lo), x.channel.getWidth) }
+      .getOrElse(0.U)
+    val isCh = (0 until l.nChannels).map(x.channel === _.U)
+    def pick(w: Int)(p: PartialFunction[UcieFrameField, Boolean]): UInt =
+      Mux1H(isCh, (0 until l.nChannels).map(c => fit(bits(c)(p), w)))
+
+    x.payload := Mux1H(
+      isCh,
+      (0 until l.nChannels).map { c =>
+        bits(c) { case Payload(_) => true }(l.payloadBits(c) - 1, 0).pad(l.payloadBits.max)
+      }
+    )
+    if (l.credits) {
+      x.beatValid := pick(1) { case BeatValid => true }.asBool
+      x.creditValid := pick(1) { case CreditValid => true }.asBool
+      for (p <- 0 until l.nPools)
+        x.credits(p) := pick(l.creditBits) { case Credit(q, _) => q == p }
+    } else {
+      x.beatValid := true.B
+      x.creditValid := false.B
+      x.credits.foreach(_ := 0.U)
+    }
+    x
+  }
+
+  // Bit ranges of every channel's frames, with payload fields indented below the payload
+  def describe(l: UcieStreamLayout): String = {
+    def range(hi: Int, lo: Int) = if (hi == lo) s"[$hi]" else s"[$hi:$lo]"
+    val out = new StringBuilder(s"UCIe frame format, ${frameBits(l)} bits\n")
+    for (c <- 0 until l.nChannels) {
+      val ch = l.channels(c)
+      out ++= s"  channel ${ch.name} (tag $c)\n"
+      for ((f, hi, lo) <- ranges(l, c)) {
+        val name = f match {
+          case BeatValid => "beatValid"
+          case CreditValid => "creditValid"
+          case Credit(p, _) => s"credit$p"
+          case Tag(_) => "tag"
+          case Payload(_) => s"payload (${ch.gen.getClass.getSimpleName})"
+          case _ => "pad"
+        }
+        out ++= f"    ${range(hi, lo)}%-12s $name\n"
+        (f, ch.gen) match {
+          case (Payload(_), b: Bundle) =>
+            for ((n, fhi, flo) <- UcieWireBundle.ranges(b))
+              out ++= f"      ${range(lo + fhi, lo + flo)}%-12s $n\n"
+          case _ =>
+        }
+      }
+    }
+    out.toString
+  }
+}
+
+object UcieFrameFormat {
+  import UcieFrameField._
+  val default = UcieFrameFormat(BeatValid, CreditValid, Credits, Payload(), Tag())
+}
+
+// A payload's wire layout is its bundle: fields in declaration order, the first
+// at the MSB. These map between a wire bundle and another bundle by field name.
+object UcieWireBundle {
+
+  // (name, hi, lo) of each field, MSB first
+  def ranges(b: Bundle): Seq[(String, Int, Int)] = {
+    val es = b.elements.toSeq.reverse // elements lists the LSB first
+    val los = es.map(_._2.getWidth).scanRight(0)(_ + _).tail
+    es.zip(los).map { case ((n, d), lo) => (n, lo + d.getWidth - 1, lo) }
+  }
+
+  private def fit(u: UInt, w: Int): UInt = if (w == 0) 0.U else u.pad(w)(w - 1, 0)
+
+  // Every src field (except ignored and zero-width ones) needs a wire field at
+  // least as wide, unless it is in truncate. Wire-only fields are sent as 0.
+  def toWire[T <: Bundle](
+      gen: T,
+      src: Bundle,
+      ignore: Set[String] = Set.empty,
+      truncate: Set[String] = Set.empty
+  ): T = {
+    val w = Wire(gen)
+    val used = src.elements.filter { case (n, d) => !ignore(n) && d.getWidth > 0 }
+    val wireName = gen.getClass.getSimpleName
+    for ((n, d) <- used) {
+      val dst = w.elements.getOrElse(
+        n,
+        throw new IllegalArgumentException(s"wire bundle $wireName has no field $n")
+      )
+      require(
+        dst.getWidth >= d.getWidth || truncate(n),
+        s"wire field $wireName.$n is ${dst.getWidth} bits, narrower than the ${d.getWidth}-bit source"
+      )
+    }
+    for ((n, dst) <- w.elements)
+      dst := fit(used.get(n).map(_.asUInt).getOrElse(0.U), dst.getWidth).asTypeOf(dst)
+    w
+  }
+
+  // Fields the wire bundle lacks read as 0
+  def fromWire[T <: Bundle](gen: T, wire: Bundle): T = {
+    val w = Wire(gen)
+    for ((n, dst) <- w.elements)
+      dst := fit(wire.elements.get(n).map(_.asUInt).getOrElse(0.U), dst.getWidth).asTypeOf(dst)
+    w
+  }
 }
 
 class UcieStreamEngineStatus(nChannels: Int, nPools: Int, payloadBits: Int)
@@ -64,16 +278,20 @@ class UcieStreamEngineStatus(nChannels: Int, nPools: Int, payloadBits: Int)
 class UcieStreamEngine(
     params: UcieTLParams,
     val pools: Seq[UcieCreditPool],
-    val flowControl: UcieFlowControl
+    val flowControl: UcieFlowControl,
+    val format: UcieFrameFormat
 ) extends Module {
   val layout = UcieStreamLayout(pools, flowControl, params.creditBits)
+  format.check(layout)
+  println(format.describe(layout))
+  val frameBits = format.frameBits(layout)
   val creditBits = params.creditBits
 
   val io = IO(new Bundle {
     val txBeats = Flipped(MixedVec(layout.channels.map(c => Decoupled(c.gen))))
     val rxBeats = MixedVec(layout.channels.map(c => Decoupled(c.gen)))
-    val tx = Decoupled(UInt(layout.frameBits.W))
-    val rx = Flipped(Valid(UInt(layout.frameBits.W))) // No backpressure
+    val tx = Decoupled(UInt(frameBits.W))
+    val rx = Flipped(Valid(UInt(frameBits.W))) // No backpressure
     val creditFlowEnable = Input(Bool()) // false holds the credit counters at their defaults
     val creditRetEnable = Input(Bool())
     val status = Output(
@@ -96,17 +314,10 @@ class UcieStreamEngine(
     )
   }
 
-  val rxTag =
-    if (layout.tagBits == 0) 0.U else io.rx.bits(layout.tagBits - 1, 0)
-  val rxIsCh = (0 until layout.nChannels).map(c => rxTag === c.U)
-  val rxRecord = (0 until layout.nChannels).map { c =>
-    io.rx.bits(layout.tagBits + layout.recordBits(c) - 1, layout.tagBits)
-  }
-  val rxPayloads = (0 until layout.nChannels).map(c => rxRecord(c)(layout.payloadBits(c) - 1, 0))
-  val rxBeatValid = (0 until layout.nChannels).map { c =>
-    if (layout.credits) rxRecord(c)(layout.recordBits(c) - 1) else true.B
-  }
-  val rxBeat = (0 until layout.nChannels).map(c => io.rx.valid && rxIsCh(c) && rxBeatValid(c))
+  val rxFields = format.unpack(layout, io.rx.bits)
+  val rxIsCh = (0 until layout.nChannels).map(c => rxFields.channel === c.U)
+  val rxPayloads = (0 until layout.nChannels).map(c => rxFields.payload(layout.payloadBits(c) - 1, 0))
+  val rxBeat = (0 until layout.nChannels).map(c => io.rx.valid && rxIsCh(c) && rxFields.beatValid)
 
   for (p <- 0 until layout.nPools) {
     val chs = layout.poolChannels(p)
@@ -197,19 +408,13 @@ class UcieStreamEngine(
       }
     }
 
-    def field(c: Int, p: Int): UInt = {
-      val lo = layout.payloadBits(c) + (layout.nPools - 1 - p) * creditBits
-      rxRecord(c)(lo + creditBits - 1, lo)
-    }
-    val rxCreditValid = io.rx.valid &&
-      Mux1H(rxIsCh, (0 until layout.nChannels).map(c => rxRecord(c)(layout.recordBits(c) - 2)))
     (0 until layout.nPools).map { p =>
       val counter = Module(
         new CreditCounter(params.creditCounterSize, params.tlBufferDepth)
       )
       counter.io.used := layout.poolChannels(p).map(beatFire).reduce(_ || _)
-      counter.io.ret.valid := rxCreditValid
-      counter.io.ret.bits := Mux1H(rxIsCh, (0 until layout.nChannels).map(field(_, p)))
+      counter.io.ret.valid := io.rx.valid && rxFields.creditValid
+      counter.io.ret.bits := rxFields.credits(p)
       counter.io.mode := io.creditFlowEnable
       avail(p) := counter.io.avail
       counter
@@ -221,17 +426,17 @@ class UcieStreamEngine(
 
   // ------------------------------------------------------------------ frame
 
-  def record(c: Int): UInt = {
-    val payload = io.txBeats(c).bits.asUInt
-    if (layout.credits) Cat(Seq(beatFire(c), creditRetValid) ++ owed :+ payload)
-    else payload
-  }
-  def framed(c: Int): UInt = {
-    val f = if (layout.tagBits == 0) record(c) else Cat(record(c), c.U(layout.tagBits.W))
-    f.pad(layout.frameBits)
-  }
+  val txFields = Wire(new UcieFrameContents(layout))
+  txFields.channel := OHToUInt(txSel)
+  txFields.beatValid := beatFire.reduce(_ || _)
+  txFields.creditValid := creditRetValid
+  txFields.credits := VecInit(owed)
+  txFields.payload := Mux1H(
+    txSel,
+    (0 until layout.nChannels).map(io.txBeats(_).bits.asUInt.pad(layout.payloadBits.max))
+  )
   io.tx.valid := beatOffered.reduce(_ || _) || creditRetValid
-  io.tx.bits := Mux1H(txSel, (0 until layout.nChannels).map(framed))
+  io.tx.bits := format.pack(layout, txFields)
 
   io.status.rxOverflow := rxOverflow
   io.status.rxDropped := rxDropped
@@ -240,20 +445,19 @@ class UcieStreamEngine(
   io.status.rxEnq := VecInit((0 until layout.nChannels).map { c =>
     rxBeat(c) && rxBuffers(layout.poolOf(c)).io.enq.ready
   })
-  io.status.rxPayload :=
-    Mux1H(rxIsCh, rxPayloads.map(_.pad(layout.payloadBits.max)))
+  io.status.rxPayload := rxFields.payload
 }
 
-// TL A/D beats at the fixed wire widths
-class UcieTLPortIO extends Bundle {
-  val managerA = Flipped(Decoupled(new UcieTLBundleA))
-  val managerD = Decoupled(new UcieTLBundleD)
-  val clientA = Decoupled(new UcieTLBundleA)
-  val clientD = Flipped(Decoupled(new UcieTLBundleD))
+// TL A/D beats as fixed-width bundles, mapped from the link's TL ports by field name
+class UcieTLPortIO(aGen: Bundle, dGen: Bundle) extends Bundle {
+  val managerA = Flipped(Decoupled(aGen))
+  val managerD = Decoupled(dGen)
+  val clientA = Decoupled(aGen)
+  val clientD = Flipped(Decoupled(dGen))
 }
 
-class UcieStreamingProtocolIO(frameBits: Int) extends Bundle {
-  val tl = new UcieTLPortIO
+class UcieStreamingProtocolIO(frameBits: Int, aGen: Bundle, dGen: Bundle) extends Bundle {
+  val tl = new UcieTLPortIO(aGen, dGen)
   val tx = Decoupled(UInt(frameBits.W))
   val rx = Flipped(Valid(UInt(frameBits.W)))
   val creditFlowEnable = Input(Bool())
@@ -267,10 +471,28 @@ abstract class UcieStreamingProtocol(val params: UcieTLParams)(implicit
 ) extends LazyModule {
   def pools: Seq[UcieCreditPool] // Order sets the channel tags, so it is part of the wire format
   def flowControl: UcieFlowControl = UcieFlowControl.Credits
+  def frameFormat: UcieFrameFormat = params.frameFormat
 
-  // Only call during module elaboration
-  def frameBits: Int =
-    UcieStreamLayout(pools, flowControl, params.creditBits).frameBits
+  // Bundles for io.tl. TL defaults to its wire bundles.
+  def tlPortGens: (Bundle, Bundle) = (new UcieTLBundleA, new UcieTLBundleD)
+
+  // pools with UcieTLParams.wireBundles applied
+  def wirePools: Seq[UcieCreditPool] = {
+    val names = pools.flatMap(_.channels.map(_.name))
+    for (n <- params.wireBundles.keys)
+      require(names.contains(n), s"wireBundles names $n, which is not a channel (${names.mkString(", ")})")
+    pools.map { pool =>
+      val chs = pool.channels.map { ch =>
+        params.wireBundles.get(ch.name).fold(ch)(gen => ch.copy(gen = gen()))
+      }
+      UcieCreditPool(chs: _*)
+    }
+  }
+
+  // The following are only valid during module elaboration
+  def layout: UcieStreamLayout =
+    UcieStreamLayout(wirePools, flowControl, params.creditBits)
+  def frameBits: Int = frameFormat.frameBits(layout)
 
   override def module: UcieStreamingProtocolImp
 }
@@ -279,9 +501,12 @@ abstract class UcieStreamingProtocol(val params: UcieTLParams)(implicit
 abstract class UcieStreamingProtocolImp(outer: UcieStreamingProtocol)
     extends LazyModuleImp(outer) {
   val engine = Module(
-    new UcieStreamEngine(outer.params, outer.pools, outer.flowControl)
+    new UcieStreamEngine(outer.params, outer.wirePools, outer.flowControl, outer.frameFormat)
   )
-  val io = IO(new UcieStreamingProtocolIO(engine.layout.frameBits))
+  val io = IO({
+    val (aGen, dGen) = outer.tlPortGens
+    new UcieStreamingProtocolIO(engine.frameBits, aGen, dGen)
+  })
 
   io.tx <> engine.io.tx
   engine.io.rx := io.rx
@@ -298,30 +523,37 @@ trait UcieProtocolFactory {
 
 object UcieStreamingProtocol {
 
-  // Connects a protocol's fixed-width TL ports to the link's manager and client ports
+  // TL fields that are not carried, and D's sink, which is always 0 here
+  val tlIgnore = Set("user", "echo")
+  val tlTruncate = Set("sink")
+
+  // Connects a protocol's TL ports to the link's manager and client ports
   def connectTL(
       port: UcieTLPortIO,
       manager: TLBundle,
       client: TLBundle,
       managerBuffer: BufferParams = BufferParams.none
   ): Unit = {
-    // TODO: width converter instead of requiring 32-byte ports
+    // TODO: width converter instead of requiring the wire's data width
+    val wireDataBits = port.managerA.bits.elements("data").getWidth
     for ((name, tl) <- Seq("manager" -> manager, "client" -> client))
       require(
-        tl.params.dataBits == UcieTLFrame.dataBits,
+        tl.params.dataBits == wireDataBits,
         s"UCIe TL $name port is ${tl.params.dataBits / 8} bytes wide; the " +
-          s"wire format needs ${UcieTLFrame.beatBytes}"
+          s"wire format needs ${wireDataBits / 8}"
       )
+    val aGen = chiselTypeOf(port.managerA.bits)
+    val dGen = chiselTypeOf(port.managerD.bits)
     val managerA = managerBuffer(manager.a)
     port.managerA.valid := managerA.valid
-    port.managerA.bits := UcieTLFrame.fromTL(managerA.bits)
+    port.managerA.bits := UcieWireBundle.toWire(aGen, managerA.bits, tlIgnore)
     managerA.ready := port.managerA.ready
     manager.d <> managerBuffer(
-      port.managerD.map(UcieTLFrame.toTL(_, manager.d.bits))
+      port.managerD.map(UcieWireBundle.fromWire(chiselTypeOf(manager.d.bits), _))
     )
-    client.a <> port.clientA.map(UcieTLFrame.toTL(_, client.a.bits))
+    client.a <> port.clientA.map(UcieWireBundle.fromWire(chiselTypeOf(client.a.bits), _))
     port.clientD.valid := client.d.valid
-    port.clientD.bits := UcieTLFrame.fromTL(client.d.bits)
+    port.clientD.bits := UcieWireBundle.toWire(dGen, client.d.bits, tlIgnore, tlTruncate)
     client.d.ready := port.clientD.ready
   }
 }
@@ -329,15 +561,26 @@ object UcieStreamingProtocol {
 // TileLink: A and D in separate pools, D first
 class UcieTLProtocol(params: UcieTLParams)(implicit p: Parameters)
     extends UcieStreamingProtocol(params) {
-  def pools: Seq[UcieCreditPool] = Seq(
-    UcieCreditPool(UcieStreamChannel("a", new UcieTLBundleA)),
-    UcieCreditPool(UcieStreamChannel("d", new UcieTLBundleD, priority = 1))
-  )
+  def pools: Seq[UcieCreditPool] = UcieTLProtocol.pools
+
+  override def tlPortGens: (Bundle, Bundle) = {
+    val gens = layout.channels.map(_.gen)
+    require(
+      gens.forall(_.isInstanceOf[Bundle]),
+      "TL wire bundles must be Bundles"
+    )
+    (gens(0).asInstanceOf[Bundle], gens(1).asInstanceOf[Bundle])
+  }
 
   override lazy val module = new UcieTLProtocolImp(this)
 }
 
 object UcieTLProtocol extends UcieProtocolFactory {
+  def pools: Seq[UcieCreditPool] = Seq(
+    UcieCreditPool(UcieStreamChannel("a", new UcieTLBundleA)),
+    UcieCreditPool(UcieStreamChannel("d", new UcieTLBundleD, priority = 1))
+  )
+
   def build(params: UcieTLParams)(implicit p: Parameters) =
     new UcieTLProtocol(params)
 }
@@ -349,7 +592,7 @@ class UcieTLProtocolImp(outer: UcieTLProtocol)
   engine.io.txBeats(1) <> io.tl.clientD
   io.tl.clientA <> engine.io.rxBeats(0)
   io.tl.managerD <> engine.io.rxBeats(1)
-  dontTouch(io.tl.managerD.bits.opcode)
+  dontTouch(io.tl.managerD.bits.elements("opcode"))
 
   // Latency monitor printfs. Log formats are in docs/streaming-protocol.md.
   if (params.latencyMonitor) {
@@ -362,8 +605,8 @@ class UcieTLProtocolImp(outer: UcieTLProtocol)
     val cycle = RegInit(0.U(64.W))
     cycle := cycle + 1.U
     def chan(isD: Bool): UInt = Mux(isD, 'D'.U(8.W), 'A'.U(8.W))
-    val txIsD = UcieTLFrame.isD(io.tx.bits)
-    val rxIsD = UcieTLFrame.isD(io.rx.bits)
+    val txIsD = clientD.fire
+    val rxIsD = status.rxBeat(1)
     val rxTlValid = status.rxBeat.asUInt.orR
     when(io.tx.fire && (clientD.fire || managerA.fire)) {
       printf("ucie-lat tx %c %d\n", chan(txIsD), cycle)
@@ -387,18 +630,19 @@ class UcieTLProtocolImp(outer: UcieTLProtocol)
       when(valid) {
         printf(s"ucie-req %m $ev %d %d\n", source, cycle)
       }
-    val rxA = status.rxPayload.asTypeOf(new UcieTLBundleA)
-    val rxD = status.rxPayload.asTypeOf(new UcieTLBundleD)
+    def sourceOf(b: Bundle): UInt = b.elements("source").asUInt
+    val rxA = sourceOf(status.rxPayload.asTypeOf(chiselTypeOf(clientA.bits)))
+    val rxD = sourceOf(status.rxPayload.asTypeOf(chiselTypeOf(managerD.bits)))
     val aWaiting = RegInit(false.B)
     when(managerA.fire) {
       aWaiting := false.B
     }.elsewhen(managerA.valid) {
       aWaiting := true.B
     }
-    req("av", managerA.valid && !aWaiting, managerA.bits.source)
-    req("af", managerA.fire, managerA.bits.source)
-    req("ra", status.rxEnq(0), rxA.source)
-    req("ca", clientA.fire, clientA.bits.source)
+    req("av", managerA.valid && !aWaiting, sourceOf(managerA.bits))
+    req("af", managerA.fire, sourceOf(managerA.bits))
+    req("ra", status.rxEnq(0), rxA)
+    req("ca", clientA.fire, sourceOf(clientA.bits))
 
     // Cycles a waiting client D beat spent without tx.ready or without a D credit
     val dWaiting = RegInit(false.B)
@@ -413,18 +657,18 @@ class UcieTLProtocolImp(outer: UcieTLProtocol)
       dNotReady := dNotReady + !io.tx.ready
       dNoCredit := dNoCredit + !dAvail
     }
-    req("dv", clientD.valid && !dWaiting, clientD.bits.source)
+    req("dv", clientD.valid && !dWaiting, sourceOf(clientD.bits))
     when(clientD.fire) {
       printf(
         "ucie-dst %m %d %d %d %d\n",
-        clientD.bits.source,
+        sourceOf(clientD.bits),
         dNotReady,
         dNoCredit,
         cycle
       )
     }
-    req("cd", clientD.fire, clientD.bits.source)
-    req("rd", status.rxEnq(1), rxD.source)
-    req("md", managerD.fire, managerD.bits.source)
+    req("cd", clientD.fire, sourceOf(clientD.bits))
+    req("rd", status.rxEnq(1), rxD)
+    req("md", managerD.fire, sourceOf(managerD.bits))
   }
 }

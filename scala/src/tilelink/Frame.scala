@@ -2,7 +2,6 @@ package edu.berkeley.cs.uciedigital.tilelink
 
 import chisel3._
 import chisel3.util._
-import freechips.rocketchip.tilelink.{TLBundleA, TLBundleD}
 
 /** The framed TileLink packets UcieTL exchanges with its partner die.
   *
@@ -40,76 +39,6 @@ object UcieTLFrame {
 
   /** The payload of `frame`, to be cast with `asTypeOf` to the channel's type. */
   def payload(frame: UInt): UInt = frame(frame.getWidth - 1, 1)
-
-  def fromTL(a: TLBundleA): UcieTLBundleA = {
-    val ucieA = Wire(new UcieTLBundleA)
-    require(ucieA.opcode.getWidth >= a.opcode.getWidth)
-    require(ucieA.param.getWidth >= a.param.getWidth)
-    require(ucieA.size.getWidth >= a.size.getWidth)
-    require(ucieA.address.getWidth >= a.address.getWidth)
-    require(ucieA.mask.getWidth >= a.mask.getWidth)
-    require(ucieA.data.getWidth >= a.data.getWidth)
-    require(ucieA.source.getWidth >= a.source.getWidth)
-    require(ucieA.corrupt.getWidth >= a.corrupt.getWidth)
-    ucieA.opcode := a.opcode
-    ucieA.param := a.param
-    ucieA.size := a.size
-    ucieA.address := a.address
-    ucieA.mask := a.mask
-    ucieA.data := a.data
-    ucieA.source := a.source
-    ucieA.corrupt := a.corrupt
-    ucieA
-  }
-
-  def fromTL(d: TLBundleD): UcieTLBundleD = {
-    val ucieD = Wire(new UcieTLBundleD)
-    require(ucieD.opcode.getWidth >= d.opcode.getWidth)
-    require(ucieD.param.getWidth >= d.param.getWidth)
-    require(ucieD.size.getWidth >= d.size.getWidth)
-    require(ucieD.data.getWidth >= d.data.getWidth)
-    require(ucieD.source.getWidth >= d.source.getWidth)
-    require(ucieD.denied.getWidth >= d.denied.getWidth)
-    require(ucieD.corrupt.getWidth >= d.corrupt.getWidth)
-    ucieD.opcode := d.opcode
-    ucieD.param := d.param
-    ucieD.size := d.size
-    ucieD.data := d.data
-    ucieD.source := d.source
-    // Truncate since sink will always be 0
-    ucieD.sink := d.sink(ucieD.sink.getWidth - 1, 0)
-    ucieD.denied := d.denied
-    ucieD.corrupt := d.corrupt
-    ucieD
-  }
-
-  /** Converts `a` back to a TL A beat of type `gen`. */
-  def toTL(a: UcieTLBundleA, gen: TLBundleA): TLBundleA = {
-    val tlA = Wire(chiselTypeOf(gen))
-    tlA.opcode := a.opcode
-    tlA.param := a.param
-    tlA.size := a.size
-    tlA.address := a.address
-    tlA.mask := a.mask
-    tlA.data := a.data
-    tlA.source := a.source
-    tlA.corrupt := a.corrupt
-    tlA
-  }
-
-  /** Converts `d` back to a TL D beat of type `gen`. */
-  def toTL(d: UcieTLBundleD, gen: TLBundleD): TLBundleD = {
-    val tlD = Wire(chiselTypeOf(gen))
-    tlD.opcode := d.opcode
-    tlD.param := d.param
-    tlD.size := d.size
-    tlD.data := d.data
-    tlD.source := d.source
-    tlD.sink := d.sink
-    tlD.denied := d.denied
-    tlD.corrupt := d.corrupt
-    tlD
-  }
 }
 
 class UcieTLBundleA extends Bundle {

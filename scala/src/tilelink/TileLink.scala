@@ -86,6 +86,8 @@ case class UcieTLParams(
     sbRxQueueDepth: Int = 4,
     // The protocol carried over the link as raw streaming frames
     protocol: UcieProtocolFactory = UcieTLProtocol,
+    frameFormat: UcieFrameFormat = UcieFrameFormat.default, // Frame fields, MSB first
+    wireBundles: Map[String, () => Bundle] = Map.empty, // Payload bundle overrides, by channel name
     // Names the emitted module (see `moduleSuffix`). Instances with the same id
     // share a SystemVerilog module. Give an instance its own id to harden it
     // separately in physical design.
@@ -2701,7 +2703,7 @@ class UcieTL(
 
       val lastSeenAddr = RegInit(0.U(64.W))
       when(managerA.valid) {
-        lastSeenAddr := managerA.bits.address
+        lastSeenAddr := managerA.bits.elements("address").asUInt
       }
       regs.module.io.lastSeenTLReq := lastSeenAddr
       regs.module.io.sbTlRxOverflow := sbTl.io.rxOverflow
