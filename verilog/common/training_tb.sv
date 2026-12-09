@@ -312,10 +312,6 @@ module training_tb;
         txclk_intf.DataIN = shuffle(CLK_PATTERN);
         txdata_intf.DataIN = shuffle(PATTERN);
 
-        // The recovered clock's gate open, as `rxClkEn` = 1 sets it. Shut, the
-        // clock lane hands the data lane no clock at all.
-        rxclk_intf.clk_gate_en = 1'b1;
-
         // Termination on at its weakest code, and the clock lane sliced at the
         // middle of its swing. Only the data lane's reference is swept.
         rxclk_intf.zen = 1'b1;

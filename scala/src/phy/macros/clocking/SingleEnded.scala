@@ -46,6 +46,8 @@ class ClkRx(kind: ClkRxKind)(implicit includeDefaultModels: Boolean = false)
   *
   *   - Its module has the port list of `ucie_clk_dist_network.sv`, and delivers
   *     every lane and bypass clock with the behavioral model's polarity.
+  *   - It has the model's RX clock gate, `clk_sync_gate_rst` as `rx_gate`,
+  *     after the RX clock mux.
   *   - Its resources are classpath paths, so they can be in any project on the
   *     classpath.
   *   - It is a case class or case object: layouts are compared as part of
@@ -62,14 +64,16 @@ trait ClkDistLayout {
 
 object ClkDistLayout {
 
-  /** The behavioral model: every lane clock is an `assign` of its source. What
-    * simulation uses, and what a UCIe instance with no physical clock tree
-    * gets.
+  /** The behavioral model: every lane clock is an `assign` of its source, the
+    * RX ones past the RX clock gate. What simulation uses, and what a UCIe
+    * instance with no physical clock tree gets.
     */
   case object Behavioral extends ClkDistLayout {
     val moduleName = "ucie_clk_dist_network"
     def resources(includeDefaultModels: Boolean) =
-      if (includeDefaultModels) Seq("/vsrc/ucie_clk_dist_network.sv") else Seq()
+      if (includeDefaultModels)
+        Seq("/vsrc/ucie_clk_dist_network.sv", "/vsrc/clk_sync_gate_rst.v")
+      else Seq()
   }
 }
 
@@ -88,6 +92,10 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   // root; it goes to every RX lane, the P clock lane's deserializer included.
   val rxClk = Input(Clock())
   val rxClkFromTxQ = Input(Bool())
+  // The RX clock gate, after the mux: its enable, which it synchronizes to the
+  // clock it gates, and its reset, active high and asynchronous.
+  val rxClkGateEn = Input(Bool())
+  val rxClkGateRst = Input(Bool())
   // Every lane clock is single-ended; each TX tile makes its own complement.
   val txLaneClk = Output(Vec(numLanes + 4, Clock()))
   val rxLaneClk = Output(Vec(numLanes + 3, Clock()))
@@ -112,11 +120,12 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   val tileRefClk = Output(Clock())
 
   // The tester's observation dividers, which sit outside the network: the
-  // quadrature TX, TX and RX clocks, each into the first and then the second
-  // of its two (divide by 16, then 256).
+  // quadrature TX clock into the first and then the second of its two (divide
+  // by 16, then 256), and each global divider's output (`txClkDiv16`,
+  // `rxClkDiv16`) into the one that takes it to a divide by 256.
   val txClkQDebugDivClk = Output(Vec(2, Clock()))
-  val txDebugDivClk = Output(Vec(2, Clock()))
-  val rxDebugDivClk = Output(Vec(2, Clock()))
+  val txDebugDivClk = Output(Clock())
+  val rxDebugDivClk = Output(Clock())
   // What comes back out of them.
   val txClkQDiv16 = Input(Clock())
   val txClkQDiv256 = Input(Clock())
@@ -155,6 +164,8 @@ class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
   io.rxClkDivClk := verilogBlackBox.io.rxClkDivClk
   verilogBlackBox.io.rxClk := io.rxClk
   verilogBlackBox.io.rxClkFromTxQ := io.rxClkFromTxQ
+  verilogBlackBox.io.rxClkGateEn := io.rxClkGateEn
+  verilogBlackBox.io.rxClkGateRst := io.rxClkGateRst
   io.txLaneClk := verilogBlackBox.io.txLaneClk.asTypeOf(io.txLaneClk)
   io.rxLaneClk := verilogBlackBox.io.rxLaneClk.asTypeOf(io.rxLaneClk)
   io.testTxLaneClk := verilogBlackBox.io.testTxLaneClk
@@ -171,12 +182,8 @@ class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
   io.txClkQDebugDivClk := verilogBlackBox.io.txClkQDebugDivClk.asTypeOf(
     io.txClkQDebugDivClk
   )
-  io.txDebugDivClk := verilogBlackBox.io.txDebugDivClk.asTypeOf(
-    io.txDebugDivClk
-  )
-  io.rxDebugDivClk := verilogBlackBox.io.rxDebugDivClk.asTypeOf(
-    io.rxDebugDivClk
-  )
+  io.txDebugDivClk := verilogBlackBox.io.txDebugDivClk
+  io.rxDebugDivClk := verilogBlackBox.io.rxDebugDivClk
   verilogBlackBox.io.txClkQDiv16 := io.txClkQDiv16
   verilogBlackBox.io.txClkQDiv256 := io.txClkQDiv256
   verilogBlackBox.io.txClkDiv16 := io.txClkDiv16
@@ -216,6 +223,8 @@ class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
 
     val rxClk = Input(Clock())
     val rxClkFromTxQ = Input(Bool())
+    val rxClkGateEn = Input(Bool())
+    val rxClkGateRst = Input(Bool())
     val txLaneClk = Output(UInt(20.W))
     val rxLaneClk = Output(UInt(19.W))
 
@@ -231,8 +240,8 @@ class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
     val tileRefClk = Output(Clock())
 
     val txClkQDebugDivClk = Output(UInt(2.W))
-    val txDebugDivClk = Output(UInt(2.W))
-    val rxDebugDivClk = Output(UInt(2.W))
+    val txDebugDivClk = Output(Clock())
+    val rxDebugDivClk = Output(Clock())
     val txClkQDiv16 = Input(Clock())
     val txClkQDiv256 = Input(Clock())
     val txClkDiv16 = Input(Clock())

@@ -205,7 +205,7 @@ class PhyClkRstIO extends Bundle {
   // asserts with `txDividerRstb`.
   val txClkGenRstb = Input(AsyncReset())
   // Resets the clocking tile's PHY test and sideband dividers and the TX clock
-  // gate. From the chip reset.
+  // gate, and the RX clock gate. From the chip reset.
   val clkTileRstb = Input(AsyncReset())
   // Per-direction datapath resets for logic on the TX or RX divided clock
   // (serdes handoff registers, PHY side of the async queues), not the
@@ -255,11 +255,11 @@ class PhyClkRstIO extends Bundle {
   // The TX clock gate's tap select: 0 the tap that changes as TxClk rises, 1
   // the one half a period earlier. See `ClkGateEdgeSel`.
   val clkGateEdgeSel = Input(Bool())
-  // Enables the recovered RX forwarded clock at the RX clock lanes. Low stops
-  // the whole RX clock tree. When `rxClkFromTxQ` selects TxClkQ, it joins
-  // after this gate, and `clkEn` stops it instead. The lane synchronizes it
-  // to the RX clock, as the TX gate does to TxClk, so it takes effect 3 to 4
-  // RX clock periods later, and only while that clock runs.
+  // Enables the RX clock at the RX clock gate, after the mux `rxClkFromTxQ`
+  // switches. Low stops the whole RX clock tree, on either source. The gate
+  // synchronizes it to the clock it gates, as the TX gate does to TxClk, so
+  // it takes effect 3 to 4 RX clock periods later, and only while that clock
+  // runs.
   val rxClkEn = Input(Bool())
 
   // Per-PLL lock from the clocking tile, which ties both high (the PLL cells
@@ -514,12 +514,12 @@ class Phy(
   // Global clock dividers.
   //
   // These and the lane tile dividers share each direction's reset and start
-  // on the same edge, so `clkout_3` runs in step with every tile's divided
+  // on the same edge, so `CLK16` runs in step with every tile's divided
   // clock. Words are handed over half a word period from where the tile acts:
   //  - A TX tile loads on its divided clock's rising edge, so the TX divided
-  //    clock is `clkout_3` inverted.
+  //    clock is `CLK16` inverted.
   //  - An RX tile outputs on its divided clock's falling edge, so the RX
-  //    divided clock is `clkout_3`.
+  //    divided clock is `CLK16`.
   // TX
   // Each datapath reset comes from a flop, so the synchronizer input can't
   // glitch the way an OR of the UCIe reset and the strobe could. The flop is
@@ -534,20 +534,23 @@ class Phy(
       RegNext(io.clkRst.rxDatapathRst, true.B)
     )
   }
-  val txClkDiv = Module(new ClkDiv4)
-  txClkDiv.io.clk := clkDist.io.txClkDivClk
-  txClkDiv.io.resetb := io.clkRst.txDividerRstb
-  io.clkRst.txDivClk := (!txClkDiv.io.clkout_3.asBool).asClock
+  // The dividers' reset is active high, the divider resets here active low.
+  val txDividerRst = (!io.clkRst.txDividerRstb.asBool).asAsyncReset
+  val rxDividerRst = (!io.clkRst.rxDividerRstb.asBool).asAsyncReset
+  val txClkDiv = Module(new Divider16Tx)
+  txClkDiv.io.CLK_Single := clkDist.io.txClkDivClk
+  txClkDiv.io.RESET := txDividerRst
+  io.clkRst.txDivClk := (!txClkDiv.io.CLK16.asBool).asClock
   val txRstSync = Module(new RstSync)
   txRstSync.io.rstbAsync := !txDatapathRstReg
   txRstSync.io.clk := io.clkRst.txDivClk
   io.clkRst.txDatapathRstSync := !txRstSync.io.rstbSync
   io.debug.txDivClk := io.clkRst.txDivClk
   // RX
-  val rxClkDiv = Module(new ClkDiv4)
-  rxClkDiv.io.clk := clkDist.io.rxClkDivClk
-  rxClkDiv.io.resetb := io.clkRst.rxDividerRstb
-  io.clkRst.rxDivClk := rxClkDiv.io.clkout_3
+  val rxClkDiv = Module(new Divider16Rx)
+  rxClkDiv.io.CLK_Single := clkDist.io.rxClkDivClk
+  rxClkDiv.io.RESET := rxDividerRst
+  io.clkRst.rxDivClk := rxClkDiv.io.CLK16
   io.debug.rxDivClk := io.clkRst.rxDivClk
   io.debug.phyTestClk := clkTile.io.PhyTestClk
   val rxRstSync = Module(new RstSync)
@@ -558,36 +561,31 @@ class Phy(
   // Observation dividers.
   //
   // The tester's muxes watch the quadrature TX clock divided by 16 and by 256,
-  // and the TX and RX clocks divided by 256, through two dividers each. The network buffers
+  // through two dividers, and the TX and RX clocks divided by 256, through
+  // one more divider on each global divider's output. The network buffers
   // every clock into a divider and every divided clock on from it, so none of
   // these wires is the router's. Each takes its direction's divider reset.
-  val txClkQDebugDiv = Module(new ClkDiv4)
-  val txClkQDebugDiv1 = Module(new ClkDiv4)
-  txClkQDebugDiv.io.clk := clkDist.io.txClkQDebugDivClk(0)
-  txClkQDebugDiv1.io.clk := clkDist.io.txClkQDebugDivClk(1)
-  txClkQDebugDiv.io.resetb := io.clkRst.txDividerRstb
-  txClkQDebugDiv1.io.resetb := io.clkRst.txDividerRstb
-  clkDist.io.txClkQDiv16 := txClkQDebugDiv.io.clkout_3
-  clkDist.io.txClkQDiv256 := txClkQDebugDiv1.io.clkout_3
+  val txClkQDebugDiv = Module(new Divider16Tx)
+  val txClkQDebugDiv1 = Module(new Divider16Tx)
+  txClkQDebugDiv.io.CLK_Single := clkDist.io.txClkQDebugDivClk(0)
+  txClkQDebugDiv1.io.CLK_Single := clkDist.io.txClkQDebugDivClk(1)
+  txClkQDebugDiv.io.RESET := txDividerRst
+  txClkQDebugDiv1.io.RESET := txDividerRst
+  clkDist.io.txClkQDiv16 := txClkQDebugDiv.io.CLK16
+  clkDist.io.txClkQDiv256 := txClkQDebugDiv1.io.CLK16
   io.debug.txClkQDiv16 := clkDist.io.muxTxClkQDiv16
   io.debug.txClkQDiv256 := clkDist.io.muxTxClkQDiv256
-  val txDebugDiv0 = Module(new ClkDiv4)
-  val txDebugDiv1 = Module(new ClkDiv4)
-  txDebugDiv0.io.clk := clkDist.io.txDebugDivClk(0)
-  txDebugDiv1.io.clk := clkDist.io.txDebugDivClk(1)
-  txDebugDiv0.io.resetb := io.clkRst.txDividerRstb
-  txDebugDiv1.io.resetb := io.clkRst.txDividerRstb
-  clkDist.io.txClkDiv16 := txDebugDiv0.io.clkout_3
-  clkDist.io.txClkDiv256 := txDebugDiv1.io.clkout_3
+  val txDebugDiv = Module(new Divider16Tx)
+  clkDist.io.txClkDiv16 := txClkDiv.io.CLK16
+  txDebugDiv.io.CLK_Single := clkDist.io.txDebugDivClk
+  txDebugDiv.io.RESET := txDividerRst
+  clkDist.io.txClkDiv256 := txDebugDiv.io.CLK16
   io.debug.txClkDiv256 := clkDist.io.muxTxClkDiv256
-  val rxDebugDiv0 = Module(new ClkDiv4)
-  val rxDebugDiv1 = Module(new ClkDiv4)
-  rxDebugDiv0.io.clk := clkDist.io.rxDebugDivClk(0)
-  rxDebugDiv1.io.clk := clkDist.io.rxDebugDivClk(1)
-  rxDebugDiv0.io.resetb := io.clkRst.rxDividerRstb
-  rxDebugDiv1.io.resetb := io.clkRst.rxDividerRstb
-  clkDist.io.rxClkDiv16 := rxDebugDiv0.io.clkout_3
-  clkDist.io.rxClkDiv256 := rxDebugDiv1.io.clkout_3
+  val rxDebugDiv = Module(new Divider16Rx)
+  clkDist.io.rxClkDiv16 := rxClkDiv.io.CLK16
+  rxDebugDiv.io.CLK_Single := clkDist.io.rxDebugDivClk
+  rxDebugDiv.io.RESET := rxDividerRst
+  clkDist.io.rxClkDiv256 := rxDebugDiv.io.CLK16
   io.debug.rxClkDiv256 := clkDist.io.muxRxClkDiv256
 
   // The UI delays and the backup handoff registers below hold only data, so
@@ -686,17 +684,19 @@ class Phy(
     // of its deserializer. The N bump has a termination and an ESD clamp and
     // nothing else; its termination takes that lane's `RES_ON`.
     val rxClkP = Module(new RxClkLane)
-    rxClkP.io.clkGateEn := io.clkRst.rxClkEn
     val rxClkN = Module(new RxTermination)
     rxClkN.io.D2D_RX := io.top.rxClkN.asBool
     rxClkN.io.RES_ON := io.regs.rxctl(Phy.clkNLane(numLanes)).tile.RES_ON
     // The RX clock is the RX forwarded clock or this die's TxClkQ after the
     // global delay line, so the RX samples on the phase the TX sends; the
-    // network's clock mux picks one. It clocks every RX lane, the P clock
-    // lane's deserializer included: on TxClkQ, that samples the forwarded
-    // clock as data.
+    // network's clock mux picks one, and its RX clock gate follows the mux. It
+    // clocks every RX lane, the P clock lane's deserializer included: on
+    // TxClkQ, that samples the forwarded clock as data.
     clkDist.io.rxClk := rxClkP.io.clkout
     clkDist.io.rxClkFromTxQ := io.clkRst.rxClkFromTxQ
+    clkDist.io.rxClkGateEn := io.clkRst.rxClkEn
+    // The reset the TX clock gate takes in the clocking tile.
+    clkDist.io.rxClkGateRst := !io.clkRst.clkTileRstb.asBool
 
     // Every lane is the same: a deserializer, then a bit shuffle.
     for (lane <- 0 until Phy.numRxLanes(numLanes)) {

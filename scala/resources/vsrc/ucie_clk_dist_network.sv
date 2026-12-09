@@ -8,6 +8,9 @@ module ucie_clk_dist_network(
     input rxClk,
     // Selects TxClkQ for the RX clock instead of the forwarded clock.
     input rxClkFromTxQ,
+    // The RX clock gate's enable, and its reset: active high, asynchronous.
+    input rxClkGateEn,
+    input rxClkGateRst,
     output [19:0] txLaneClk,
     output [18:0] rxLaneClk,
 
@@ -26,10 +29,11 @@ module ucie_clk_dist_network(
     output tileRefClk,
 
     // The tester's observation dividers: the clock into each, and what comes
-    // back out of them.
+    // back out of them. `txClkDiv16` and `rxClkDiv16` are the global dividers'
+    // outputs, which the TX and RX observation dividers take.
     output [1:0] txClkQDebugDivClk,
-    output [1:0] txDebugDivClk,
-    output [1:0] rxDebugDivClk,
+    output txDebugDivClk,
+    output rxDebugDivClk,
     input txClkQDiv16,
     input txClkQDiv256,
     input txClkDiv16,
@@ -52,8 +56,16 @@ module ucie_clk_dist_network(
     // everything else on TX runs off the in-phase clock. RX has no tile on the
     // N clock lane; every other RX lane, the P clock lane's deserializer
     // included, runs off the RX clock.
-    // The RX clock mux, at the root of the RX tree.
-    wire rxClkSel = rxClkFromTxQ ? txClkQ : rxClk;
+    // The RX clock mux, at the root of the RX tree, and the RX clock gate
+    // after it.
+    wire rxClkMux = rxClkFromTxQ ? txClkQ : rxClk;
+    wire rxClkSel;
+    clk_sync_gate_rst rx_gate (
+        .clk_in(rxClkMux),
+        .enable(rxClkGateEn),
+        .rst(rxClkGateRst),
+        .clk_gated(rxClkSel)
+    );
 
     localparam integer TXCLKP_LANE = 18;
     localparam integer TXCLKN_LANE = 19;
@@ -144,8 +156,8 @@ module ucie_clk_dist_network(
     assign tileRefClk = refClk;
 
     assign txClkQDebugDivClk = {txClkQDiv16, txClkQ};
-    assign txDebugDivClk = {txClkDiv16, txClk};
-    assign rxDebugDivClk = {rxClkDiv16, rxClkSel};
+    assign txDebugDivClk = txClkDiv16;
+    assign rxDebugDivClk = rxClkDiv16;
 
     assign muxTxClkQDiv16 = {2{txClkQDiv16}};
     assign muxTxClkQDiv256 = {2{txClkQDiv256}};

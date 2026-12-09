@@ -182,7 +182,6 @@ module rx_replica_tb;
     real skew, moved;
 
     initial begin
-        rxclk_intf.clk_gate_en = 1'b1;
         // Termination off, so the bumps swing rail to rail, and both lanes
         // sliced at the middle of that.
         rxclk_intf.zen = 1'b0;
@@ -195,8 +194,7 @@ module rx_replica_tb;
         rxdata_intf.rstb = 1'b0;
         #2000;
         rxdata_intf.rstb = 1'b1;
-        // The clock lane's gate takes its enable through three flops on the RX
-        // clock, and this clock has one rising edge a period, so let it open.
+        // A few periods of edges through both lanes before any is timed.
         repeat (4) @(cycle);
 
         foreach (TAPS[i]) begin

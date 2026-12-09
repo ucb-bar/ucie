@@ -103,15 +103,14 @@ txdata_tile txclkn_tile(.intf(intf.txclkn), .D2D_TX(txclkn_bump));
 txdata_tile txval_tile(.intf(intf.txval), .D2D_TX(txval_bump));
 txdata_tile txtrk_tile(.intf(intf.txtrk), .D2D_TX(txtrk_bump));
 
-// The recovered clock, past the clock lane's gate, fans out to the data lanes,
-// whose clock tree replicas match this delay on their data.
+// The recovered clock fans out to the data lanes, whose clock tree replicas
+// match this delay on their data.
 wire [`LANES-1:0] rxclk_dist_sed;
-wire rxclk_gated = intf.rxclkp.clkout;
 clocking_distribution_model #(
     .propagation_delay_mu(`CLK_DIST_DELAY_MU),
     .propagation_delay_sigma(`CLK_DIST_DELAY_SIGMA)
 )   clk_dist_inst_rx(
-    .clk_in(rxclk_gated),
+    .clk_in(intf.rxclkp.clkout),
     .clk_out(rxclk_dist_sed)
 );
 
@@ -361,11 +360,6 @@ module phy_tb;
     assign intf.txtrk.ENP_EQ = {`TX_DRIVER_EQ_SEGMENTS{1'b1}};
     assign intf.txtrk.ENN_EQ = 0;
     assign intf.txtrk.Dctrl = 0;
-
-    // Both recovered clocks' gates open, as `rxClkEn` = 1 sets them. Shut, the
-    // clock lane hands the distribution, and so every data lane, no clock.
-    assign intf.rxclkp.clk_gate_en = 1;
-    assign intf.rxclkn.clk_gate_en = 1;
 
     assign intf.rxclkp.vdd = vdd;
     assign intf.rxclkp.vss = vss;

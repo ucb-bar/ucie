@@ -40,8 +40,9 @@ case class MultiLaneRun(
 //     -> global_delayline_gate
 //       TxClk  -> TX tree arm i -> TX data lane i (PRBS7) -> channel i -> RX
 //                 data lane i
-//       TxClkQ -> TX clock lane -> clock channel -> RX clock lane -> RX tree
-//                 arm i -> RX data lane i's sampling clock
+//       TxClkQ -> TX clock lane -> clock channel -> RX clock lane -> RX
+//                 clock gate -> RX tree arm i -> RX data lane i's sampling
+//                 clock
 //
 // Each run draws, from its seed, per data lane i:
 //   - the TX and RX tree arms' skew: N(0, 0.3 ps), clipped to +/-0.5 ps (a
@@ -834,8 +835,8 @@ endmodule
 }
 
 // Wired as on the chip: `ClockingTile`'s clock path, 16 TX data lanes and the
-// TX clock lane, the RX clock lane and 16 RX data lanes, through the bench's
-// clock tree arms and channels.
+// TX clock lane, the RX clock lane with the RX clock gate and 16 RX data
+// lanes, through the bench's clock tree arms and channels.
 class SixteenLaneLinkHarness(r: LinkRate, run: MultiLaneRun) extends RawModule {
   implicit val includeDefaultModels: Boolean = true
   val nl = 16
@@ -847,6 +848,7 @@ class SixteenLaneLinkHarness(r: LinkRate, run: MultiLaneRun) extends RawModule {
   val txC = Module(new VerilogTxLane)
   val rxD = Seq.fill(nl)(Module(new VerilogRxDataLane))
   val rxC = Module(new VerilogRxClkLane)
+  val rxGate = Module(new ClkSyncGateRst)
   val s = r.settings
   val pllParams: Map[String, chisel3.experimental.Param] =
     if (run.pllPn)
@@ -946,8 +948,11 @@ class SixteenLaneLinkHarness(r: LinkRate, run: MultiLaneRun) extends RawModule {
   rxC.io.D2D_RX := bench.rxDinC
   rxC.io.CLK_IN_RX := false.B.asClock
   rxC.io.Dctrl := 0.U
-  rxC.io.clk_gate_en := bench.rxClkGateEn
-  bench.rxClkOut := rxC.io.clkout
+  // The RX clock gate, on the TX gate's reset as on the chip.
+  rxGate.io.clk_in := rxC.io.CLK_OUT
+  rxGate.io.enable := bench.rxClkGateEn
+  rxGate.io.rst := bench.gateRst
+  bench.rxClkOut := rxGate.io.clk_gated
   for ((rx, i) <- rxD.zipWithIndex) {
     rx.io.D2D_RX := bench.rxDinD(i)
     rx.io.CLK_IN_RX := bench.rxLaneClk(i).asClock

@@ -121,7 +121,7 @@ their bumps as pins, and everything else on those tiles stays in the interface.
 A bench wires two tiles together by handing the same `wire` to both, rather than
 by assigning one interface member to another.
 
-The blackbox shims (`TX_EDIT4_DCC`, `RX_EDIT_DCC`, `rx_clock_lane`,
+The blackbox shims (`TX_EDIT4_DCC`, `RX_EDIT_DCC`, `RX_CKP`,
 `sb_driver`) are
 the exception and cannot be fixed: their ports are `Bool()` on the Chisel side,
 so a design emitted from Chisel digitizes its bumps at the tile boundary no

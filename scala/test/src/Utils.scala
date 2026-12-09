@@ -337,7 +337,9 @@ ${
           // the AMS model of each cell is used instead.
           val defaultModels = Seq(
             "ucie_clk_dist_network.sv",
-            "ucie_clk_div4.v",
+            "clk_sync_gate_rst.v",
+            "Divider16_TX.v",
+            "Divider16_RX.v",
             "mux16to1.v",
             "pll8g_top.v",
             "pll12g_top.v",

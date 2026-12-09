@@ -54,8 +54,9 @@ case class LinkRun(
 //   ref -> PLL -> main_clk_sel_core -> global delay line (TxClkQ only)
 //     -> global_delayline_gate -> clock tree arm
 //       data:  -> TX data lane (PRBS7)  -> channel -> RX data lane (samples)
-//       clock: -> TX clock lane (1010)  -> channel -> RX clock lane -> RX tree
-//                 arm -> the RX data lane's sampling clock
+//       clock: -> TX clock lane (1010)  -> channel -> RX clock lane -> RX
+//                 clock gate -> RX tree arm -> the RX data lane's sampling
+//                 clock
 //
 // Each run draws, from its seed:
 //   - the tree arms' skew, per lane: N(0, SIGMA), clipped to +/-0.5 ps, so no
@@ -694,8 +695,8 @@ endmodule
 }
 
 // Wired as on the chip: `ClockingTile`'s clock path, then one TX data lane and
-// the TX clock lane, the RX clock lane and one RX data lane, through the
-// bench's clock tree arms and channel.
+// the TX clock lane, the RX clock lane with the RX clock gate and one RX data
+// lane, through the bench's clock tree arms and channel.
 class OneLaneLinkHarness(r: LinkRate, run: LinkRun) extends RawModule {
   implicit val includeDefaultModels: Boolean = true
   val bench = Module(new OneLaneLinkBench(r, run))
@@ -706,6 +707,7 @@ class OneLaneLinkHarness(r: LinkRate, run: LinkRun) extends RawModule {
   val txC = Module(new VerilogTxLane)
   val rxD = Module(new VerilogRxDataLane)
   val rxC = Module(new VerilogRxClkLane)
+  val rxGate = Module(new ClkSyncGateRst)
   val s = r.settings
   // DCO phase noise on (the model's -113 dBc/Hz white at 100 MHz, -6 dBc/Hz
   // flicker at 10 kHz): common to the data and clock paths, so only what
@@ -819,8 +821,11 @@ class OneLaneLinkHarness(r: LinkRate, run: LinkRun) extends RawModule {
   rxC.io.D2D_RX := bench.rxDinC
   rxC.io.CLK_IN_RX := false.B.asClock
   rxC.io.Dctrl := 0.U
-  rxC.io.clk_gate_en := bench.rxClkGateEn
-  bench.rxClkOut := rxC.io.clkout
+  // The RX clock gate, on the TX gate's reset as on the chip.
+  rxGate.io.clk_in := rxC.io.CLK_OUT
+  rxGate.io.enable := bench.rxClkGateEn
+  rxGate.io.rst := bench.gateRst
+  bench.rxClkOut := rxGate.io.clk_gated
   rxD.io.D2D_RX := bench.rxDinD
   rxD.io.CLK_IN_RX := bench.rxLaneClk
   rxD.io.Dctrl := bench.rxDctrl

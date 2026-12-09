@@ -1,12 +1,13 @@
 package edu.berkeley.cs.uciedigital.phy.macros
 
 import chisel3._
+import chisel3.util.HasBlackBoxResource
 import org.chipsalliance.cde.config.Parameters
 import org.scalatest.funspec.AnyFunSpec
 
 import edu.berkeley.cs.uciedigital.Utils
 
-// Toggles `rx_clock_lane`'s gate enable at random times, with the clock
+// Toggles the RX clock gate's enable at random times, with the clock
 // running, parked low and parked high. No pulse may be cut short, and each
 // pulse must pass or block by the enable at the third rising edge before it:
 // three flops, then the clock gate cell. The model has no delays, so only the
@@ -88,30 +89,34 @@ class RxClkLaneGateStimulus extends ExtModule {
   )
 }
 
-class RxClkLaneGateHarness extends RawModule {
-  val lane = Module(new RxClkLane()(includeDefaultModels = true))
-  val stim = Module(new RxClkLaneGateStimulus)
-  lane.io.din := stim.clkin.asBool
-  lane.io.clkGateEn := stim.clk_gate_en
-  stim.clkout := lane.io.clkout
-  // The deserializer half is not under test: clocked off its own tap, as on
-  // the forwarded clock, its dividers held in reset.
-  lane.io.clk := lane.io.clkout
-  lane.io.rst := true.B.asAsyncReset
-  lane.io.ctl := 0.U.asTypeOf(lane.io.ctl)
-  lane.io.dcc := DccPinsIO.idle
+/** The delivered RX clock gate, `clk_sync_gate_rst`, which the lane clock
+  * network instantiates after the RX clock mux.
+  */
+class ClkSyncGateRst extends BlackBox with HasBlackBoxResource {
+  val io = IO(new Bundle {
+    val clk_in = Input(Clock())
+    val enable = Input(Bool())
+    // Active high, asynchronous.
+    val rst = Input(Bool())
+    val clk_gated = Output(Clock())
+  })
 
-  // Idle, for its model, which the clock lane's instantiates.
-  val dataLane = Module(new RxDataLane()(includeDefaultModels = true))
-  dataLane.io.din := false.B
-  dataLane.io.clk := false.B.asClock
-  dataLane.io.rst := true.B.asAsyncReset
-  dataLane.io.ctl := 0.U.asTypeOf(dataLane.io.ctl)
-  dataLane.io.dcc := DccPinsIO.idle
+  override val desiredName = "clk_sync_gate_rst"
+
+  addResource("/vsrc/clk_sync_gate_rst.v")
+}
+
+class RxClkLaneGateHarness extends RawModule {
+  val gate = Module(new ClkSyncGateRst)
+  val stim = Module(new RxClkLaneGateStimulus)
+  gate.io.clk_in := stim.clkin
+  gate.io.enable := stim.clk_gate_en
+  gate.io.rst := false.B
+  stim.clkout := gate.io.clk_gated
 }
 
 class RxClkLaneGateSpec extends AnyFunSpec {
-  describe("rx_clock_lane") {
+  describe("clk_sync_gate_rst") {
     it(
       "should gate the RX clock three edges after its enable, with no runt, using Xcelium"
     ) {

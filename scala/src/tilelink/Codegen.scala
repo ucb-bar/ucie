@@ -1489,14 +1489,13 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     )
   }
 
-  /** Stops or starts the recovered RX forwarded clock at the RX clock lanes.
-    * Off out of reset, like `clkEn`, so every sequence that receives turns it
-    * on.
+  /** Stops or starts the RX clock at the RX clock gate. Off out of reset, like
+    * `clkEn`, so every sequence that receives turns it on.
     *
-    * The gate is in the clock lanes, before the RX clock tree, so turning it
-    * off stops the clock to every RX lane. Everything on the RX divided clock
-    * also stops, including the reset synchronizer and the PHY side of the async
-    * queue. The receiver should be idle, not mid-burst, while it is off.
+    * The gate is after the RX clock mux, before the RX clock tree, so turning
+    * it off stops the clock to every RX lane. Everything on the RX divided
+    * clock also stops, including the reset synchronizer and the PHY side of the
+    * async queue. The receiver should be idle, not mid-burst, while it is off.
     */
   def formatSetRxClkEnFn(): String = {
     val body = new StringBuilder

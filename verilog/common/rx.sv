@@ -1,6 +1,6 @@
 `timescale 1ps/100fs
 
-// Shims matching the `RX_EDIT_DCC`, `rx_clock_lane` and `rx_termination`
+// Shims matching the `RX_EDIT_DCC`, `RX_CKP` and `RX_CKN`
 // blackboxes in `phy/macros/Rx.scala`, so a design emitted from Chisel can be simulated
 // against the tile models below. The port widths are fixed here rather than
 // taken from `constants.vams` because they have to track the Chisel side.
@@ -159,12 +159,12 @@ module RX_EDIT_DCC (
   );
 endmodule
 
-// The forwarded-clock RX tile, a stand-in on the Chisel side: the RX data
-// tile, with a tap on its front end's output, ahead of the deserializer,
-// leaving through a gate as `clkout`. The deserializer half is the data tile's
-// shim above. The tap is `rxclk_tile`, a second front end on the same bump
-// with its termination off, so the bump still sees one termination.
-module rx_clock_lane (
+// The forwarded-clock RX tile: the RX data tile, with a tap on its front
+// end's output, ahead of the deserializer, leaving as `CLK_OUT`. The
+// deserializer half is the data tile's shim above. The tap is `rxclk_tile`, a
+// second front end on the same bump with its termination off, so the bump
+// still sees one termination.
+module RX_CKP (
   input D2D_RX,
   input CLK_IN_RX,
   input RESET,
@@ -185,8 +185,7 @@ module rx_clock_lane (
   input cmp_swap_b,
   input cmp_clk,
   output cmp_q,
-  output clkout,
-  input clk_gate_en
+  output CLK_OUT
 );
   RX_EDIT_DCC lane (
     .D2D_RX(D2D_RX),
@@ -212,8 +211,7 @@ module rx_clock_lane (
   );
 
   rxclk_tile_intf intf();
-  assign intf.clk_gate_en = clk_gate_en;
-  assign clkout = intf.clkout;
+  assign CLK_OUT = intf.clkout;
   assign intf.zen = 1'b0;
   assign intf.zctl = '0;
   assign intf.vref_sel = VREF;
@@ -232,9 +230,9 @@ module rx_clock_lane (
   );
 endmodule
 
-// The N forwarded-clock bump's termination and ESD clamp, a stand-in on the
-// Chisel side: the RX tiles' termination, with nothing behind it.
-module rx_termination (
+// The N forwarded-clock bump's termination and ESD clamp: the RX tiles'
+// termination, with nothing behind it.
+module RX_CKN (
   input D2D_RX,
   input [5:0] RES_ON
 );
@@ -324,7 +322,7 @@ rx_afe afe(
     .vss(intf.vss)
 );
 
-// Resolved to a logic level before the replica, as the clock lane's gate
+// Resolved to a logic level before the replica, as the clock lane
 // resolves the clock before the tree, so that wherever a level's front end
 // hands over an analog output the two paths cross the same connect modules.
 logic dout_afe_dig;
@@ -388,12 +386,9 @@ endgenerate
 endmodule
 
 interface rxclk_tile_intf;
+    // The recovered clock, not gated: the RX clock gate is in the lane clock
+    // network.
     logic clkout;
-    // Active-high enable for the recovered clock leaving this lane. Low while
-    // the RX is not expected to receive: the lane stops handing a clock out,
-    // so the distribution tree behind it stops too and none of the data lanes
-    // are clocked.
-    logic clk_gate_en;
     logic zen;
     logic [`TERMINATION_CTL_BITS-1:0] zctl;
     logic a_en, a_pc, b_en, b_pc, sel_a;
@@ -406,22 +401,9 @@ module rxclk_tile(
     input clkin
 );
 
-// The recovered clock, before this lane's gate.
+// The recovered clock, resolved to a logic level.
 logic clkout_raw;
-
-// The gate, as in the TX gate (`global_delayline_gate`): three flops on this
-// clock synchronize the enable, and a clock gate cell (a latch open while the
-// clock is low, then an AND) driven by the third flop gates the clock. So a
-// change can't hand a runt to the tree and leave a lane's divider a count
-// out. It takes effect on the fourth rising edge after it, and only while
-// the clock runs.
-logic [2:0] en_sync = 3'b0;
-always @(posedge clkout_raw) en_sync <= {en_sync[1:0], intf.clk_gate_en};
-logic gate_en_latched = 1'b0;
-always @(*) begin
-    if (!clkout_raw) gate_en_latched = en_sync[2];
-end
-assign intf.clkout = clkout_raw & gate_en_latched;
+assign intf.clkout = clkout_raw;
 
 wire vref;
 

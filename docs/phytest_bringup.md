@@ -41,7 +41,7 @@ Iris repository.
 | **TX data clock** `TxClk` | Main clock ÷1, 2 or 4, then the TX gate. | `txClkDiv` (applied); gate `clkEn` | TX data, valid and track lanes; PhyTest's TX debug, loopback TX and loopback RX lanes; the global TX ÷16. |
 | **TX quadrature clock** `TxClkQ` | `TxClk` advanced by `txClkPhase` main-clock half-cycles, then the global delay line (a fixed delay plus 64 thermometer taps, under 2 ps each), then the TX gate. | `txClkPhase`, `clkPhaseSel` (applied); gate `clkEn` with `clkGateEdgeSel` (applied) | The two forwarded-clock TX lanes; the RX clock tree when `rxClkFromTxQ` = 1. |
 | **TX divided clock** `txDivClk` | `TxClk` ÷16. | Follows `TxClk` | TX word hand-off to the tiles; PHY end of every TX queue; TX underflow flags. |
-| **RX clock** | The partner's forwarded clock on `rxClkP` through the RX clock lane gate `rxClkEn`, or this die's `TxClkQ` when `rxClkFromTxQ` = 1. | `rxClkEn`, `rxClkFromTxQ` | Every RX tile, the P clock lane's deserializer included; the global RX ÷16. |
+| **RX clock** | The partner's forwarded clock on `rxClkP`, or this die's `TxClkQ` when `rxClkFromTxQ` = 1, then the RX gate `rxClkEn`. | `rxClkEn`, `rxClkFromTxQ` | Every RX tile, the P clock lane's deserializer included; the global RX ÷16. |
 | **RX divided clock** `rxDivClk` | RX clock ÷16. | Follows the RX clock | RX word hand-off; PHY end of every RX queue; RX overflow flags. |
 | **RX sideband clock** | The partner's `sbTxClk` on the `sbRxClk` bump. | n/a | Every sideband deserializer. |
 | **Reference clock** `refClk` | 100 MHz bump. | n/a | Both PLLs (×80, ×120). Needed only when a PLL is used. |
@@ -82,7 +82,7 @@ UCIe port has its own seven, PLLs included.
   (`Dbias`) and PLL8's `Dcoarse` have registers (section 4.0). They reset to placeholders until
   the PLL designer gives nominal values: zero, with `Dbias` at mid-scale. `Dbias` = 0 leaves an
   enabled PLL off.
-- The RX clock lane cell must synchronize its gate enable, as its model does (below).
+- The RX gate cell must synchronize its enable, as its model does (below).
 - The PLL's digital loop reset comes from the chip clock. Check that the PLL synchronizes it to
   `refClk`.
 
@@ -119,10 +119,11 @@ UCIe port has its own seven, PLLs included.
     On silicon, pick a delay code where the rule and the first edge agree.
 - **PHY test and sideband gates (`phyTestClkEn`, `sbClkEn`).** Safe to write at any time. A change
   takes effect 3–4 periods of that clock later, and only while it runs.
-- **RX clock lane gate (`rxClkEn`).** In the clock lane cell, built like the TX gate: three flops
-  on the RX clock synchronize the enable, then a clock gate cell. Safe to write at any time. A
-  change takes effect on the fourth RX clock edge after it, and only while the RX clock runs. With
-  the partner's clock parked, a write waits for its next edges: the first three pass at the old
+- **RX gate (`rxClkEn`).** A cell of its own (`clk_sync_gate_rst`) in the lane clock network,
+  after the `rxClkFromTxQ` mux, so it gates whichever clock the mux picks. Built like the TX gate:
+  three flops on the RX clock synchronize the enable, then a clock gate cell. Safe to write at any
+  time. A change takes effect on the fourth RX clock edge after it, and only while the RX clock
+  runs. With that clock parked, a write waits for its next edges: the first three pass at the old
   setting.
 
 The muxes before the gates are **not** glitch-free. Change a source only with the gate shut. The

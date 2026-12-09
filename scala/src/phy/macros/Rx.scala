@@ -160,12 +160,9 @@ class VerilogRxDataLane(implicit includeDefaultModels: Boolean = false)
 class RxClkLaneIO extends RxDataLaneIO {
 
   /** The forwarded clock, tapped after the front end and before the
-    * deserializer, through the lane's gate.
+    * deserializer. Not gated: the RX clock gate is in the lane clock network.
     */
   val clkout = Output(Clock())
-
-  /** The gate's enable, asynchronous: low holds `clkout` low. */
-  val clkGateEn = Input(Bool())
 }
 
 /** The P forwarded-clock RX tile: an RX data tile with a tap on its front end's
@@ -175,9 +172,6 @@ class RxClkLaneIO extends RxDataLaneIO {
   * network, whose root picks this tap or the TX quadrature clock. So with the
   * TX clock picked, the lane samples the forwarded clock as data, and software
   * can check from its words that a forwarded clock arrives at all.
-  *
-  * A stand-in until its cell is delivered: the data tile's pins, plus the tap
-  * and its gate.
   */
 class RxClkLane(implicit includeDefaultModels: Boolean = false)
     extends RawModule {
@@ -185,19 +179,17 @@ class RxClkLane(implicit includeDefaultModels: Boolean = false)
 
   val verilogBlackBox = Module(new VerilogRxClkLane)
   RxDataLane.connect(io, verilogBlackBox.io)
-  io.clkout := verilogBlackBox.io.clkout
-  verilogBlackBox.io.clk_gate_en := io.clkGateEn
+  io.clkout := verilogBlackBox.io.CLK_OUT
 }
 
 /** The forwarded-clock RX tile's pins: the data tile's, under the same names,
-  * and the tap with its gate's enable.
+  * and the tap.
   */
 class RxClkTilePins extends RxTilePins {
-  val clkout = Output(Clock())
-  val clk_gate_en = Input(Bool())
+  val CLK_OUT = Output(Clock())
 }
 
-/** The forwarded-clock RX tile's stand-in, `rx_clock_lane`.
+/** The delivered forwarded-clock RX tile, `RX_CKP`.
   *
   * Its model instantiates the data tile's, `RX_EDIT_DCC`, which only
   * [[VerilogRxDataLane]] adds: firtool rejects a second copy of that file. So a
@@ -209,18 +201,17 @@ class VerilogRxClkLane(implicit includeDefaultModels: Boolean = false)
     with HasBlackBoxResource {
   val io = IO(new RxClkTilePins)
 
-  override val desiredName = "rx_clock_lane"
+  override val desiredName = "RX_CKP"
 
   if (includeDefaultModels) {
-    addResource("/vsrc/rx_clock_lane.v")
+    addResource("/vsrc/RX_CKP.v")
   }
 }
 
-/** The N forwarded-clock bump's termination and ESD clamp, `rx_termination`,
-  * and nothing else: only the P lane carries the forwarded clock on, so the N
-  * bump is just loaded like a lane. `RES_ON` enables its termination legs to
-  * VSS, as on an RX tile. A stand-in until its cell is delivered; the physical
-  * flow connects the supplies.
+/** The N forwarded-clock bump's termination and ESD clamp, the delivered
+  * `RX_CKN`, and nothing else: only the P lane carries the forwarded clock on,
+  * so the N bump is just loaded like a lane. `RES_ON` enables its termination
+  * legs to VSS, as on an RX tile. The physical flow connects the supplies.
   */
 class RxTermination(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
@@ -234,9 +225,9 @@ class RxTermination(implicit includeDefaultModels: Boolean = false)
     val RES_ON = Input(Bits(RxDataLane.TerminationBits.W))
   })
 
-  override val desiredName = "rx_termination"
+  override val desiredName = "RX_CKN"
 
   if (includeDefaultModels) {
-    addResource("/vsrc/rx_termination.v")
+    addResource("/vsrc/RX_CKN.v")
   }
 }

@@ -586,23 +586,35 @@ class RstSync(implicit includeDefaultModels: Boolean = true)
   }
 }
 
-class ClkDiv4IO extends Bundle {
-  val clk = Input(Clock())
-  val resetb = Input(AsyncReset())
-  val clkout_0 = Output(Clock())
-  val clkout_1 = Output(Clock())
-  val clkout_2 = Output(Clock())
-  val clkout_3 = Output(Clock())
+class Divider16IO extends Bundle {
+  val CLK_Single = Input(Clock())
+  // Active high, asynchronous.
+  val RESET = Input(AsyncReset())
+  val CLK16 = Output(Clock())
 }
 
-class ClkDiv4(implicit includeDefaultModels: Boolean = false)
+// The delivered divide-by-16 on the TX clocks.
+class Divider16Tx(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
-  val io = IO(new ClkDiv4IO)
+  val io = IO(new Divider16IO)
 
-  override val desiredName = "ucie_clk_div4"
+  override val desiredName = "Divider16_TX"
 
   if (includeDefaultModels) {
-    addResource("/vsrc/ucie_clk_div4.v")
+    addResource("/vsrc/Divider16_TX.v")
+  }
+}
+
+// The delivered divide-by-16 on the RX clock.
+class Divider16Rx(implicit includeDefaultModels: Boolean = false)
+    extends BlackBox
+    with HasBlackBoxResource {
+  val io = IO(new Divider16IO)
+
+  override val desiredName = "Divider16_RX"
+
+  if (includeDefaultModels) {
+    addResource("/vsrc/Divider16_RX.v")
   }
 }
