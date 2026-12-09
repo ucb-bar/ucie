@@ -1674,7 +1674,7 @@ localparam int N_PKTS = 4;
 localparam int MAX_UNITS = 48;
 // The global delay and gate edge select that centre the forwarded clock on the
 // data at 16 GT/s (`Codegen.digitalGlobalDelayTaps`, `digitalClkGateEdgeSel`).
-localparam int CENTRED_TAPS = 10;
+localparam int CENTRED_TAPS = 46;
 localparam int CENTRED_EDGE_SEL = 1;
 localparam string HANDOFFS [3] = '{"default handoff", "TX backup handoff", "RX backup handoff"};
 
@@ -2018,7 +2018,7 @@ end
 localparam int N_PKTS = 8;
 // The global delay and gate edge select that centre the forwarded clock on the
 // data at 16 GT/s (`Codegen.digitalGlobalDelayTaps`, `digitalClkGateEdgeSel`).
-localparam int CENTRED_TAPS = 10;
+localparam int CENTRED_TAPS = 46;
 localparam int CENTRED_EDGE_SEL = 1;
 
 task automatic wait_idle_words();
@@ -2316,7 +2316,7 @@ localparam int N_PKTS = 24;
 // The global delay and gate edge select that centre the forwarded clock on the
 // data at 16 GT/s, `PT_CENTRED_DELAY_TAPS` and `PT_CENTRED_EDGE_SEL` in the
 // program.
-localparam int CENTRED_TAPS = 10;
+localparam int CENTRED_TAPS = 46;
 localparam int CENTRED_EDGE_SEL = 1;
 
 task automatic arm(input int n);

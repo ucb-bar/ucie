@@ -243,10 +243,16 @@ fi
     // for VCS: some behavioral models use SystemVerilog in a `.v` file, such
     // as the `timeunit` in `main_clk_sel_core.v`. Not `-sv`, which would also
     // treat the `.vams` models and their disciplines as SystemVerilog.
+    //
+    // The console copy of the output drops unprintable bytes; the logs keep
+    // them. Xcelium's AMS activity statistics can print raw memory for an
+    // instance name, and an escape byte there crashed Mill's log prefixer,
+    // which then stopped reading and hung the test after it passed.
     os.write.over(
       path,
       s"""#!/bin/bash
 set -ex -o pipefail
+printable() { LC_ALL=C sed -u 's/[^[:print:][:blank:]]//g'; }
 xrun \\
   -allowredefinition \\
   -dmsaoi \\
@@ -266,7 +272,7 @@ xrun \\
 ${
           if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""
         }  -f ${sourceFilesList.toString} \\
-  > >(tee -a xrun.out) 2> >(tee -a xrun.err >&2)
+  > >(tee -a xrun.out | printable) 2> >(tee -a xrun.err | printable >&2)
 """
     )
     path.toIO.setExecutable(true)
@@ -341,7 +347,6 @@ ${
             "phytest_div_core.v",
             "sb_div_core.v",
             "clock_receiver_v2.v",
-            "IO_ESD.v",
             "sb_receiver.v",
             "ucie_rst_sync.v",
             // The lane tiles' duty-cycle corrector, which the shims in

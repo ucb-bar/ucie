@@ -341,14 +341,14 @@ object Codegen {
     *
     * Sized for the reset clocking: main clock on the 8 GHz bypass pin, TX
     * division /1, so a 125 ps period and a 62.5 ps UI. The behavioral delay
-    * line is 820 ps plus 1.6 ps per tap, so at 10 taps TxClkQ trails TxClk by
-    * 86 ps, modulo the period. With the edge select, each forwarded clock edge
-    * then leaves 39 ps ahead of its UI. The RX tile clocks its samplers 70 ps
-    * after its clock pin (its delay line at 0 taps, then its clock buffers), so
-    * the edge samples the UI 31 ps in. A part brought up at a different rate
-    * needs its own value.
+    * line is 825 ps plus 1.6 ps per tap and inverts, which adds half a period,
+    * so at 46 taps TxClkQ trails TxClk by 86 ps, modulo the period. With the
+    * edge select, each forwarded clock edge then leaves 39 ps ahead of its UI.
+    * The RX tile clocks its samplers 70 ps after its clock pin (its delay line
+    * at 0 taps, then its clock buffers), so the edge samples the UI 31 ps in. A
+    * part brought up at a different rate needs its own value.
     */
-  val digitalGlobalDelayTaps: Int = 10
+  val digitalGlobalDelayTaps: Int = 46
 
   /** `clkGateEdgeSel` for [[digitalGlobalDelayTaps]]. With TxClkQ over half a
     * period behind TxClk, 1 starts each TxClkQ pulse with the TxClk pulse after

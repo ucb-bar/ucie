@@ -586,23 +586,6 @@ class RstSync(implicit includeDefaultModels: Boolean = true)
   }
 }
 
-// Pad ESD clamp: back-to-back diodes from the protected net to each supply.
-// `IO_signal` is a bidirectional pin on the IP; the digital side only needs to
-// attach the net, so it is declared as an input here.
-class Esd(implicit includeDefaultModels: Boolean = false)
-    extends BlackBox
-    with HasBlackBoxResource {
-  val io = IO(new Bundle {
-    val IO_signal = Input(Bool())
-  })
-
-  override val desiredName = "IO_ESD"
-
-  if (includeDefaultModels) {
-    addResource("/vsrc/IO_ESD.v")
-  }
-}
-
 class ClkDiv4IO extends Bundle {
   val clk = Input(Clock())
   val resetb = Input(AsyncReset())
