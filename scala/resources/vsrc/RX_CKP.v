@@ -15,7 +15,7 @@
 // RES_ON bit is high (termination to VSS), else x, as in RX_EDIT_DCC.v.
 //
 // T_CKOUT default 19 ps: D2D_RX to the front end's output, measured on the post-layout RX lane
-// (StarRC SPF, TT 0.75 V 27C, 24 Gb/s PRBS31 from the TX through the channel). The path to
+// (TT 0.75 V 27C, 24 Gb/s PRBS31 from the TX through the channel). The path to
 // CLK_OUT has the same number of stages after OUT as the path to OUTP. The CLK_OUT buffer itself
 // was not simulated, and its delay depends on the load on CLK_OUT. Other corners: SS 0.675 V
 // 125C 26 ps, SS -40C 29 ps, FF 0.825 V -40C 16 ps, FF 125C 17 ps.

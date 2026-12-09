@@ -8,11 +8,10 @@
 //           (Clock_Buffer_Diff_Edit2 on CLK_IN/CLK_INB and the INV3/INV6 instances on the divider
 //           outputs are loads with unused outputs; they only set the delays below)
 //
-// All numbers are POST-LAYOUT: Spectre with the StarRC SPF
-// extracted_netlists/UCIE_RX_CJ/Divider16_RX/Divider16_RX_typical.spf (LVS CORRECT, 2026-12-07),
-// TT, 0.75 V, 27 C, 12 GHz and 16 GHz input, no load on CLK16 beyond the dummy inverters in the
-// cell, which mimic the real load. Layout parasitics roughly double every delay compared with
-// the schematic (schematic values in brackets).
+// All numbers are POST-LAYOUT: Spectre on the extracted netlist, TT, 0.75 V, 27 C, 12 GHz and
+// 16 GHz input, no load on CLK16 beyond the dummy inverters in the cell, which mimic the real
+// load. Layout parasitics roughly double every delay compared with the schematic (schematic
+// values in brackets).
 //
 // Intended start-up: CLK_Single is gated (parked at 0 or at VDD), a RESET pulse 0 -> 1 -> 0 is
 // applied, then the clock starts. CLK16 rises 143.1 ps (12 GHz) / 142.6 ps (16 GHz) [70.6] after
