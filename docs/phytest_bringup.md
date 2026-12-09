@@ -106,9 +106,9 @@ UCIe port has its own seven, PLLs included.
     clock-to-output is close to the flop's. Each race is the flops' setup plus hold wide.
   - **Rule:** set it to 1 when the lag is within a quarter period of 0's race, and 0 otherwise. The
     chosen race is then a quarter period away, less half its width.
-  - The lag is the delay line's fixed delay plus taps × the tap delay, minus `txClkPhase`
-    main-clock half periods, plus the difference between the cell's two paths, modulo the TX clock
-    period. At ÷1 the taps alone span most of a period at 8 GHz, across both races.
+  - The lag is the delay line's fixed delay plus taps × the tap delay, plus half a TX clock period
+    (the line inverts), minus `txClkPhase` main-clock half periods, plus the difference between the
+    cell's two paths, modulo the TX clock period. At ÷1 the taps alone span most of a period at 8 GHz, across both races.
   - It is applied with the delay code and phase (section 1.4). It matters only when the gate opens
     or shuts. Reset is 0.
   - **It also picks which TxClk pulse TxClkQ starts with**, so it moves the forwarded clock a whole
@@ -769,16 +769,16 @@ Two meter windows after the apply, check:
   table).
 
 **Nominal starting phases** put the forwarded clock half a UI from the data at the RX samplers in
-the behavioral model, ignoring clock-tree/replica mismatch. The lag is the line's fixed delay (820 ps)
-plus taps × the tap delay (1.6 ps), minus `txClkPhase` × 62.5 ps, plus the RX tile's 70 ps from its
-clock pin to its samplers (its delay line at 0 taps, then its clock buffers). Sweep for the real
-optimum (step 9).
+the behavioral model, ignoring clock-tree/replica mismatch. The lag is the line's fixed delay (825 ps)
+plus taps × the tap delay (1.6 ps), plus half a TX clock period (the line inverts), minus
+`txClkPhase` × 62.5 ps, plus the RX tile's 70 ps from its clock pin to its samplers (its delay line
+at 0 taps, then its clock buffers). Sweep for the real optimum (step 9).
 
 | Rate (8 GHz main) | `txClkPhase` | Global delay taps | Lag, modulo a UI |
 |---|---|---|---|
-| ÷4, 4 GT/s | 1 | 30 | ≈ 125 ps = UI/2 |
-| ÷2, 8 GT/s | 0 | 30 | ≈ 63 ps = UI/2 |
-| ÷1, 16 GT/s | 0 | 10 | ≈ 31 ps = UI/2; `Codegen.digitalGlobalDelayTaps`. Set `clkGateEdgeSel` = 1 first (`Codegen.digitalClkGateEdgeSel`) so a gated clock's first edge samples a burst's first UI (section 8.2). |
+| ÷4, 4 GT/s | 1 | 30 | ≈ 130 ps ≈ UI/2 |
+| ÷2, 8 GT/s | 0 | 30 | ≈ 68 ps ≈ UI/2 |
+| ÷1, 16 GT/s | 0 | 46 | ≈ 31 ps = UI/2; `Codegen.digitalGlobalDelayTaps`. Set `clkGateEdgeSel` = 1 first (`Codegen.digitalClkGateEdgeSel`) so a gated clock's first edge samples a burst's first UI (section 8.2). |
 
 Don't start ÷1 at the reset delay: 64 taps with phase 0 sits close to a data edge.
 
@@ -952,7 +952,7 @@ and gated versus live delay changes.
   2. Arm `UCIE_RX_CAPTURE_MODE` = error, with `rxTriggerLaneMask` excluding unused lanes.
   3. Read counters under `UCIE_RX_PAUSE_COUNTERS`.
   4. At the end, check both FIFO flags, `UCIE_RX_LANE_ERRORED` and `UCIE_PLL_LOCK_LOST`.
-- **Scale-up.** Go to ÷2, then ÷1 (start at step 5's 10 taps, with `clkGateEdgeSel` = 1), then
+- **Scale-up.** Go to ÷2, then ÷1 (start at step 5's 46 taps, with `clkGateEdgeSel` = 1), then
   PLL12 and X2. Before each, raise the PHY test clock above the new packet clock.
 
 ### Step 10: the sideband
@@ -1452,7 +1452,7 @@ tracking drift in continuous mode.
 
 Measured in simulation (TileLinkSpec's latency test). Setup: the delivered tile models
 (limitation 17) at 16 GT/s, looped back with no channel delay; forwarded clock centred on the data
-(global delay 10 taps, `clkGateEdgeSel` = 1); gated bursts with no preamble, as in UCIe. The
+(global delay 46 taps, `clkGateEdgeSel` = 1); gated bursts with no preamble, as in UCIe. The
 analog lanes add their own delays.
 
 ### 8.1 Latency
@@ -1501,7 +1501,7 @@ best and 94 UI at worst. The postamble starts right after the burst's last word.
 - **Centre the forwarded clock before gating it.** With no preamble, the first edge after the gate
   opens must sample the burst's first UI. A clock more than a UI behind the data, modulo the TX
   period, samples the next UI instead, and every burst loses its first UI. At 16 GT/s the centred
-  setting is 10 taps with `clkGateEdgeSel` = 1 (step 5). A preamble (`UCIE_TX_CLK_PREAMBLE`, in
+  setting is 46 taps with `clkGateEdgeSel` = 1 (step 5). A preamble (`UCIE_TX_CLK_PREAMBLE`, in
   packets) hides this. UCIe has none, and the register resets to 0.
 - **Use a whole number of packets.** A partial packet moves the RX word boundary by the postamble
   mod 32 UI, and PhyTest's RX doesn't re-frame (section 7). One packet (32 UI, the reset value) is
