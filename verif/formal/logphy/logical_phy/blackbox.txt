@@ -1,0 +1,8 @@
+# Blocks whose own targets prove them. The checker assumes what it needs from
+# them.
+LinkTrainingSM
+RDIController
+Trainer
+LogPhySidebandChannel
+MainbandTxDomain
+MainbandRxDomain

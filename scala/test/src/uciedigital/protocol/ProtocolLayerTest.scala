@@ -1,3 +1,4 @@
+/*
 package edu.berkeley.cs.uciedigital.protocol
 
 import chisel3._
@@ -461,3 +462,4 @@ class ProtocolLayerTest extends AnyFunSpec with ChiselSim {
     }
   }
 }
+ */

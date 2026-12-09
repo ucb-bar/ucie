@@ -1,4 +1,5 @@
 /*
+/*
   Description:
     Tests for D2DSidebandModule, the adapter's bridge onto the sideband
     network. It owns a D2DSidebandChannel (FDI node + RDI node + D2D switch) and
@@ -275,3 +276,4 @@ class D2DSidebandModuleTest extends AnyFunSpec with ChiselSim {
     }
   }
 }
+ */

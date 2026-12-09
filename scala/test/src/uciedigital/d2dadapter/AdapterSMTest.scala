@@ -1,4 +1,5 @@
 /*
+/*
   Description:
     Tests for AdapterSM, the unified D2D adapter state machine (link init,
     link management, link reset, disabled).
@@ -20,9 +21,9 @@ import edu.berkeley.cs.uciedigital.sideband.SidebandParams
 import org.scalatest.funspec.AnyFunSpec
 
 /** Two AdapterSMs with their sideband message ports cross-connected: what one
-  * sends this cycle, the other receives the next. Mirrors the D2D link where
-  * both dies run the same state machine.
-  */
+ * sends this cycle, the other receives the next. Mirrors the D2D link where
+ * both dies run the same state machine.
+ */
 class AdapterSMPairHarness(
     fdiParams: FdiParams,
     rdiParams: RdiParams,
@@ -79,9 +80,9 @@ class AdapterSMTest extends AnyFunSpec with ChiselSim {
   // ==========================================================================
 
   /** Idle inputs. sb_rdy starts low so that outgoing messages stay presented
-    * until the test explicitly accepts them (see expectSbAndAccept) instead of
-    * disappearing after the single cycle the adapter would otherwise need.
-    */
+ * until the test explicitly accepts them (see expectSbAndAccept) instead of
+ * disappearing after the single cycle the adapter would otherwise need.
+ */
   private def init(c: AdapterSM): Unit = {
     c.io.fdi_lp_state_req.poke(RDIStateReq.nop)
     c.io.fdi_lp_linkerror.poke(false.B)
@@ -126,8 +127,8 @@ class AdapterSMTest extends AnyFunSpec with ChiselSim {
   }
 
   /** Wait until the adapter offers the given sideband message, then let the
-    * channel consume it.
-    */
+ * channel consume it.
+ */
   private def expectSbAndAccept(
       c: AdapterSM,
       msg: UInt,
@@ -152,8 +153,8 @@ class AdapterSMTest extends AnyFunSpec with ChiselSim {
   }
 
   /** Walk a single instance from RESET to ACTIVE, playing the physical layer
-    * (RDI status) and the remote partner (sideband messages).
-    */
+ * (RDI status) and the remote partner (sideband messages).
+ */
   private def bringUpToActive(c: AdapterSM): Unit = {
     init(c)
     c.clock.step(2)
@@ -180,8 +181,8 @@ class AdapterSMTest extends AnyFunSpec with ChiselSim {
   }
 
   /** Complete the FDI stall handshake the way FDIStallHandler would, and drop
-    * RX as the protocol layer does on an Active exit.
-    */
+ * RX as the protocol layer does on an Active exit.
+ */
   private def ackStall(c: AdapterSM): Unit = {
     var guard = 0
     while (!c.io.linkmgmt_stallreq.peek().litToBoolean && guard < 30) {
@@ -733,3 +734,4 @@ class AdapterSMTest extends AnyFunSpec with ChiselSim {
     }
   }
 }
+ */

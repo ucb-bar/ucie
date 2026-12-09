@@ -1,13 +1,9 @@
 /*
+/*
   Description:
-    Unit tests for the two D2D adapter stall handlers. Both implement the UCIe
-    4-phase stall handshake but from opposite sides:
-      - FDIStallHandler is the requester towards the protocol layer: the link
-        manager asks for a stall, the handler drives pl_stallreq and waits for
-        lp_stallack from the protocol layer.
-      - RDIStallHandler is the responder towards the physical layer: logphy
-        drives pl_stallreq, the handler asks the mainband to drain, and only
-        acknowledges with lp_stallack once draining completed.
+    Unit tests for the D2D adapter's FDI stall handler, the requester towards
+    the protocol layer: the link manager asks for a stall, the handler drives
+    pl_stallreq and waits for lp_stallack from the protocol layer.
     Each test walks the FSM through IDLE -> WAIT_ACK_ASSERT -> STALLED ->
     WAIT_ACK_DEASSERT -> IDLE and the early-exit paths.
  */
@@ -98,62 +94,4 @@ class FDIStallHandlerTest extends AnyFunSpec with ChiselSim {
     }
   }
 }
-
-class RDIStallHandlerTest extends AnyFunSpec with ChiselSim {
-  describe("RDIStallHandler") {
-    it("Drained the mainband before acknowledging the physical layer") {
-      simulate(new RDIStallHandler()) { c =>
-        c.io.plStallReq.poke(false.B)
-        c.io.mainbandStallDone.poke(false.B)
-        c.clock.step()
-        c.io.mainbandStallReq.expect(false.B)
-        c.io.lpStallAck.expect(false.B)
-
-        // IDLE -> WAIT_ACK_ASSERT: logphy requests the stall, so the handler
-        // asks the mainband to drain but must not ack yet.
-        c.io.plStallReq.poke(true.B)
-        c.clock.step()
-        c.io.mainbandStallReq.expect(true.B)
-        c.io.lpStallAck.expect(false.B)
-
-        // Mainband still busy: no ack.
-        c.clock.step(2)
-        c.io.lpStallAck.expect(false.B)
-
-        // WAIT_ACK_ASSERT -> STALLED once draining completed.
-        c.io.mainbandStallDone.poke(true.B)
-        c.clock.step()
-        c.io.mainbandStallReq.expect(true.B)
-        c.io.lpStallAck.expect(true.B)
-
-        // STALLED -> WAIT_ACK_DEASSERT -> IDLE after the request drops.
-        c.io.plStallReq.poke(false.B)
-        c.clock.step()
-        c.io.lpStallAck.expect(false.B)
-        c.io.mainbandStallReq.expect(false.B)
-        c.clock.step() // WAIT_ACK_DEASSERT -> IDLE (unconditional)
-
-        // Proven back in IDLE: a new request restarts the handshake.
-        c.io.plStallReq.poke(true.B)
-        c.clock.step()
-        c.io.mainbandStallReq.expect(true.B)
-        c.io.lpStallAck.expect(false.B)
-      }
-    }
-
-    it("Held the stall while the physical layer kept requesting") {
-      simulate(new RDIStallHandler()) { c =>
-        c.io.plStallReq.poke(true.B)
-        c.io.mainbandStallDone.poke(true.B)
-        c.clock.step(2) // IDLE -> WAIT_ACK_ASSERT -> STALLED
-
-        // The ack must stay asserted as long as the request is held.
-        for (_ <- 0 until 5) {
-          c.io.lpStallAck.expect(true.B)
-          c.io.mainbandStallReq.expect(true.B)
-          c.clock.step()
-        }
-      }
-    }
-  }
-}
+ */

@@ -1,0 +1,2 @@
+interfaces/LtsmToScramblerReset_props.sv
+logphy/mainband/scrambler_reset_crossing/ScramblerResetCrossing_checker.sv

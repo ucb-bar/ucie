@@ -1,0 +1,5 @@
+interfaces/TxDomainToClock_props.sv
+interfaces/AdapterToRdiTx_props.sv
+interfaces/TxDomainToController_props.sv
+interfaces/MainbandClockWaveform_props.sv
+logphy/mainband/mainband_tx_domain_training/MainbandTxDomainTraining_checker.sv

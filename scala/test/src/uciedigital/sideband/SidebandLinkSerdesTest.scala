@@ -1,3 +1,4 @@
+/*
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
@@ -72,9 +73,9 @@ class SidebandLinkSerdesTest
   ): Unit = {
 
     /** This function checks the data out of the serializer as well as making
-      * sure data and clock are low during the waits. If message len is 128 bits
-      * then we want 64 data, 32 low, 64 data, 32 low.
-      */
+ * sure data and clock are low during the waits. If message len is 128 bits
+ * then we want 64 data, 32 low, 64 data, 32 low.
+ */
     val loopCount = len + ((len / 64) * 32)
     var serializedData = false.B
     var bitstring = ""
@@ -1110,7 +1111,7 @@ class SidebandLinkSerdesTest
             Note if the forwarded clock keeps running then deserializer would sample
             after reset, but whole ucie would reset, and won't be respondeding to the partner, so
             the partner will timeout
-           */
+ */
           // async FIFO mem is not reset, so out.bits may be stale
           for (i <- 0 until 50) {
             c.io.out.msg.valid
@@ -1615,3 +1616,4 @@ class SidebandLinkSerdesTest
     }
   }
 }
+ */

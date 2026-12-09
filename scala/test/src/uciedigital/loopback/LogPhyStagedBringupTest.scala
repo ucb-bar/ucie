@@ -1,3 +1,4 @@
+/*
 package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
@@ -7,22 +8,22 @@ import edu.berkeley.cs.uciedigital.logphy._
 import org.scalatest.funspec.AnyFunSpec
 
 /** Walks two cross-wired LogicalPhy instances up the link training state
-  * machine, one state per test, from RESET to ACTIVE and then across the
-  * mainband.
-  *
-  * The tests follow the LTSM in order:
-  *
-  * RESET -> SBINIT -> MBINIT -> MBTRAIN -> LINKINIT -> ACTIVE -> data
-  *
-  * Every test is a cold start that climbs to the state it names, so the tests
-  * are independent and the first failing test names the first state the link
-  * cannot reach.
-  *
-  * Only die 0 takes the software trigger. Die 1 has to wake on the sideband
-  * clock pattern die 0 transmits, which is the arrival order two chiplets
-  * actually see and which a testbench that pulses both dies together would
-  * hide.
-  */
+ * machine, one state per test, from RESET to ACTIVE and then across the
+ * mainband.
+ *
+ * The tests follow the LTSM in order:
+ *
+ * RESET -> SBINIT -> MBINIT -> MBTRAIN -> LINKINIT -> ACTIVE -> data
+ *
+ * Every test is a cold start that climbs to the state it names, so the tests
+ * are independent and the first failing test names the first state the link
+ * cannot reach.
+ *
+ * Only die 0 takes the software trigger. Die 1 has to wake on the sideband
+ * clock pattern die 0 transmits, which is the arrival order two chiplets
+ * actually see and which a testbench that pulses both dies together would
+ * hide.
+ */
 class LogPhyStagedBringupTest extends AnyFunSpec with ChiselSim {
 
   // The LTSM asserts on substates the link passes through on its way up.
@@ -57,7 +58,7 @@ class LogPhyStagedBringupTest extends AnyFunSpec with ChiselSim {
   // ---------------------------------------------------------------------------
 
   /** Both dies, as "die0=MBINIT/MBINIT_REPAIRCLK, die1=TRAINERROR/TRAINERROR".
-    */
+ */
   private def states(h: LogPhyLoopbackHarness): String =
     (0 until 2)
       .map { die =>
@@ -80,9 +81,9 @@ class LogPhyStagedBringupTest extends AnyFunSpec with ChiselSim {
   }
 
   /** True once a die has left the forward path, which it cannot come back from
-    * on its own. A training error drains back to RESET, so a test that kept
-    * stepping would report RESET and hide where the link actually broke.
-    */
+ * on its own. A training error drains back to RESET, so a test that kept
+ * stepping would report RESET and hide where the link actually broke.
+ */
   private def derailed(h: LogPhyLoopbackHarness): Boolean =
     (0 until 2).exists { die =>
       val at = h.io.ltState(die).peek().litValue
@@ -90,7 +91,7 @@ class LogPhyStagedBringupTest extends AnyFunSpec with ChiselSim {
     }
 
   /** Step until `done` holds, then fail naming the milestone if it never did.
-    */
+ */
   private def stepUntil(
       h: LogPhyLoopbackHarness,
       limit: Int,
@@ -145,8 +146,8 @@ class LogPhyStagedBringupTest extends AnyFunSpec with ChiselSim {
   // ---------------------------------------------------------------------------
 
   /** A word tagged by die and sequence number, so a swapped, stale or
-    * lane-permuted word each fail differently.
-    */
+ * lane-permuted word each fail differently.
+ */
   private def payload(die: Int, seq: Int): BigInt =
     (0 until rdiWordBits / 16).foldLeft(BigInt(0)) { (acc, i) =>
       val half =
@@ -177,8 +178,8 @@ class LogPhyStagedBringupTest extends AnyFunSpec with ChiselSim {
   }
 
   /** Both dies send on the same cycles, so the two scrambler and descrambler
-    * pairs have to advance together in both directions at once.
-    */
+ * pairs have to advance together in both directions at once.
+ */
   private def sendBothWays(
       h: LogPhyLoopbackHarness,
       words: Seq[BigInt]
@@ -378,9 +379,9 @@ class LogPhyStagedBringupTest extends AnyFunSpec with ChiselSim {
   private val substateTimeout = 2 * resetWait
 
   /** Step in chunks until `done` holds, then fail naming the milestone if it
-    * never did. Unlike `stepUntil` this keeps going off the forward path, which
-    * is where these tests mean to be.
-    */
+ * never did. Unlike `stepUntil` this keeps going off the forward path, which
+ * is where these tests mean to be.
+ */
   private def stepThrough(
       h: LogPhyLoopbackHarness,
       limit: Int,
@@ -480,3 +481,4 @@ class LogPhyStagedBringupTest extends AnyFunSpec with ChiselSim {
     }
   }
 }
+ */

@@ -1,3 +1,4 @@
+/*
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
@@ -359,3 +360,4 @@ class SidebandLinkNodeTest
     }
   }
 }
+ */

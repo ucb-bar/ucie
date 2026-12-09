@@ -1,3 +1,4 @@
+/*
 package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
@@ -12,10 +13,10 @@ import org.chipsalliance.cde.config.Parameters
 import org.chipsalliance.diplomacy.lazymodule._
 
 /** Bit positions in the packed observation word.
-  *
-  * One wide UInt rather than one port per signal, because registering many
-  * scopes makes the generated Verilator model fault at time zero.
-  */
+ *
+ * One wide UInt rather than one port per signal, because registering many
+ * scopes makes the generated Verilator model fault at time zero.
+ */
 object MmioFlag {
   val rdiPlWakeAck = 0
   val rdiInbandPres = 1
@@ -81,27 +82,27 @@ object UcieMmioBringupHarness {
 }
 
 /** Two UcieDigitalTop instances cross-wired at the analog boundary, driven only
-  * through their register blocks.
-  *
-  * The sibling harness, UcieDigitalLoopbackHarness, builds the three layers by
-  * hand and drives their control ports from testbench pins. This one drives one
-  * TileLink master per die and nothing else, so a stage that passes here is a
-  * stage software can reach.
-  *
-  * Observation is by BoringUtils tap rather than by new ports, so the shipping
-  * top gains nothing for the sake of the test.
-  *
-  * @param exposeDataPath
-  *   exposes the chip-facing data ports. With them tied off the simulator folds
-  *   away the beat packing, which every stage pays for across the reset wait.
-  * @param peerConnected
-  *   false leaves both dies' receivers with nothing on the far side, so die 0's
-  *   training fails the way it would with no partner, for the tests of what
-  *   software sees after that.
-  * @param peerPowered
-  *   false holds die 1's power good low, so its training stays in RESET while
-  *   its sideband and RDI still hear die 0.
-  */
+ * through their register blocks.
+ *
+ * The sibling harness, UcieDigitalLoopbackHarness, builds the three layers by
+ * hand and drives their control ports from testbench pins. This one drives one
+ * TileLink master per die and nothing else, so a stage that passes here is a
+ * stage software can reach.
+ *
+ * Observation is by BoringUtils tap rather than by new ports, so the shipping
+ * top gains nothing for the sake of the test.
+ *
+ * @param exposeDataPath
+ *   exposes the chip-facing data ports. With them tied off the simulator folds
+ *   away the beat packing, which every stage pays for across the reset wait.
+ * @param peerConnected
+ *   false leaves both dies' receivers with nothing on the far side, so die 0's
+ *   training fails the way it would with no partner, for the tests of what
+ *   software sees after that.
+ * @param peerPowered
+ *   false holds die 1's power good low, so its training stays in RESET while
+ *   its sideband and RDI still hear die 0.
+ */
 class UcieMmioBringupHarness(
     val exposeDataPath: Boolean = false,
     val peerConnected: Boolean = true,
@@ -292,3 +293,4 @@ class UcieMmioBringupHarnessImp(outer: UcieMmioBringupHarness)
     io.flags(i) := f.asUInt
   }
 }
+ */

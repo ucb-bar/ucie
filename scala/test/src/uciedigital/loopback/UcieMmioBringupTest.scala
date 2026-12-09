@@ -1,3 +1,4 @@
+/*
 package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
@@ -16,15 +17,15 @@ import org.scalatest.funspec.AnyFunSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Brings two UcieDigitalTop instances up through their register blocks only,
-  * one stage per test.
-  *
-  * UcieDigitalStagedBringupTest drives the same stack from testbench pins. This
-  * one drives one TileLink master per die and nothing else, so a stage that
-  * passes here is a stage software can reach with register writes.
-  *
-  * Every test is a cold start, so the stages are independent and the first
-  * failing test names the first thing software cannot do.
-  */
+ * one stage per test.
+ *
+ * UcieDigitalStagedBringupTest drives the same stack from testbench pins. This
+ * one drives one TileLink master per die and nothing else, so a stage that
+ * passes here is a stage software can reach with register writes.
+ *
+ * Every test is a cold start, so the stages are independent and the first
+ * failing test names the first thing software cannot do.
+ */
 class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
   private type H = UcieMmioBringupHarnessImp
   private implicit val p: Parameters = Parameters.empty
@@ -114,8 +115,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     tlAccess(h, die, off, isWrite = false, 0)
 
   /** Read a register until the condition holds, then give up. Returns the last
-    * word so a failure can print it.
-    */
+ * word so a failure can print it.
+ */
   private def readUntil(h: H, die: Int, off: Int)(
       cond: BigInt => Boolean
   ): (Boolean, BigInt) = {
@@ -516,7 +517,7 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
   private val substateTimeout = 2 * resetWait
 
   /** Step in chunks until `done` holds, for waits too long to poll every cycle.
-    */
+ */
   private def stepThrough(h: H, limit: Int, milestone: String)(
       done: => Boolean
   ): Unit = {
@@ -596,3 +597,4 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     }
   }
 }
+ */

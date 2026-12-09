@@ -1,0 +1,12 @@
+interfaces/D2CHost_props.sv
+interfaces/D2CStep_props.sv
+interfaces/D2CHold_props.sv
+interfaces/PatternReaderRequest_props.sv
+interfaces/PatternReaderClient_props.sv
+interfaces/PatternWriterClient_props.sv
+interfaces/PatternWriterHost_props.sv
+interfaces/PatternReaderHost_props.sv
+interfaces/D2CQuiet_props.sv
+interfaces/D2CClaim_props.sv
+interfaces/D2CSeq_props.sv
+logphy/linktraining/d2c/d2c_engines/D2CEngines_checker.sv

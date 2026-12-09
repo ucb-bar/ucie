@@ -1,0 +1,1 @@
+logphy/mainband/mainband_rx_controller/MainbandRxController_checker.sv

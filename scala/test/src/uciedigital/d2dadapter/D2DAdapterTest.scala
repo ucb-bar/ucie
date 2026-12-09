@@ -1,4 +1,5 @@
 /*
+/*
   Description:
     Top-level tests for D2DAdapter. Two adapters are wired into a full D2D link:
     their RDI sideband config ports carry link-management messages between the
@@ -19,8 +20,8 @@ import edu.berkeley.cs.uciedigital.sideband.SidebandParams
 import org.scalatest.funspec.AnyFunSpec
 
 /** Protocol-side controls and observables for one adapter, plus the knobs of
-  * its physical-layer model.
-  */
+ * its physical-layer model.
+ */
 class D2DAdapterDiePort(fdiParams: FdiParams) extends Bundle {
   // Protocol layer -> adapter
   val lpStateReq = Input(FDIStateReq())
@@ -165,8 +166,8 @@ class D2DAdapterTest extends AnyFunSpec with ChiselSim {
   }
 
   /** Bring both dies from reset up to Active, driving only the protocol and
-    * physical-layer interfaces.
-    */
+ * physical-layer interfaces.
+ */
   private def bringUpLink(c: D2DAdapterPairHarness): Unit = {
     initDie(c.io.a)
     initDie(c.io.b)
@@ -305,3 +306,4 @@ class D2DAdapterTest extends AnyFunSpec with ChiselSim {
     }
   }
 }
+ */

@@ -1,0 +1,3 @@
+interfaces/TxDomainToClock_props.sv
+interfaces/MainbandClockWaveform_props.sv
+logphy/mainband/mainband_clock_waveform/MainbandClockWaveform_checker.sv
