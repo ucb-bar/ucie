@@ -80,8 +80,9 @@ endfunction
 real t_dcdl;
 always @* t_dcdl = T_DCDL0 + T_DCDL_LSB * ones32(Dctrl);
 
-reg dcdl_out;
-always @(CLK_IN_RX) dcdl_out <= #(t_dcdl) CLK_IN_RX;   // transport delay
+// Transport delays (every edge kept, however long the delay): see RX_EDIT_DCC_tdly.
+wire dcdl_out;
+RX_EDIT_DCC_tdly u_dcdl (.in(CLK_IN_RX), .d(t_dcdl), .out(dcdl_out));
 
 wire clk_single;
 `ifdef TRX_NO_DCC
@@ -108,8 +109,8 @@ dcc #(.DUTY_IN(DCC_DUTY_IN), .STEP(DCC_STEP), .OFFSET(DCC_OFFSET)) u_dcc (
 );
 `endif
 
-reg clk;                                               // CLK (CLKB = ~CLK)
-always @(clk_single) clk <= #(T_CLKBUF) clk_single;
+wire clk;                                              // CLK (CLKB = ~CLK)
+RX_EDIT_DCC_tdly u_clkbuf (.in(clk_single), .d(T_CLKBUF), .out(clk));
 
 reg clk2, clk4, clk8, clk16;
 always @(posedge clk   or posedge RESET) clk2  <= #(T_DIV2) RESET ? 1'b0 : ~clk2;
@@ -133,16 +134,22 @@ realtime t_chg, t_o, t_e;
 initial t_chg = -1.0e9;
 always @(D2D_RX) t_chg = $realtime;
 
+// The decision is taken at the end of the aperture and held in odd_v / even_v until the next one,
+// since under Verilator the right-hand side of "q <= #d x" is read when the delay ends: "x" here
+// must not change in those T_DEC.
 reg odd, even, odd_dly;
+reg odd_v, even_v;
 always @(posedge clk) begin                            // Comparator (CLK)  + SR latch
     t_o = $realtime;
     #(T_HOLD);
-    odd <= #(T_DEC) (t_chg > t_o - T_SETUP) ? 1'bx : din;
+    odd_v = (t_chg > t_o - T_SETUP) ? 1'bx : din;
+    odd <= #(T_DEC) odd_v;
 end
 always @(negedge clk) begin                            // Comparator (CLKB) + SR latch
     t_e = $realtime;
     #(T_HOLD);
-    even <= #(T_DEC) (t_chg > t_e - T_SETUP) ? 1'bx : din;
+    even_v = (t_chg > t_e - T_SETUP) ? 1'bx : din;
+    even <= #(T_DEC) even_v;
 end
 always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;         // DES_ODD input latch: ODD -> ODD_DELAY
 
@@ -185,5 +192,33 @@ always @(posedge c) m <= #(TD) d;
 always @(negedge c) begin
     q_old <= #(TD) m;
     q_new <= #(TD) d;
+end
+endmodule
+
+
+// Transport delay: every edge of `in` comes out `d` later, in order, however short the pulse. Not
+// "q <= #d in": Verilator evaluates the right-hand side when the delay ends, so that idiom loses every
+// pulse shorter than d, and T_CLKBUF (50 ps) is longer than half a 16 GHz period.
+module RX_EDIT_DCC_tdly (
+    input       in,
+    input  real d,
+    output reg  out
+);
+real  due_q [$];
+logic val_q [$];
+always @(in) begin
+    real t;
+    t = $realtime + d;
+    if (due_q.size() != 0 && t < due_q[due_q.size() - 1]) t = due_q[due_q.size() - 1];
+    due_q.push_back(t);
+    val_q.push_back(in);
+end
+always begin
+    wait (due_q.size() != 0);
+    /* verilator lint_off ZERODLY */
+    if (due_q[0] > $realtime) #(due_q[0] - $realtime);
+    /* verilator lint_on ZERODLY */
+    out = val_q.pop_front();
+    void'(due_q.pop_front());
 end
 endmodule
