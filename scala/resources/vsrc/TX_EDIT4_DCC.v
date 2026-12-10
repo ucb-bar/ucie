@@ -78,8 +78,9 @@ endfunction
 real t_dcdl;
 always @* t_dcdl = T_DCDL0 + T_DCDL_LSB * ones32(Dctrl);
 
-reg dcdl_out;
-always @(CLK_IN_TX) dcdl_out <= #(t_dcdl) CLK_IN_TX;   // transport delay
+// Transport delays (every edge kept, however long the delay): see TX_EDIT4_DCC_tdly.
+wire dcdl_out;
+TX_EDIT4_DCC_tdly u_dcdl (.in(CLK_IN_TX), .d(t_dcdl), .out(dcdl_out));
 
 wire clk_single;
 `ifdef TRX_NO_DCC
@@ -106,8 +107,8 @@ dcc #(.DUTY_IN(DCC_DUTY_IN), .STEP(DCC_STEP), .OFFSET(DCC_OFFSET)) u_dcc (
 );
 `endif
 
-reg clk;                                               // CLK (CLKB = ~CLK)
-always @(clk_single) clk <= #(T_CLKBUF) clk_single;
+wire clk;                                              // CLK (CLKB = ~CLK)
+TX_EDIT4_DCC_tdly u_clkbuf (.in(clk_single), .d(T_CLKBUF), .out(clk));
 
 // Dividers: reset to 0, toggle on the rising edge of the input clock.
 reg clk2, clk4, clk8, clk16;
@@ -139,10 +140,13 @@ wire dn = (ser === 1'b0) && (|ENN);
 wire unknown = (ser !== 1'b0 && ser !== 1'b1) && ((|ENP) || (|ENN));
 `ifdef VERILATOR
 // No tristate output under two-state simulation (Verilator): an undriven pad reads 0.
-assign #(T_DRV) D2D_TX = up ? 1'b1 : 1'b0;
+wire drv = up ? 1'b1 : 1'b0;
 `else
-assign #(T_DRV) D2D_TX = unknown ? 1'bx : up ? 1'b1 : dn ? 1'b0 : 1'bz;
+wire drv = unknown ? 1'bx : up ? 1'b1 : dn ? 1'b0 : 1'bz;
 `endif
+// Transport delay, not "assign #d": T_DRV is about half a 16 GHz period (a 32 Gb/s UI), and an
+// inertial delay would swallow every bit shorter than T_DRV.
+TX_EDIT4_DCC_tdly u_drv (.in(drv), .d(T_DRV), .out(D2D_TX));
 
 endmodule
 
@@ -194,4 +198,32 @@ always @(posedge clk) begin
 end
 always @(negedge clk) even_n <= #(TD) even_d;
 assign out = clk ? even_n : odd_d;
+endmodule
+
+
+// Transport delay: every edge of `in` comes out `d` later, in order, however short the pulse. Not
+// "q <= #d in": Verilator evaluates the right-hand side when the delay ends, so that idiom loses every
+// pulse shorter than d, and T_CLKBUF (50 ps) is longer than half a 16 GHz period.
+module TX_EDIT4_DCC_tdly (
+    input       in,
+    input  real d,
+    output reg  out
+);
+real  due_q [$];
+logic val_q [$];
+always @(in) begin
+    real t;
+    t = $realtime + d;
+    if (due_q.size() != 0 && t < due_q[due_q.size() - 1]) t = due_q[due_q.size() - 1];
+    due_q.push_back(t);
+    val_q.push_back(in);
+end
+always begin
+    wait (due_q.size() != 0);
+    /* verilator lint_off ZERODLY */
+    if (due_q[0] > $realtime) #(due_q[0] - $realtime);
+    /* verilator lint_on ZERODLY */
+    out = val_q.pop_front();
+    void'(due_q.pop_front());
+end
 endmodule

@@ -1,7 +1,7 @@
 // Selects the UCIe main clock (PLL12, PLL8, X2 or bypass) and divides it into the TX data clock TxClk and the phase-rotatable quadrature clock TxClkQ.
 module main_clk_sel_core #(
-  parameter real DBL_LOW_PS = 20.0,  // X2 output low pulse
-  parameter real DBL_SKEW_PS = 4.0   // X2 period alternation, +/-
+  parameter real DBL_LOW_PS = 31.0,  // X2 output low pulse
+  parameter real DBL_SKEW_PS = 0.7   // X2 period alternation, +/-
 ) (
   input PLLclk_8G,
   input PLLclk_12G,
@@ -29,10 +29,9 @@ module main_clk_sel_core #(
   // Its output, `clk_16G`, sits high and drops low for DBL_LOW_PS on every
   // PLL8 edge, rising and falling: two cycles for each of PLL8's. The pulses
   // from falling edges come DBL_SKEW_PS later than the half period, so the
-  // periods alternate T/2 + skew, T/2 - skew. At 8 GHz, roughly
-  // 66.5 / 58.5 ps periods with 20 ps low pulses, so about 68 % high. (Which edge's pulse is the late one is not recorded; the falling
-  // edge's here.) DBL_LOW_PS 31.25 and DBL_SKEW_PS 0 give an ideal doubler at
-  // 8 GHz.
+  // periods alternate T/2 + skew, T/2 - skew. At 8 GHz, roughly 63.2 / 61.8 ps
+  // periods with 31 ps low pulses, so TxClk at /1 is about 49.6 % high.
+  // DBL_LOW_PS 31.25 and DBL_SKEW_PS 0 give an ideal doubler at 8 GHz.
   reg x2 = 1'b1;
   always @(PLLclk_8G) begin
     if (PLLclk_8G === 1'b0) #(DBL_SKEW_PS);
@@ -111,13 +110,8 @@ module main_clk_sel_core #(
   end
   wire uses_div = (TxClkSel == 2'd0) || (TxClkSel == 2'd3) ||
                   (TxClkQSel == 2'd0) || (TxClkQSel == 2'd3);
-  bit warned_x2 = 1'b0;
   bit warned_fast = 1'b0;
   always @(posedge clk_main) begin
-    if (mainClkSel == 2'd2 && !warned_x2) begin
-      warned_x2 = 1'b1;
-      $warning("main_clk_sel_core: the X2 source (mainClkSel 10) drops pulses in the post-layout cell; this model is ideal");
-    end
     if (uses_div && fast_n >= 4 && !warned_fast) begin
       warned_fast = 1'b1;
       $warning("main_clk_sel_core: /2 or /4 selected from a %.2f GHz main clock; the post-layout dividers fail above about 13 GHz; this model is ideal",
