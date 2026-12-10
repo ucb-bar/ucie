@@ -847,7 +847,9 @@ object OneLaneLinkSpec {
     LinkRate("4G_8GHz_div4", false, 100.0, 80, 4, 15.0)
   )
   // 32 Gb/s: the 8 GHz PLL doubled to 16 GHz by main_clk_sel_core's X2, /1.
-  val ratesX2 = Seq(LinkRate("32G_8GHz_x2_div1", false, 100.0, 80, 1, 15.0, x2 = true))
+  val ratesX2 = Seq(
+    LinkRate("32G_8GHz_x2_div1", false, 100.0, 80, 1, 15.0, x2 = true)
+  )
   def seed(i: Int) = 1 + 10 * i
   // Bit counts and jitter from the environment, so long runs need no edit:
   // ONELANE_SWEEP_BITS (per sweep point); ONELANE_JITTER=0 and
