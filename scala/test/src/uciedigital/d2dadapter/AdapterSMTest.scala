@@ -1,8 +1,8 @@
 /*
-/*
   Description:
-    Tests for AdapterSM, the unified D2D adapter state machine (link init,
-    link management, link reset, disabled).
+    Tests for AdapterLSM, the D2D adapter link state machine (Stage 3 link
+    init, the Active Entry handshake, LinkReset, Disabled, Retrain and
+    LinkError).
 
     Two harness styles are used:
       - Single instance, with the test playing the protocol layer (FDI), the
@@ -10,250 +10,308 @@
         direct control over every arc, including error and abort paths.
       - Back-to-back pair whose sideband message ports are cross-connected, so
         the request/response exchanges run against a real partner and the full
-        RESET -> ACTIVE bringup is exercised end to end.
+        RESET -> ACTIVE bring-up is exercised end to end.
+
+    The protocol layer model answers pl_rx_active_req with lp_rx_active_sts
+    and linkmgmt_stallreq with linkmgmt_stalldone one cycle later, as a
+    registered protocol layer would. A test turns either off to hold it.
  */
 package edu.berkeley.cs.uciedigital.d2dadapter
 
 import chisel3._
+import chisel3.util.Valid
 import chisel3.simulator.scalatest.ChiselSim
-import edu.berkeley.cs.uciedigital.interfaces._
+import edu.berkeley.cs.uciedigital.fdi.{FDIState, FDIStateReq, FdiParams}
+import edu.berkeley.cs.uciedigital.rdi.{RDIState, RDIStateReq, RdiParams}
 import edu.berkeley.cs.uciedigital.sideband.SidebandParams
 import org.scalatest.funspec.AnyFunSpec
 
-/** Two AdapterSMs with their sideband message ports cross-connected: what one
- * sends this cycle, the other receives the next. Mirrors the D2D link where
- * both dies run the same state machine.
- */
-class AdapterSMPairHarness(
+/** Two AdapterLSMs with their sideband message ports cross-connected: what one
+  * sends this cycle, the other receives the next. Mirrors the D2D link where
+  * both dies run the same state machine. The channel is always ready.
+  */
+class AdapterLSMPairHarness(
     fdiParams: FdiParams,
     rdiParams: RdiParams,
     sbParams: SidebandParams
 ) extends Module {
   val io = IO(new Bundle {
-    val a = new AdapterSMIO(fdiParams, rdiParams)
-    val b = new AdapterSMIO(fdiParams, rdiParams)
+    val a = new AdapterLSMIO(fdiParams, rdiParams, sbParams)
+    val b = new AdapterLSMIO(fdiParams, rdiParams, sbParams)
   })
 
-  private def hookup(port: AdapterSMIO): AdapterSM = {
-    val sm = Module(new AdapterSM(fdiParams, rdiParams, sbParams))
-    sm.io.fdi_lp_state_req := port.fdi_lp_state_req
-    sm.io.fdi_lp_linkerror := port.fdi_lp_linkerror
-    sm.io.fdi_lp_rx_active_sts := port.fdi_lp_rx_active_sts
-    port.fdi_pl_state_sts := sm.io.fdi_pl_state_sts
-    port.fdi_pl_rx_active_req := sm.io.fdi_pl_rx_active_req
-    port.fdi_pl_inband_pres := sm.io.fdi_pl_inband_pres
-    port.rdi_lp_linkerror := sm.io.rdi_lp_linkerror
-    port.rdi_lp_state_req := sm.io.rdi_lp_state_req
-    sm.io.rdi_pl_state_sts := port.rdi_pl_state_sts
-    sm.io.rdi_pl_inband_pres := port.rdi_pl_inband_pres
-    port.sb_snd := sm.io.sb_snd
-    port.linkmgmt_stallreq := sm.io.linkmgmt_stallreq
-    sm.io.linkmgmt_stalldone := port.linkmgmt_stalldone
-    // Register-block status outputs, forwarded so the bundle is fully driven.
-    port.link_state := sm.io.link_state
-    port.param_exch_success := sm.io.param_exch_success
-    sm
+  private val dieA = Module(new AdapterLSM(fdiParams, rdiParams, sbParams))
+  private val dieB = Module(new AdapterLSM(fdiParams, rdiParams, sbParams))
+  dieA.io <> io.a
+  dieB.io <> io.b
+
+  // The io.a/io.b sb_rcv and sb_rdy inputs are unused: the pair drives its
+  // own sideband.
+  private def link(from: AdapterLSM, to: AdapterLSM): Unit = {
+    val wire = RegInit(0.U.asTypeOf(Valid(UInt(sbParams.sbNodeMsgWidth.W))))
+    wire := from.io.sb_snd
+    to.io.sb_rcv := wire
+    from.io.sb_rdy := true.B
   }
-
-  private val dieA = hookup(io.a)
-  private val dieB = hookup(io.b)
-
-  // Sideband cross-connect: one cycle of delay models the message crossing the
-  // link, and the channel is always ready to take a message.
-  // The io.a/io.b sb_rcv and sb_rdy inputs are unused: the pair drives its own
-  // sideband internally.
-  dieA.io.sb_rcv := RegNext(dieB.io.sb_snd, SideBandMessage.NOP)
-  dieB.io.sb_rcv := RegNext(dieA.io.sb_snd, SideBandMessage.NOP)
-  dieA.io.sb_rdy := true.B
-  dieB.io.sb_rdy := true.B
+  link(dieA, dieB)
+  link(dieB, dieA)
 }
 
 class AdapterSMTest extends AnyFunSpec with ChiselSim {
+  import AdapterSbMsg._
+
   private val fdiParams = FdiParams(nBytes = 64, ncWidth = 32)
   private val rdiParams = RdiParams(nBytes = 64, ncWidth = 32)
-  private val sbParams = SidebandParams()
 
-  private def dut = new AdapterSM(fdiParams, rdiParams, sbParams)
+  // LinkError holds for 16 ms. The residency is a parameter, so these tests
+  // use a short one to reach the recovery arcs.
+  private val residency = 16
+  private val sbParams = SidebandParams(linkErrorMinResidencyCycles = residency)
+
+  // Raw Format, Streaming and Stack0_Enable, as D2DAdapter advertises
+  private val advCapPayload = BigInt("91", 16)
+
+  private def dut = new AdapterLSM(fdiParams, rdiParams, sbParams)
+  private def pair = new AdapterLSMPairHarness(fdiParams, rdiParams, sbParams)
 
   // ==========================================================================
-  // Single-instance helpers
+  // Models of the protocol layer, the physical layer and the partner
   // ==========================================================================
 
-  /** Idle inputs. sb_rdy starts low so that outgoing messages stay presented
- * until the test explicitly accepts them (see expectSbAndAccept) instead of
- * disappearing after the single cycle the adapter would otherwise need.
- */
-  private def init(c: AdapterSM): Unit = {
-    c.io.fdi_lp_state_req.poke(RDIStateReq.nop)
-    c.io.fdi_lp_linkerror.poke(false.B)
-    c.io.fdi_lp_rx_active_sts.poke(false.B)
-    c.io.rdi_pl_state_sts.poke(RDIState.reset)
-    c.io.rdi_pl_inband_pres.poke(false.B)
-    c.io.sb_rcv.poke(SideBandMessage.NOP)
-    c.io.sb_rdy.poke(false.B)
-    c.io.linkmgmt_stalldone.poke(false.B)
+  private class Die(val io: AdapterLSMIO, val name: String) {
+    var followRx = true
+    var followStall = true
   }
 
-  private def waitForState(
-      c: AdapterSM,
-      state: RDIState.Type,
-      maxCycles: Int = 60
-  ): Unit = {
-    var guard = 0
-    while (
-      c.io.fdi_pl_state_sts
-        .peek()
-        .litValue != state.litValue && guard < maxCycles
-    ) {
-      c.clock.step()
-      guard += 1
+  private class Bench(clock: Clock, val dies: Seq[Die]) {
+    def step(n: Int = 1): Unit = for (_ <- 0 until n) {
+      val seen = dies.map { d =>
+        (
+          d.io.fdi_pl_rx_active_req.peek().litToBoolean,
+          d.io.linkmgmt_stallreq.peek().litToBoolean
+        )
+      }
+      clock.step()
+      for ((d, (rx, stall)) <- dies.zip(seen)) {
+        if (d.followRx) d.io.fdi_lp_rx_active_sts.poke(rx.B)
+        if (d.followStall) d.io.linkmgmt_stalldone.poke(stall.B)
+      }
     }
-    assert(guard < maxCycles, s"timed out waiting for adapter state $state")
-    // Side outputs (inband presence, rx-active request, rdi state request) are
-    // registered off the state, so give them a cycle to settle.
-    c.clock.step(2)
-  }
 
-  /** Step until a condition holds, for outputs that lag their trigger. */
-  private def waitUntil(c: AdapterSM, maxCycles: Int = 40)(
-      cond: => Boolean
-  ): Unit = {
-    var guard = 0
-    while (!cond && guard < maxCycles) {
-      c.clock.step()
-      guard += 1
+    def waitUntil(what: String, maxCycles: Int = 200)(cond: => Boolean): Int = {
+      var n = 0
+      while (!cond && n < maxCycles) {
+        step()
+        n += 1
+      }
+      assert(n < maxCycles, s"timed out waiting for $what")
+      n
     }
-    assert(guard < maxCycles, "condition never became true")
-  }
 
-  /** Wait until the adapter offers the given sideband message, then let the
- * channel consume it.
- */
-  private def expectSbAndAccept(
-      c: AdapterSM,
-      msg: UInt,
-      maxCycles: Int = 40
-  ): Unit = {
-    var guard = 0
-    while (c.io.sb_snd.peek().litValue != msg.litValue && guard < maxCycles) {
-      c.clock.step()
-      guard += 1
+    def state(d: Die): BigInt = d.io.fdi_pl_state_sts.peek().litValue
+    def rdiReq(d: Die): BigInt = d.io.rdi_lp_state_req.peek().litValue
+
+    def waitForState(d: Die, s: FDIState.Type, maxCycles: Int = 300): Unit = {
+      waitUntil(s"${d.name} to reach $s", maxCycles)(state(d) == s.litValue)
+      // pl_inband_pres is registered off the state, so let it settle.
+      step(2)
     }
-    assert(guard < maxCycles, s"adapter never offered sideband message $msg")
-    c.io.sb_rdy.poke(true.B)
-    c.clock.step()
-    c.io.sb_rdy.poke(false.B)
-  }
 
-  /** Deliver one message from the remote partner. */
-  private def rcvSb(c: AdapterSM, msg: UInt): Unit = {
-    c.io.sb_rcv.poke(msg)
-    c.clock.step(2)
-    c.io.sb_rcv.poke(SideBandMessage.NOP)
-  }
+    def offered(d: Die, m: Msg): Boolean =
+      d.io.sb_snd.valid.peek().litToBoolean &&
+        is(d.io.sb_snd.bits.peek().litValue, m)
 
-  /** Walk a single instance from RESET to ACTIVE, playing the physical layer
- * (RDI status) and the remote partner (sideband messages).
- */
-  private def bringUpToActive(c: AdapterSM): Unit = {
-    init(c)
-    c.clock.step(2)
-
-    // INIT_START -> RDI_BRINGUP: physical layer reports inband presence.
-    c.io.rdi_pl_inband_pres.poke(true.B)
-    c.clock.step(2)
-    // RDI_BRINGUP -> PARAM_EXCH once RDI itself is active.
-    c.io.rdi_pl_state_sts.poke(RDIState.active)
-    c.clock.step(2)
-
-    // PARAM_EXCH: exchange capability advertisements both ways.
-    expectSbAndAccept(c, SideBandMessage.ADV_CAP)
-    rcvSb(c, SideBandMessage.ADV_CAP)
-
-    // FDI_BRINGUP: the partner requests Active, the protocol layer brings RX
-    // up, we answer, and the partner's response closes the exchange.
-    c.io.fdi_lp_rx_active_sts.poke(true.B)
-    rcvSb(c, SideBandMessage.REQ_ACTIVE)
-    expectSbAndAccept(c, SideBandMessage.RSP_ACTIVE)
-    rcvSb(c, SideBandMessage.RSP_ACTIVE)
-
-    waitForState(c, RDIState.active)
-  }
-
-  /** Complete the FDI stall handshake the way FDIStallHandler would, and drop
- * RX as the protocol layer does on an Active exit.
- */
-  private def ackStall(c: AdapterSM): Unit = {
-    var guard = 0
-    while (!c.io.linkmgmt_stallreq.peek().litToBoolean && guard < 30) {
-      c.clock.step()
-      guard += 1
+    /** Wait until the adapter offers a message, check the whole packet, then
+      * let the channel take it.
+      */
+    def expectSb(d: Die, m: Msg, data: BigInt = 0, maxCycles: Int = 60) = {
+      waitUntil(s"${d.name} to offer ${m.name}", maxCycles)(offered(d, m))
+      d.io.sb_snd.bits.expect(packet(m, data).U)
+      d.io.sb_rdy.poke(true.B)
+      step()
+      d.io.sb_rdy.poke(false.B)
     }
-    assert(guard < 30, "linkmgmt_stallreq never rose")
-    c.io.linkmgmt_stalldone.poke(true.B)
-    c.io.fdi_lp_rx_active_sts.poke(false.B)
+
+    /** Deliver one packet from the remote partner. */
+    def rcv(d: Die, pkt: BigInt): Unit = {
+      d.io.sb_rcv.valid.poke(true.B)
+      d.io.sb_rcv.bits.poke(pkt.U)
+      step()
+      d.io.sb_rcv.valid.poke(false.B)
+    }
+
+    /** Idle inputs. sb_rdy starts low, so an outgoing message stays offered
+      * until the test lets the channel take it.
+      */
+    def init(d: Die): Unit = {
+      d.io.fdi_lp_state_req.poke(FDIStateReq.nop)
+      d.io.fdi_lp_linkerror.poke(false.B)
+      d.io.internal_linkerror.poke(false.B)
+      d.io.fdi_lp_rx_active_sts.poke(false.B)
+      d.io.rdi_pl_state_sts.poke(RDIState.reset)
+      d.io.rdi_pl_stallreq.poke(false.B)
+      d.io.sw_retrain.poke(false.B)
+      d.io.rdi_pl_inband_pres.poke(false.B)
+      d.io.sb_rcv.valid.poke(false.B)
+      d.io.sb_rcv.bits.poke(0.U)
+      d.io.sb_rdy.poke(false.B)
+      d.io.linkmgmt_stalldone.poke(false.B)
+      d.io.adv_cap_payload.poke(advCapPayload.U)
+    }
+
+    /** The PHY reports presence, the adapter asks RDI for Active, and the PHY
+      * goes there.
+      */
+    def bringUpRdi(d: Die): Unit = {
+      d.io.rdi_pl_inband_pres.poke(true.B)
+      waitUntil(s"${d.name} to ask RDI for Active")(
+        rdiReq(d) == RDIStateReq.active.litValue
+      )
+      d.io.rdi_pl_state_sts.poke(RDIState.active)
+    }
+
+    /** RDI up and both capability advertisements exchanged: FDI_BRINGUP. */
+    def reachFdiBringup(d: Die): Unit = {
+      init(d)
+      step(2)
+      bringUpRdi(d)
+      expectSb(d, AdvCap, advCapPayload)
+      rcv(d, packet(AdvCap, data = advCapPayload))
+      waitUntil(s"${d.name} pl_inband_pres")(
+        d.io.fdi_pl_inband_pres.peek().litToBoolean
+      )
+    }
+
+    /** Walk a single instance from RESET to ACTIVE, playing a compliant
+      * protocol layer, physical layer and partner. The protocol layer then
+      * holds Active, as it does while the status is Active.
+      */
+    def bringUpToActive(d: Die): Unit = {
+      reachFdiBringup(d)
+      // NOP was held since reset, so this is the NOP to Active edge.
+      d.io.fdi_lp_state_req.poke(FDIStateReq.active)
+      expectSb(d, ReqActive)
+      rcv(d, packet(RspActive))
+      rcv(d, packet(ReqActive))
+      // Rsp.Active follows the rx_active handshake.
+      expectSb(d, RspActive)
+      waitForState(d, FDIState.active)
+    }
+  }
+
+  private def single(c: AdapterLSM): (Bench, Die) = {
+    val d = new Die(c.io, "adapter")
+    (new Bench(c.clock, Seq(d)), d)
   }
 
   // ==========================================================================
   // Link initialisation
   // ==========================================================================
-  describe("AdapterSM link initialisation") {
+  describe("AdapterLSM link initialisation") {
     it("Walked the link-init sub-states from reset to active") {
       simulate(dut) { c =>
-        init(c)
-        c.clock.step(2)
-        c.io.fdi_pl_state_sts.expect(RDIState.reset)
+        val (b, d) = single(c)
+        b.init(d)
+        b.step(2)
+        c.io.fdi_pl_state_sts.expect(FDIState.reset)
         c.io.fdi_pl_inband_pres.expect(false.B)
         c.io.rdi_lp_state_req.expect(RDIStateReq.nop)
 
         // INIT_START: nothing is requested until the PHY reports presence.
-        c.clock.step(2)
+        b.step(2)
         c.io.rdi_lp_state_req.expect(RDIStateReq.nop)
 
         // RDI_BRINGUP: the adapter asks RDI for Active.
         c.io.rdi_pl_inband_pres.poke(true.B)
-        c.clock.step(2)
-        c.io.rdi_lp_state_req.expect(RDIStateReq.active)
+        b.waitUntil("the RDI Active request")(
+          b.rdiReq(d) == RDIStateReq.active.litValue
+        )
 
-        // PARAM_EXCH: the capability advertisement goes out on sideband.
+        // PARAM_EXCH waits for RDI Active before advertising.
+        for (_ <- 0 until 4) {
+          c.io.sb_snd.valid.expect(false.B)
+          b.step()
+        }
         c.io.rdi_pl_state_sts.poke(RDIState.active)
-        expectSbAndAccept(c, SideBandMessage.ADV_CAP)
+        b.waitUntil("the capability advertisement")(b.offered(d, AdvCap))
+        c.io.sb_snd.bits.expect(packet(AdvCap, advCapPayload).U)
 
-        // Partner advertises too -> FDI_BRINGUP, inband presence rises.
-        rcvSb(c, SideBandMessage.ADV_CAP)
-        waitUntil(c)(c.io.fdi_pl_inband_pres.peek().litToBoolean)
+        // The log records what this adapter sent, when the channel takes it.
+        c.io.adv_cap_sent.valid.expect(false.B)
+        c.io.sb_rdy.poke(true.B)
+        c.io.adv_cap_sent.valid.expect(true.B)
+        c.io.adv_cap_sent.bits.expect(advCapPayload.U)
+        b.step()
+        c.io.sb_rdy.poke(false.B)
+        c.io.param_exch_success.expect(false.B)
 
-        // Partner requests Active; the adapter mirrors it to the protocol
-        // layer as an RX-active request.
-        rcvSb(c, SideBandMessage.REQ_ACTIVE)
-        waitUntil(c)(c.io.fdi_pl_rx_active_req.peek().litToBoolean)
+        // The partner advertises too -> FDI_BRINGUP, inband presence rises.
+        b.rcv(d, packet(AdvCap, data = advCapPayload))
+        b.waitUntil("pl_inband_pres")(
+          c.io.fdi_pl_inband_pres.peek().litToBoolean
+        )
+        c.io.param_exch_success.expect(true.B)
+        c.io.invalid_param_exchange.expect(false.B)
 
-        // Protocol layer brings RX up -> the adapter answers on sideband.
-        c.io.fdi_lp_rx_active_sts.poke(true.B)
-        expectSbAndAccept(c, SideBandMessage.RSP_ACTIVE)
+        // The partner requests Active; the adapter asks the protocol layer
+        // to open its receiver.
+        b.rcv(d, packet(ReqActive))
+        b.waitUntil("pl_rx_active_req")(
+          c.io.fdi_pl_rx_active_req.peek().litToBoolean
+        )
 
-        // The partner's response completes init -> INIT_DONE -> ACTIVE.
-        rcvSb(c, SideBandMessage.RSP_ACTIVE)
-        waitForState(c, RDIState.active)
+        // The protocol layer opens its receiver -> the adapter answers.
+        b.expectSb(d, RspActive)
+
+        // The local Active request goes out on the protocol layer's NOP to
+        // Active edge, and its response completes init -> ACTIVE.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.expectSb(d, ReqActive)
+        c.io.fdi_pl_state_sts.expect(FDIState.reset)
+        b.rcv(d, packet(RspActive))
+        b.waitForState(d, FDIState.active)
         c.io.fdi_pl_rx_active_req.expect(true.B)
         c.io.fdi_pl_inband_pres.expect(true.B)
         c.io.rdi_lp_state_req.expect(RDIStateReq.active)
+        c.io.timeout.valid.expect(false.B)
       }
     }
 
     it("Sent a local Active request when the protocol layer asked first") {
       simulate(dut) { c =>
-        init(c)
-        c.io.rdi_pl_inband_pres.poke(true.B)
-        c.io.rdi_pl_state_sts.poke(RDIState.active)
-        c.clock.step(4)
-        expectSbAndAccept(c, SideBandMessage.ADV_CAP)
-        rcvSb(c, SideBandMessage.ADV_CAP)
+        val (b, d) = single(c)
+        b.reachFdiBringup(d)
 
-        // In FDI_BRINGUP with no partner request seen yet, a nop -> active
-        // edge from the protocol layer makes the adapter issue REQ_ACTIVE.
-        c.io.fdi_lp_state_req.poke(RDIStateReq.active)
-        expectSbAndAccept(c, SideBandMessage.REQ_ACTIVE)
+        // In FDI_BRINGUP with no partner request seen yet, a NOP -> Active
+        // edge from the protocol layer makes the adapter issue Req.Active.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.expectSb(d, ReqActive)
+      }
+    }
+
+    it("Ignored an Active request that no NOP preceded") {
+      simulate(dut) { c =>
+        val (b, d) = single(c)
+        b.init(d)
+        // Active held from reset is not a NOP to Active transition.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.step(2)
+        b.bringUpRdi(d)
+        b.expectSb(d, AdvCap, advCapPayload)
+        b.rcv(d, packet(AdvCap, data = advCapPayload))
+        b.waitUntil("pl_inband_pres")(
+          c.io.fdi_pl_inband_pres.peek().litToBoolean
+        )
+        for (_ <- 0 until 40) {
+          c.io.sb_snd.valid.expect(false.B)
+          b.step()
+        }
+
+        // A NOP and then Active is the edge.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.nop)
+        b.step(2)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.expectSb(d, ReqActive)
       }
     }
   }
@@ -261,370 +319,506 @@ class AdapterSMTest extends AnyFunSpec with ChiselSim {
   // ==========================================================================
   // State exits
   // ==========================================================================
-  describe("AdapterSM state exits") {
+  describe("AdapterLSM state exits") {
     it("Entered linkReset from active after the stall handshake") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
 
-        c.io.fdi_lp_state_req.poke(RDIStateReq.linkReset)
-        expectSbAndAccept(c, SideBandMessage.REQ_LINKRESET)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_LINKRESET)
-        ackStall(c)
-        waitForState(c, RDIState.linkReset)
+        d.followStall = false
+        c.io.fdi_lp_state_req.poke(FDIStateReq.linkReset)
+        b.waitUntil("the FDI stall request")(
+          c.io.linkmgmt_stallreq.peek().litToBoolean
+        )
+        b.expectSb(d, ReqLinkReset)
+        b.rcv(d, packet(RspLinkReset))
+
+        // Agreed, but Active is left only once the protocol layer is stalled.
+        for (_ <- 0 until 10) {
+          c.io.fdi_pl_state_sts.expect(FDIState.active)
+          b.step()
+        }
+        d.followStall = true
+        b.waitForState(d, FDIState.linkReset)
         c.io.fdi_pl_inband_pres.expect(false.B)
         c.io.rdi_lp_state_req.expect(RDIStateReq.linkReset)
 
-        // Requesting Active again returns the adapter to reset.
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.active)
-        waitForState(c, RDIState.reset)
-        c.io.rdi_lp_state_req.expect(RDIStateReq.active)
+        // The PHY follows. Once RDI reports the state the request is NOP.
+        c.io.rdi_pl_state_sts.poke(RDIState.linkReset)
+        b.step(2)
+        c.io.rdi_lp_state_req.expect(RDIStateReq.nop)
+
+        // Requesting Active again returns the adapter to reset, and the
+        // adapter asks RDI back up.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.waitForState(d, FDIState.reset)
+        b.waitUntil("the RDI Active request")(
+          b.rdiReq(d) == RDIStateReq.active.litValue
+        )
       }
     }
 
-    it("Responded to a remote link-reset request") {
+    it("Answered a remote link-reset request once its protocol layer stalled") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
 
-        // The partner initiates the link reset.
-        c.io.sb_rcv.poke(SideBandMessage.REQ_LINKRESET)
-        c.clock.step(2)
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
-        expectSbAndAccept(c, SideBandMessage.RSP_LINKRESET)
+        // The partner initiates the link reset. The response also says this
+        // side sends nothing more, so it waits for the FDI stall.
+        d.followStall = false
+        b.rcv(d, packet(ReqLinkReset))
+        b.waitUntil("the FDI stall request")(
+          c.io.linkmgmt_stallreq.peek().litToBoolean
+        )
+        for (_ <- 0 until 10) {
+          c.io.sb_snd.valid.expect(false.B)
+          b.step()
+        }
+        d.followStall = true
+        b.expectSb(d, RspLinkReset)
 
-        ackStall(c)
-        waitForState(c, RDIState.linkReset)
+        // The partner may still send until its LinkReset reaches this RDI, so
+        // the receiver stays open and the adapter stays Active.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.nop)
+        for (_ <- 0 until 10) {
+          c.io.fdi_pl_state_sts.expect(FDIState.active)
+          c.io.fdi_pl_rx_active_req.expect(true.B)
+          b.step()
+        }
+
+        // The remote's LinkReset arrives as an RDI stall.
+        c.io.rdi_pl_stallreq.poke(true.B)
+        b.waitForState(d, FDIState.linkReset)
       }
     }
 
     it("Entered disabled from active and returned to reset") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
 
-        c.io.fdi_lp_state_req.poke(RDIStateReq.disabled)
-        expectSbAndAccept(c, SideBandMessage.REQ_DISABLED)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_DISABLED)
-        ackStall(c)
-        waitForState(c, RDIState.disabled)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.disabled)
+        b.expectSb(d, ReqDisable)
+        b.rcv(d, packet(RspDisable))
+        b.waitForState(d, FDIState.disabled)
         c.io.fdi_pl_inband_pres.expect(false.B)
         c.io.rdi_lp_state_req.expect(RDIStateReq.disabled)
 
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.active)
-        waitForState(c, RDIState.reset)
-        c.io.rdi_lp_state_req.expect(RDIStateReq.active)
+        c.io.rdi_pl_state_sts.poke(RDIState.disabled)
+        b.step(2)
+        c.io.rdi_lp_state_req.expect(RDIStateReq.nop)
+
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.waitForState(d, FDIState.reset)
+        b.waitUntil("the RDI Active request")(
+          b.rdiReq(d) == RDIStateReq.active.litValue
+        )
       }
     }
 
-    it("Responded to a remote disable request and exited on a PHY reset") {
+    it(
+      "Answered a remote disable and left Disabled only on an Active request"
+    ) {
       simulate(dut) { c =>
-        bringUpToActive(c)
-        c.io.sb_rcv.poke(SideBandMessage.REQ_DISABLED)
-        c.clock.step(2)
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
-        expectSbAndAccept(c, SideBandMessage.RSP_DISABLED)
-        ackStall(c)
-        waitForState(c, RDIState.disabled)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
+        b.rcv(d, packet(ReqDisable))
+        b.expectSb(d, RspDisable)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.nop)
+        c.io.rdi_pl_stallreq.poke(true.B)
+        b.waitForState(d, FDIState.disabled)
+        c.io.rdi_pl_stallreq.poke(false.B)
+        c.io.rdi_lp_state_req.expect(RDIStateReq.disabled)
+        c.io.rdi_pl_state_sts.poke(RDIState.disabled)
+        b.step(2)
 
-        // The physical layer dropping back to reset also exits disabled.
+        // The physical layer drops back to reset on its own. The LSM stays in
+        // Disabled, and RDI is not asked back up.
         c.io.rdi_pl_state_sts.poke(RDIState.reset)
-        waitForState(c, RDIState.reset)
+        for (_ <- 0 until 20) {
+          b.step()
+          c.io.fdi_pl_state_sts.expect(FDIState.disabled)
+          c.io.rdi_lp_state_req.expect(RDIStateReq.nop)
+        }
+
+        // Disabled exits to Reset on Active.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.waitForState(d, FDIState.reset)
       }
     }
 
     it("Followed the physical layer into retrain and out to linkReset") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
 
-        // The PHY reports retrain: the adapter requests retrain on RDI, stalls
-        // the protocol layer and drops RX before following.
+        // The PHY reports retrain: the adapter stalls the protocol layer and
+        // drops RX before following. RDI can't be asked out of Retrain, so
+        // the RDI request is NOP.
         c.io.rdi_pl_state_sts.poke(RDIState.retrain)
-        c.clock.step(2)
-        c.io.rdi_lp_state_req.expect(RDIStateReq.retrain)
-        ackStall(c)
-        waitForState(c, RDIState.retrain)
-        c.clock.step(2)
+        b.waitUntil("the FDI stall request")(
+          c.io.linkmgmt_stallreq.peek().litToBoolean
+        )
+        c.io.rdi_lp_state_req.expect(RDIStateReq.nop)
+        b.waitForState(d, FDIState.retrain)
         c.io.rdi_lp_state_req.expect(RDIStateReq.nop)
 
         // From retrain a link reset can still be requested.
-        c.io.linkmgmt_stalldone.poke(false.B)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.linkReset)
-        expectSbAndAccept(c, SideBandMessage.REQ_LINKRESET)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_LINKRESET)
-        waitForState(c, RDIState.linkReset)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.linkReset)
+        b.expectSb(d, ReqLinkReset)
+        b.rcv(d, packet(RspLinkReset))
+        b.waitForState(d, FDIState.linkReset)
       }
     }
 
     it("Entered disabled directly from retrain") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
         c.io.rdi_pl_state_sts.poke(RDIState.retrain)
-        ackStall(c)
-        waitForState(c, RDIState.retrain)
+        b.waitForState(d, FDIState.retrain)
 
-        c.io.linkmgmt_stalldone.poke(false.B)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.disabled)
-        expectSbAndAccept(c, SideBandMessage.REQ_DISABLED)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_DISABLED)
-        waitForState(c, RDIState.disabled)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.disabled)
+        b.expectSb(d, ReqDisable)
+        b.rcv(d, packet(RspDisable))
+        b.waitForState(d, FDIState.disabled)
       }
     }
 
     it("Entered disabled from linkReset") {
       simulate(dut) { c =>
-        bringUpToActive(c)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.linkReset)
-        expectSbAndAccept(c, SideBandMessage.REQ_LINKRESET)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_LINKRESET)
-        ackStall(c)
-        waitForState(c, RDIState.linkReset)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.linkReset)
+        b.expectSb(d, ReqLinkReset)
+        b.rcv(d, packet(RspLinkReset))
+        b.waitForState(d, FDIState.linkReset)
 
         // In linkReset only the disabled flow is arbitrated onto sideband.
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.disabled)
-        expectSbAndAccept(c, SideBandMessage.REQ_DISABLED)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_DISABLED)
-        waitForState(c, RDIState.disabled)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.disabled)
+        b.expectSb(d, ReqDisable)
+        b.rcv(d, packet(RspDisable))
+        b.waitForState(d, FDIState.disabled)
       }
     }
 
     it("Entered linkError from active and recovered to reset") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
 
+        // The PHY reports linkError. The adapter follows at once, with RX
+        // still open, and closes the receiver.
+        d.followRx = false
         c.io.rdi_pl_state_sts.poke(RDIState.linkError)
-        waitForState(c, RDIState.linkError)
+        b.waitForState(d, FDIState.linkError)
         c.io.fdi_pl_inband_pres.expect(false.B)
+        b.waitUntil("pl_rx_active_req to drop")(
+          !c.io.fdi_pl_rx_active_req.peek().litToBoolean
+        )
 
-        // RX is still up, so the adapter stays in linkError: that is where the
-        // Active request from the protocol layer gets forwarded to RDI.
-        c.io.fdi_lp_state_req.poke(RDIStateReq.active)
-        c.clock.step(2)
-        c.io.rdi_lp_state_req.expect(RDIStateReq.active)
+        // The protocol layer asks for Active but still holds RX up. The
+        // adapter neither asks RDI out of linkError nor leaves it until RX is
+        // down, even after the minimum residency.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        for (_ <- 0 until 3 * residency) {
+          c.io.rdi_lp_state_req.expect(RDIStateReq.nop)
+          c.io.fdi_pl_state_sts.expect(FDIState.linkError)
+          b.step()
+        }
 
-        // Dropping RX satisfies the exit condition and the adapter re-inits.
-        c.io.fdi_lp_rx_active_sts.poke(false.B)
-        waitForState(c, RDIState.reset)
+        // Dropping RX lets the adapter ask RDI for Active, and the PHY's
+        // Reset completes the exit.
+        d.followRx = true
+        b.waitUntil("the RDI Active request")(
+          b.rdiReq(d) == RDIStateReq.active.litValue
+        )
+        c.io.fdi_pl_state_sts.expect(FDIState.linkError)
+        c.io.rdi_pl_state_sts.poke(RDIState.reset)
+        b.waitForState(d, FDIState.reset)
       }
     }
 
-    it("Entered linkError from reset during link init") {
+    it("Entered linkError from reset and held its minimum residency") {
       simulate(dut) { c =>
-        init(c)
+        val (b, d) = single(c)
+        b.init(d)
         c.io.rdi_pl_inband_pres.poke(true.B)
-        c.clock.step(3)
+        b.step(3)
         c.io.rdi_pl_state_sts.poke(RDIState.linkError)
-        waitForState(c, RDIState.linkError)
+        b.waitUntil("linkError")(b.state(d) == FDIState.linkError.litValue)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+
+        // The RDI_BRINGUP request is a flop, so it can still be on the pin in
+        // the first LinkError cycle. The PHY holds its own residency, so that
+        // cycle cannot end LinkError.
+        val stale = b.waitUntil("the request from link init to drop", 3)(
+          b.rdiReq(d) == RDIStateReq.nop.litValue
+        )
+
+        // RX never opened, so only the residency holds the Active request.
+        val waited = stale + b.waitUntil("the RDI Active request")(
+          b.rdiReq(d) == RDIStateReq.active.litValue
+        )
+        assert(waited >= residency - 1, s"asked RDI up after $waited cycles")
         c.io.fdi_pl_inband_pres.expect(false.B)
       }
     }
 
     it("Entered linkError from linkReset") {
       simulate(dut) { c =>
-        bringUpToActive(c)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.linkReset)
-        expectSbAndAccept(c, SideBandMessage.REQ_LINKRESET)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_LINKRESET)
-        ackStall(c)
-        waitForState(c, RDIState.linkReset)
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.linkReset)
+        b.expectSb(d, ReqLinkReset)
+        b.rcv(d, packet(RspLinkReset))
+        b.waitForState(d, FDIState.linkReset)
 
-        // The PHY still reports Active here, so the adapter stays in linkReset
-        // until the error is injected.
+        // The PHY still reports Active here, so the adapter stays in
+        // linkReset until the error is injected.
         c.io.rdi_pl_state_sts.poke(RDIState.linkError)
-        waitForState(c, RDIState.linkError)
+        b.waitForState(d, FDIState.linkError)
         c.io.fdi_pl_inband_pres.expect(false.B)
       }
     }
 
     it("Entered linkError from retrain") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
         c.io.rdi_pl_state_sts.poke(RDIState.retrain)
-        ackStall(c)
-        waitForState(c, RDIState.retrain)
+        b.waitForState(d, FDIState.retrain)
 
         c.io.rdi_pl_state_sts.poke(RDIState.linkError)
-        waitForState(c, RDIState.linkError)
+        b.waitForState(d, FDIState.linkError)
         c.io.fdi_pl_inband_pres.expect(false.B)
       }
     }
 
     it("Entered linkError from disabled") {
       simulate(dut) { c =>
-        bringUpToActive(c)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.disabled)
-        expectSbAndAccept(c, SideBandMessage.REQ_DISABLED)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_DISABLED)
-        ackStall(c)
-        waitForState(c, RDIState.disabled)
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.disabled)
+        b.expectSb(d, ReqDisable)
+        b.rcv(d, packet(RspDisable))
+        b.waitForState(d, FDIState.disabled)
 
         c.io.rdi_pl_state_sts.poke(RDIState.linkError)
-        waitForState(c, RDIState.linkError)
+        b.waitForState(d, FDIState.linkError)
       }
     }
 
     it("Entered linkReset straight out of reset during link init") {
       simulate(dut) { c =>
-        init(c)
-        c.io.rdi_pl_inband_pres.poke(true.B)
-        c.io.rdi_pl_state_sts.poke(RDIState.active)
-        c.clock.step(3)
+        val (b, d) = single(c)
+        b.init(d)
+        b.step(2)
+        b.bringUpRdi(d)
+        b.step(3)
 
-        // A link-reset request during link init: the nop -> linkReset edge is
+        // A link-reset request during link init: the NOP -> linkReset edge is
         // latched while still in reset, so the adapter leaves for linkReset
         // without ever reaching Active. RX is down throughout.
-        c.io.fdi_lp_state_req.poke(RDIStateReq.linkReset)
-        expectSbAndAccept(c, SideBandMessage.REQ_LINKRESET)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_LINKRESET)
-        waitForState(c, RDIState.linkReset)
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.linkReset)
+        b.expectSb(d, ReqLinkReset)
+        b.rcv(d, packet(RspLinkReset))
+        b.waitForState(d, FDIState.linkReset)
         c.io.fdi_pl_inband_pres.expect(false.B)
       }
     }
 
     it("Entered disabled straight out of reset during link init") {
       simulate(dut) { c =>
-        init(c)
-        c.io.rdi_pl_inband_pres.poke(true.B)
-        c.io.rdi_pl_state_sts.poke(RDIState.active)
-        c.clock.step(3)
+        val (b, d) = single(c)
+        b.init(d)
+        b.step(2)
+        b.bringUpRdi(d)
+        b.step(3)
 
-        // A disable request during link init: the nop -> disabled edge is
-        // latched while still in reset, so the adapter leaves for disabled
-        // without ever reaching Active. RX is down the whole time.
-        c.io.fdi_lp_state_req.poke(RDIStateReq.disabled)
-        expectSbAndAccept(c, SideBandMessage.REQ_DISABLED)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_DISABLED)
-        waitForState(c, RDIState.disabled)
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.disabled)
+        b.expectSb(d, ReqDisable)
+        b.rcv(d, packet(RspDisable))
+        b.waitForState(d, FDIState.disabled)
         c.io.fdi_pl_inband_pres.expect(false.B)
+      }
+    }
+
+    it("Entered linkReset with no sideband handshake while RDI was in Reset") {
+      simulate(dut) { c =>
+        val (b, d) = single(c)
+        b.init(d)
+        b.step(3)
+
+        // RDI in Reset: the partner cannot be reached and needs no answer.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.linkReset)
+        var offered = false
+        b.waitUntil("linkReset") {
+          offered ||= c.io.sb_snd.valid.peek().litToBoolean
+          b.state(d) == FDIState.linkReset.litValue
+        }
+        assert(!offered, "a sideband message went out with RDI in Reset")
       }
     }
 
     it("Restarted link init when the link left reset mid-bringup") {
       simulate(dut) { c =>
+        val (b, d) = single(c)
         // Reach FDI_BRINGUP (inband presence is the observable marker) ...
-        init(c)
-        c.io.rdi_pl_inband_pres.poke(true.B)
-        c.io.rdi_pl_state_sts.poke(RDIState.active)
-        c.clock.step(3)
-        expectSbAndAccept(c, SideBandMessage.ADV_CAP)
-        rcvSb(c, SideBandMessage.ADV_CAP)
-        waitUntil(c)(c.io.fdi_pl_inband_pres.peek().litToBoolean)
+        b.reachFdiBringup(d)
+        c.io.param_exch_success.expect(true.B)
 
         // ... then have the physical layer report an error. The link state
-        // leaves reset, so the link-init sub-state machine must rewind all the
-        // way to INIT_START rather than resuming mid-bringup.
+        // leaves reset, so the link-init sub-state machine must rewind all
+        // the way to INIT_START rather than resuming mid-bringup.
         c.io.rdi_pl_state_sts.poke(RDIState.linkError)
-        waitForState(c, RDIState.linkError)
+        b.waitForState(d, FDIState.linkError)
         c.io.fdi_pl_inband_pres.expect(false.B)
+        c.io.param_exch_success.expect(false.B)
 
         // Recovering re-runs link init from the beginning: the capability
-        // advertisement is sent again. Leaving linkError needs an Active
-        // request from the protocol layer while RX is down.
-        c.io.fdi_lp_rx_active_sts.poke(false.B)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.active)
-        waitForState(c, RDIState.reset)
+        // advertisement is sent again.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.waitUntil("the RDI Active request")(
+          b.rdiReq(d) == RDIStateReq.active.litValue
+        )
+        c.io.rdi_pl_state_sts.poke(RDIState.reset)
+        b.waitForState(d, FDIState.reset)
+        b.waitUntil("the RDI Active request")(
+          b.rdiReq(d) == RDIStateReq.active.litValue
+        )
         c.io.rdi_pl_state_sts.poke(RDIState.active)
-        expectSbAndAccept(c, SideBandMessage.ADV_CAP)
+        b.expectSb(d, AdvCap, advCapPayload)
       }
     }
 
     it("Switched from its own Active request to answering the partner's") {
       simulate(dut) { c =>
-        init(c)
-        c.io.rdi_pl_inband_pres.poke(true.B)
-        c.io.rdi_pl_state_sts.poke(RDIState.active)
-        c.clock.step(3)
-        expectSbAndAccept(c, SideBandMessage.ADV_CAP)
-        rcvSb(c, SideBandMessage.ADV_CAP)
+        val (b, d) = single(c)
+        b.reachFdiBringup(d)
 
-        // In FDI_BRINGUP the protocol layer asks for Active first, so the
-        // adapter offers REQ_ACTIVE (held, because the channel is not ready).
-        c.io.fdi_lp_state_req.poke(RDIStateReq.active)
-        waitUntil(c)(
-          c.io.sb_snd.peek().litValue == SideBandMessage.REQ_ACTIVE.litValue
-        )
+        // The protocol layer asks for Active first, so the adapter offers
+        // Req.Active (held, because the channel is not ready).
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.waitUntil("Req.Active")(b.offered(d, ReqActive))
 
-        // The partner's own request then arrives while RX is up: answering it
-        // takes priority, so the offered message switches straight from
-        // REQ_ACTIVE to RSP_ACTIVE without an idle cycle in between.
-        c.io.fdi_lp_rx_active_sts.poke(true.B)
-        c.io.sb_rcv.poke(SideBandMessage.REQ_ACTIVE)
-        waitUntil(c)(
-          c.io.sb_snd.peek().litValue == SideBandMessage.RSP_ACTIVE.litValue
-        )
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
+        // The partner's own request then arrives. Once the receiver is open,
+        // answering it takes priority, so the offered message switches from
+        // Req.Active to Rsp.Active without an idle cycle in between.
+        b.rcv(d, packet(ReqActive))
+        b.waitUntil("Rsp.Active") {
+          c.io.sb_snd.valid.expect(true.B)
+          b.offered(d, RspActive)
+        }
+
+        // The request was not lost: it goes out after the response.
+        b.expectSb(d, RspActive)
+        b.expectSb(d, ReqActive)
       }
     }
 
     it("Returned to Active after the physical layer finished retraining") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
 
         // PHY retrains; the adapter follows it into retrain.
         c.io.rdi_pl_state_sts.poke(RDIState.retrain)
-        ackStall(c)
-        waitForState(c, RDIState.retrain)
+        b.waitForState(d, FDIState.retrain)
 
-        // Retraining completes: the PHY is back in Active and the protocol
-        // layer is ready again, so the adapter should resume Active.
-        c.io.linkmgmt_stalldone.poke(false.B)
+        // The Retrain exit needs a NOP to Active edge from the protocol
+        // layer. The adapter then asks RDI for Active.
+        c.io.fdi_lp_state_req.poke(FDIStateReq.nop)
+        b.step(3)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.active)
+        b.waitUntil("the RDI Active request")(
+          b.rdiReq(d) == RDIStateReq.active.litValue
+        )
         c.io.rdi_pl_state_sts.poke(RDIState.active)
-        c.io.fdi_lp_state_req.poke(RDIStateReq.active)
-        c.io.fdi_lp_rx_active_sts.poke(true.B)
-        waitForState(c, RDIState.active, maxCycles = 80)
+
+        // Every entry to Active runs the Active Entry handshake again.
+        b.expectSb(d, ReqActive)
+        b.rcv(d, packet(RspActive))
+        b.step(4)
+        c.io.fdi_pl_state_sts.expect(FDIState.retrain)
+        b.rcv(d, packet(ReqActive))
+        b.expectSb(d, RspActive)
+        b.waitForState(d, FDIState.active, maxCycles = 80)
       }
     }
 
-    it("Propagated the protocol link-error flag to the physical layer") {
+    it("Propagated link-error flags to the physical layer") {
       simulate(dut) { c =>
-        init(c)
-        c.clock.step()
+        val (b, d) = single(c)
+        b.init(d)
+        b.step()
         c.io.rdi_lp_linkerror.expect(false.B)
+
+        // The protocol layer's lp_linkerror is a level, passed through.
         c.io.fdi_lp_linkerror.poke(true.B)
-        c.clock.step()
+        b.step()
         c.io.rdi_lp_linkerror.expect(true.B)
         c.io.fdi_lp_linkerror.poke(false.B)
-        c.clock.step()
+        b.step()
+        c.io.rdi_lp_linkerror.expect(false.B)
+
+        // The adapter's own errors are events, held until RDI reports
+        // LinkError.
+        c.io.internal_linkerror.poke(true.B)
+        b.step()
+        c.io.internal_linkerror.poke(false.B)
+        for (_ <- 0 until 5) {
+          c.io.rdi_lp_linkerror.expect(true.B)
+          b.step()
+        }
+        c.io.rdi_pl_state_sts.poke(RDIState.linkError)
+        b.step()
         c.io.rdi_lp_linkerror.expect(false.B)
       }
     }
 
     it("Held the sideband message until the channel accepted it") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
 
         // sb_rdy stays low, so the request is presented indefinitely.
-        c.io.fdi_lp_state_req.poke(RDIStateReq.linkReset)
-        c.clock.step(2)
-        c.io.sb_snd.expect(SideBandMessage.REQ_LINKRESET)
-        c.clock.step(4)
-        c.io.sb_snd.expect(SideBandMessage.REQ_LINKRESET)
+        c.io.fdi_lp_state_req.poke(FDIStateReq.linkReset)
+        b.step(2)
+        c.io.sb_snd.valid.expect(true.B)
+        c.io.sb_snd.bits.expect(packet(ReqLinkReset).U)
+        b.step(4)
+        c.io.sb_snd.valid.expect(true.B)
+        c.io.sb_snd.bits.expect(packet(ReqLinkReset).U)
 
         // Once accepted, the exchange can complete.
-        c.io.sb_rdy.poke(true.B)
-        c.clock.step()
-        c.io.sb_rdy.poke(false.B)
-        c.io.sb_rcv.poke(SideBandMessage.RSP_LINKRESET)
-        ackStall(c)
-        waitForState(c, RDIState.linkReset)
+        b.expectSb(d, ReqLinkReset)
+        b.rcv(d, packet(RspLinkReset))
+        b.waitForState(d, FDIState.linkReset)
       }
     }
 
     it("Prioritised a disable request over a link reset") {
       simulate(dut) { c =>
-        bringUpToActive(c)
+        val (b, d) = single(c)
+        b.bringUpToActive(d)
 
-        // Both flows pending: the arbiter must pick the disabled response.
-        c.io.sb_rcv.poke(SideBandMessage.REQ_LINKRESET)
-        c.clock.step(2)
-        c.io.sb_rcv.poke(SideBandMessage.REQ_DISABLED)
-        c.clock.step(2)
-        c.io.sb_rcv.poke(SideBandMessage.NOP)
-        c.io.sb_snd.expect(SideBandMessage.RSP_DISABLED)
+        // Both flows pending before the stall completes: the disabled
+        // response must go first, and the link reset is still answered.
+        d.followStall = false
+        b.rcv(d, packet(ReqLinkReset))
+        b.rcv(d, packet(ReqDisable))
+        b.waitUntil("the FDI stall request")(
+          c.io.linkmgmt_stallreq.peek().litToBoolean
+        )
+        d.followStall = true
+        b.waitUntil("a response")(c.io.sb_snd.valid.peek().litToBoolean)
+        assert(
+          b.offered(d, RspDisable),
+          s"offered ${nameOf(c.io.sb_snd.bits.peek().litValue)} first"
+        )
+        b.expectSb(d, RspDisable)
+        b.expectSb(d, RspLinkReset)
       }
     }
   }
@@ -632,106 +826,68 @@ class AdapterSMTest extends AnyFunSpec with ChiselSim {
   // ==========================================================================
   // Back-to-back pair
   // ==========================================================================
-  describe("AdapterSM pair") {
-    def initPair(c: AdapterSMPairHarness, phyState: RDIState.Type): Unit = {
-      for (p <- Seq(c.io.a, c.io.b)) {
-        p.fdi_lp_state_req.poke(RDIStateReq.nop)
-        p.fdi_lp_linkerror.poke(false.B)
-        p.fdi_lp_rx_active_sts.poke(false.B)
-        p.rdi_pl_state_sts.poke(phyState)
-        p.rdi_pl_inband_pres.poke(false.B)
-        p.sb_rcv.poke(SideBandMessage.NOP)
-        p.sb_rdy.poke(false.B)
-        p.linkmgmt_stalldone.poke(false.B)
-      }
+  describe("AdapterLSM pair") {
+    def bench(c: AdapterLSMPairHarness): Bench =
+      new Bench(
+        c.clock,
+        Seq(new Die(c.io.a, "die A"), new Die(c.io.b, "die B"))
+      )
+
+    def bringUpPair(b: Bench): Unit = {
+      b.dies.foreach(b.init)
+      b.step(2)
+
+      // Both physical layers come up; the adapters exchange capabilities on
+      // their own and reach FDI_BRINGUP, signalled by inband presence.
+      for (d <- b.dies) d.io.rdi_pl_inband_pres.poke(true.B)
+      b.waitUntil("both RDI Active requests")(
+        b.dies.forall(b.rdiReq(_) == RDIStateReq.active.litValue)
+      )
+      for (d <- b.dies) d.io.rdi_pl_state_sts.poke(RDIState.active)
+      b.waitUntil("FDI bring-up on both dies")(
+        b.dies.forall(_.io.fdi_pl_inband_pres.peek().litToBoolean)
+      )
+
+      // Only now do the protocol layers request Active.
+      for (d <- b.dies) d.io.fdi_lp_state_req.poke(FDIStateReq.active)
+      b.waitUntil("both dies Active")(
+        b.dies.forall(b.state(_) == FDIState.active.litValue)
+      )
+      b.step(2)
     }
 
-    def waitPair(
-        c: AdapterSMPairHarness,
-        state: RDIState.Type,
-        maxCycles: Int = 200
-    ): Unit = {
-      var guard = 0
-      while (
-        !(c.io.a.fdi_pl_state_sts.peek().litValue == state.litValue &&
-          c.io.b.fdi_pl_state_sts.peek().litValue == state.litValue)
-        && guard < maxCycles
-      ) {
-        c.clock.step()
-        guard += 1
-      }
-      assert(guard < maxCycles, s"the adapter pair never both reached $state")
-      c.clock.step(2) // let the registered side outputs settle
-    }
-
-    it("Completed a mutual bringup to active over the sideband link") {
-      simulate(new AdapterSMPairHarness(fdiParams, rdiParams, sbParams)) { c =>
-        initPair(c, RDIState.reset)
-        c.clock.step(2)
-
-        // Both physical layers come up; the adapters exchange capabilities on
-        // their own and reach FDI_BRINGUP, signalled by inband presence.
-        for (p <- Seq(c.io.a, c.io.b)) {
-          p.rdi_pl_inband_pres.poke(true.B)
-          p.rdi_pl_state_sts.poke(RDIState.active)
-        }
-        var guard = 0
-        while (
-          !(c.io.a.fdi_pl_inband_pres.peek().litToBoolean &&
-            c.io.b.fdi_pl_inband_pres.peek().litToBoolean) && guard < 100
-        ) {
-          c.clock.step()
-          guard += 1
-        }
-        assert(guard < 100, "the pair never reached FDI bringup")
-
-        // Only now do the protocol layers request Active: the state machine
-        // latches the nop -> active edge while in FDI_BRINGUP.
-        for (p <- Seq(c.io.a, c.io.b)) {
-          p.fdi_lp_state_req.poke(RDIStateReq.active)
-          p.fdi_lp_rx_active_sts.poke(true.B)
-        }
-
-        waitPair(c, RDIState.active)
-        for (p <- Seq(c.io.a, c.io.b)) {
-          p.fdi_pl_inband_pres.expect(true.B)
-          p.fdi_pl_rx_active_req.expect(true.B)
-          p.rdi_lp_state_req.expect(RDIStateReq.active)
+    it("Completed a mutual bring-up to active over the sideband link") {
+      simulate(pair) { c =>
+        val b = bench(c)
+        bringUpPair(b)
+        for (d <- b.dies) {
+          d.io.fdi_pl_inband_pres.expect(true.B)
+          d.io.fdi_pl_rx_active_req.expect(true.B)
+          d.io.rdi_lp_state_req.expect(RDIStateReq.active)
+          d.io.param_exch_success.expect(true.B)
+          d.io.timeout.valid.expect(false.B)
         }
       }
     }
 
     it("Propagated a link reset from one die to the other") {
-      simulate(new AdapterSMPairHarness(fdiParams, rdiParams, sbParams)) { c =>
-        initPair(c, RDIState.active)
-        for (p <- Seq(c.io.a, c.io.b)) p.rdi_pl_inband_pres.poke(true.B)
-        var guard = 0
-        while (
-          !(c.io.a.fdi_pl_inband_pres.peek().litToBoolean &&
-            c.io.b.fdi_pl_inband_pres.peek().litToBoolean) && guard < 100
-        ) {
-          c.clock.step()
-          guard += 1
-        }
-        assert(guard < 100, "the pair never reached FDI bringup")
-        for (p <- Seq(c.io.a, c.io.b)) {
-          p.fdi_lp_state_req.poke(RDIStateReq.active)
-          p.fdi_lp_rx_active_sts.poke(true.B)
-        }
-        waitPair(c, RDIState.active)
+      simulate(pair) { c =>
+        val b = bench(c)
+        bringUpPair(b)
+        val Seq(a, z) = b.dies
 
         // Only die A's protocol layer requests the reset; die B has to follow
         // through the sideband request it receives.
-        c.io.a.fdi_lp_state_req.poke(RDIStateReq.linkReset)
-        c.io.b.fdi_lp_state_req.poke(RDIStateReq.nop)
-        for (p <- Seq(c.io.a, c.io.b)) {
-          p.linkmgmt_stalldone.poke(true.B)
-          p.fdi_lp_rx_active_sts.poke(false.B)
-        }
+        a.io.fdi_lp_state_req.poke(FDIStateReq.linkReset)
+        b.waitForState(a, FDIState.linkReset)
+        a.io.rdi_lp_state_req.expect(RDIStateReq.linkReset)
+        z.io.fdi_pl_state_sts.expect(FDIState.active)
 
-        waitPair(c, RDIState.linkReset)
+        // Die A's RDI request reaches die B through the PHYs as an RDI stall.
+        z.io.fdi_lp_state_req.poke(FDIStateReq.nop)
+        z.io.rdi_pl_stallreq.poke(true.B)
+        b.waitForState(z, FDIState.linkReset)
       }
     }
   }
 }
- */

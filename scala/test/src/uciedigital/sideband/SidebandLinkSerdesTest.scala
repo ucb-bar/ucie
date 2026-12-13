@@ -1,4 +1,3 @@
-/*
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
@@ -55,6 +54,14 @@ class SidebandLinkSerdesTest
     if (SBMsgOpcode.OpsWithoutData.contains(opcode)) 64 else 128
   }
 
+  // In PACKET mode the deserializer checks the header CP at bit 62, even
+  // parity over [61:0], and a bad one holds it contained. Packets meant to get
+  // through need a good CP.
+  def withCp(data: BigInt): BigInt = {
+    val cp = (data & ((BigInt(1) << 62) - 1)).bitCount & 1
+    (data & ~(BigInt(1) << 62)) | (BigInt(cp) << 62)
+  }
+
   def dataForOpcode(opcode: SBMsgOpcode.Type, bitWidth: Int): BigInt = {
     val widthMask = (BigInt(1) << bitWidth) - 1
     val payloadMask = widthMask ^ BigInt(31)
@@ -63,7 +70,9 @@ class SidebandLinkSerdesTest
       16
     ) & (widthMask >> 1))
 
-    ((pattern ^ (opcode.litValue << 17)) & payloadMask) | opcode.litValue
+    withCp(
+      ((pattern ^ (opcode.litValue << 17)) & payloadMask) | opcode.litValue
+    )
   }
 
   def checkSerializedData(
@@ -73,9 +82,9 @@ class SidebandLinkSerdesTest
   ): Unit = {
 
     /** This function checks the data out of the serializer as well as making
- * sure data and clock are low during the waits. If message len is 128 bits
- * then we want 64 data, 32 low, 64 data, 32 low.
- */
+      * sure data and clock are low during the waits. If message len is 128 bits
+      * then we want 64 data, 32 low, 64 data, 32 low.
+      */
     val loopCount = len + ((len / 64) * 32)
     var serializedData = false.B
     var bitstring = ""
@@ -567,6 +576,8 @@ class SidebandLinkSerdesTest
       rxMode: SBRxTxMode.Type
   ): Unit = {
     c.io.ctrl.rxMode.poke(rxMode)
+    c.io.flushRegAccess.poke(false.B)
+    c.io.clearParityContainment.poke(false.B)
     c.io.in.bits.poke(0.U)
     c.io.in.fwClock.poke(false.B)
     c.io.out.msg.ready.poke(false.B)
@@ -614,17 +625,21 @@ class SidebandLinkSerdesTest
       }
       val out = new Bundle {
         val msg = Decoupled(UInt(msgW.W))
+        val packetMode = Output(Bool())
       }
+      val flushRegAccess = Input(Bool())
+      val clearParityContainment = Input(Bool())
+      val headerCpErrEvent = Output(Bool())
     })
 
     val dut = Module(new SidebandLinkDeserializer(sbLinkW, msgW, timeoutCycles))
 
     dut.io.ctrl <> io.ctrl
-    // dut.io.out carries the deserializer's own isRaw tag alongside the
-    // data (see SbLinkRxWord); these tests only care about the data.
-    io.out.msg.valid := dut.io.out.valid
-    io.out.msg.bits := dut.io.out.bits.data
-    dut.io.out.ready := io.out.msg.ready
+    io.out.msg <> dut.io.out
+    io.out.packetMode := dut.io.outPacketMode
+    io.headerCpErrEvent := dut.io.headerCpErrEvent
+    dut.io.flushRegAccess := io.flushRegAccess
+    dut.io.clearParityContainment := io.clearParityContainment
     dut.io.in.bits := io.in.bits
     dut.io.in.fwClock := io.in.fwClock
   }
@@ -642,6 +657,8 @@ class SidebandLinkSerdesTest
         for (i <- 0 until numPackets) {
           // initialize
           c.io.ctrl.rxMode.poke(SBRxTxMode.RAW)
+          c.io.flushRegAccess.poke(false.B)
+          c.io.clearParityContainment.poke(false.B)
           c.io.in.fwClock.poke(false.B)
           c.io.out.msg.ready.poke(false.B)
 
@@ -697,6 +714,8 @@ class SidebandLinkSerdesTest
         for (i <- 0 until numPackets) {
           // initialize
           c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
+          c.io.flushRegAccess.poke(false.B)
+          c.io.clearParityContainment.poke(false.B)
           c.io.in.fwClock.poke(false.B)
           c.io.out.msg.ready.poke(false.B)
 
@@ -719,7 +738,7 @@ class SidebandLinkSerdesTest
           printDebug(
             "[TEST] Generated random bits:  " + toBits(randData, bitWidth)
           )
-          val data = randData | randomOpcode.litValue
+          val data = withCp(randData | randomOpcode.litValue)
 
           printDebug("[TEST] Deserializing (Binary): " + toBits(data, bitWidth))
 
@@ -768,6 +787,8 @@ class SidebandLinkSerdesTest
         for (i <- 0 until numPackets) {
           // initialize
           c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
+          c.io.flushRegAccess.poke(false.B)
+          c.io.clearParityContainment.poke(false.B)
           c.io.in.fwClock.poke(false.B)
           c.io.out.msg.ready.poke(false.B)
 
@@ -793,7 +814,7 @@ class SidebandLinkSerdesTest
           printDebug(
             "[TEST] Generated random bits:  " + toBits(randData, bitWidth)
           )
-          val data = randData | randomOpcode.litValue
+          val data = withCp(randData | randomOpcode.litValue)
 
           printDebug("[TEST] Deserializing (Binary): " + toBits(data, bitWidth))
 
@@ -843,6 +864,8 @@ class SidebandLinkSerdesTest
         for (i <- 0 until numPackets) {
           // initialize
           c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
+          c.io.flushRegAccess.poke(false.B)
+          c.io.clearParityContainment.poke(false.B)
           c.io.in.fwClock.poke(false.B)
           c.io.out.msg.ready.poke(false.B)
 
@@ -876,7 +899,7 @@ class SidebandLinkSerdesTest
           printDebug(
             "[TEST] Generated random bits:  " + toBits(randData, bitWidth)
           )
-          val data = randData | randomOpcode.litValue
+          val data = withCp(randData | randomOpcode.litValue)
 
           printDebug("[TEST] Deserializing (Binary): " + toBits(data, bitWidth))
 
@@ -923,6 +946,8 @@ class SidebandLinkSerdesTest
       simulate((new DeserializerTestHarness(sbLinkW, msgW, timeoutCycles)))
       { c =>
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
+        c.io.flushRegAccess.poke(false.B)
+        c.io.clearParityContainment.poke(false.B)
         c.io.in.fwClock.poke(false.B)
         c.io.out.msg.ready.poke(false.B)
         c.clock.step(50)
@@ -1061,6 +1086,8 @@ class SidebandLinkSerdesTest
         for (i <- 0 until numPackets) {
           // initialize
           c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
+          c.io.flushRegAccess.poke(false.B)
+          c.io.clearParityContainment.poke(false.B)
           c.io.in.fwClock.poke(false.B)
           c.io.out.msg.ready.poke(false.B)
 
@@ -1094,7 +1121,7 @@ class SidebandLinkSerdesTest
           printDebug(
             "[TEST] Generated random bits:  " + toBits(randData, bitWidth)
           )
-          val data = randData | randomOpcode.litValue
+          val data = withCp(randData | randomOpcode.litValue)
 
           printDebug("[TEST] Deserializing (Binary): " + toBits(data, bitWidth))
 
@@ -1111,7 +1138,7 @@ class SidebandLinkSerdesTest
             Note if the forwarded clock keeps running then deserializer would sample
             after reset, but whole ucie would reset, and won't be respondeding to the partner, so
             the partner will timeout
- */
+           */
           // async FIFO mem is not reset, so out.bits may be stale
           for (i <- 0 until 50) {
             c.io.out.msg.valid
@@ -1140,6 +1167,8 @@ class SidebandLinkSerdesTest
         for (i <- 0 until numPackets) {
           // initialize
           c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
+          c.io.flushRegAccess.poke(false.B)
+          c.io.clearParityContainment.poke(false.B)
           c.io.in.fwClock.poke(false.B)
           c.io.out.msg.ready.poke(false.B)
 
@@ -1173,7 +1202,7 @@ class SidebandLinkSerdesTest
           printDebug(
             "[TEST] Generated random bits:  " + toBits(randData, bitWidth)
           )
-          val data = randData | randomOpcode.litValue
+          val data = withCp(randData | randomOpcode.litValue)
 
           printDebug("[TEST] Deserializing (Binary): " + toBits(data, bitWidth))
 
@@ -1294,6 +1323,115 @@ class SidebandLinkSerdesTest
     }
   }
 
+  // Drives one word as serializeData does, and records what the deserializer
+  // shows on every cycle
+  def serializeWatching(
+      c: DeserializerTestHarness,
+      data: BigInt,
+      len: Int
+  ): (Int, Int) = {
+    var cpEvents = 0
+    var outputs = 0
+    def watch(): Unit = {
+      if (c.io.headerCpErrEvent.peek().litToBoolean) cpEvents += 1
+      if (c.io.out.msg.valid.peek().litToBoolean) outputs += 1
+    }
+    for (i <- 0 until len + ((len / 64) * 32)) {
+      val chunkBit = i % 96
+      if (chunkBit < 64) {
+        val bitIdx = (i / 96) * 64 + chunkBit
+        c.io.in.bits.poke(((data >> bitIdx) & 1).U)
+        c.io.in.fwClock.poke(true.B)
+        watch()
+        c.clock.step()
+        c.io.in.fwClock.poke(false.B)
+        watch()
+        c.clock.step()
+      } else {
+        c.io.in.bits.poke(0.U)
+        c.io.in.fwClock.poke(false.B)
+        watch()
+        c.clock.step()
+      }
+    }
+    (cpEvents, outputs)
+  }
+
+  describe("Deserializer header CP containment") {
+    val timeoutCycles = 512
+
+    it("Dropped a bad-CP packet and held containment until cleared") {
+      simulate((new DeserializerTestHarness(sbLinkW, msgW, timeoutCycles))) {
+        c =>
+          val bad =
+            dataForOpcode(SBMsgOpcode.MemoryWrite_64b, 128) ^ (BigInt(1) << 62)
+          val good = dataForOpcode(SBMsgOpcode.CompletionWithoutData, 64)
+
+          resetDeserializer(c, SBRxTxMode.PACKET)
+          val (badEvents, badOutputs) = serializeWatching(c, bad, 128)
+          assert(badEvents == 1, "bad header CP did not raise one event")
+          assert(badOutputs == 0, "bad header CP packet was delivered")
+
+          // Framing is lost after a bad header, so later packets are dropped
+          val (heldEvents, heldOutputs) = serializeWatching(c, good, 64)
+          expectNoDeserializerOutput(c, 20)
+          assert(heldEvents == 0 && heldOutputs == 0)
+
+          c.io.clearParityContainment.poke(true.B)
+          c.clock.step(2)
+          c.io.clearParityContainment.poke(false.B)
+          c.clock.step(10)
+
+          serializeData(c, good.U, 64)
+          expectDeserializerPacket(c, good, 64)
+      }
+    }
+
+    it("Ignored the CP bit in RAW mode") {
+      simulate((new DeserializerTestHarness(sbLinkW, msgW, timeoutCycles))) {
+        c =>
+          val word =
+            dataForOpcode(SBMsgOpcode.MemoryRead_64b, 64) ^ (BigInt(1) << 62)
+
+          resetDeserializer(c, SBRxTxMode.RAW)
+          val (events, _) = serializeWatching(c, word, 64)
+          assert(events == 0, "RAW word raised a header CP event")
+          c.io.out.packetMode.expect(false.B)
+          expectDeserializerPacket(c, word, 64)
+      }
+    }
+  }
+
+  describe("Deserializer RAW re-framing") {
+    val timeoutCycles = 512
+
+    // The receiver leaves reset partway into a remote word, as it does when
+    // the remote is already in SBINIT. The 32 UI gap after that word has to
+    // put it back on the remote's words. Joining at bit 63 leaves one edge,
+    // which must still count as activity before that gap.
+    it("Re-framed in the gap after a word it joined partway through") {
+      simulate((new DeserializerTestHarness(sbLinkW, msgW, timeoutCycles))) {
+        c =>
+          val rand = new scala.util.Random(11)
+          val words = Seq.fill(3)(BigInt(64, rand))
+
+          for (joinAt <- Seq(1, 20, 62, 63)) {
+            resetDeserializer(c, SBRxTxMode.RAW)
+            driveDataEdges(c, words(0), joinAt, 64 - joinAt)
+            for (_ <- 0 until 32) {
+              c.io.out.msg.valid.expect(false.B)
+              c.clock.step()
+            }
+            for (w <- words.tail) {
+              serializeData(c, w.U, 64)
+              c.io.out.packetMode.expect(false.B)
+              expectDeserializerPacket(c, w, 64)
+            }
+          }
+      }
+    }
+  }
+
   class LinkSerdesTestHarness extends Module {
     val io = IO(new Bundle {
       val ctrl = new Bundle {
@@ -1333,8 +1471,8 @@ class SidebandLinkSerdesTest
     )
     val sbClk = SbDriver.bump(
       ser.io.out.clk,
-      ser.io.out.fwClockD0,
-      ser.io.out.fwClockD1,
+      ser.io.out.fwClockD0.asBool,
+      ser.io.out.fwClockD1.asBool,
       includeDefaultModels = true
     )
 
@@ -1344,11 +1482,9 @@ class SidebandLinkSerdesTest
     des.io.in.bits := sbData
     des.io.in.fwClock := sbClk
 
-    // des.io.out carries the deserializer's own isRaw tag alongside the data
-    // (see SbLinkRxWord); this loopback test only cares about the data.
-    io.deserializerIO.out.msg.valid := des.io.out.valid
-    io.deserializerIO.out.msg.bits := des.io.out.bits.data
-    des.io.out.ready := io.deserializerIO.out.msg.ready
+    des.io.flushRegAccess := false.B
+    des.io.clearParityContainment := false.B
+    io.deserializerIO.out.msg <> des.io.out
     io.ctrl.desTimedout := des.io.ctrl.desTimedout
   }
 
@@ -1448,7 +1584,7 @@ class SidebandLinkSerdesTest
           printDebug(
             "[TEST] Generated random bits:  " + toBits(randData, bitWidth)
           )
-          val data = randData | randomOpcode.litValue
+          val data = withCp(randData | randomOpcode.litValue)
 
           printDebug("[TEST] Serializing (Binary):   " + toBits(data, bitWidth))
 
@@ -1616,4 +1752,3 @@ class SidebandLinkSerdesTest
     }
   }
 }
- */

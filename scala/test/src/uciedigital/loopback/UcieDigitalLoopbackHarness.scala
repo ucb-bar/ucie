@@ -1,20 +1,20 @@
-/*
 package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
-import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
 import chisel3.util.experimental.BoringUtils
+import edu.berkeley.cs.uciedigital.common._
 import edu.berkeley.cs.uciedigital.d2dadapter.{D2DAdapter, LinkInitState}
-import edu.berkeley.cs.uciedigital.interfaces._
+import edu.berkeley.cs.uciedigital.fdi._
 import edu.berkeley.cs.uciedigital.logphy._
-import edu.berkeley.cs.uciedigital.protocol._
+import edu.berkeley.cs.uciedigital.protocollayer._
+import edu.berkeley.cs.uciedigital.rdi._
 import edu.berkeley.cs.uciedigital.sideband._
 
 /** Bit positions in the packed observation word.
- *
- * One wide UInt rather than one port per signal: registering many scopes makes
- * the generated Verilator model fault at time zero on this toolchain.
- */
+  *
+  * One wide UInt rather than one port per signal: registering many scopes makes
+  * the generated Verilator model fault at time zero on this toolchain.
+  */
 object DieFlag {
   // RDI, between the adapter and the PHY.
   val rdiInbandPres = 0
@@ -51,21 +51,25 @@ object DieFlag {
   val fdiPlValid = 27
   val fdiLpValid = 28
 
-  // Protocol layer and the chip-facing interface.
+  // Protocol layer and the chip-facing interface. FDI has no receive buffer,
+  // so a received beat is lost only to pl_error, which the layer logs.
   val negotiatedProto = 29
   val protoStalled = 30
-  val rxOverflow = 31
+  val protoRxError = 31
   val chipTxReady = 32
   val chipRxValid = 33
 
-  // AdapterSM link-init probes, zero when exposeAdapterProbes is false.
+  // Adapter LSM link-init probes, zero when exposeAdapterProbes is false.
   val advCapSent = 34
   val advCapRcvd = 35
   val actReqSent = 36
   val actReqRcvd = 37
   val actRspSent = 38
   val actRspRcvd = 39
-  val transitionToActive = 40
+  val activeEntryDone = 40
+
+  // REPAIRCLK asked for the clock-detect switch and the PHY answered
+  val repairClkSwitched = 41
 
   val width = 64
 
@@ -100,27 +104,29 @@ object ProtoCtrl {
 }
 
 /** Two full {ProtocolLayer, D2DAdapter, LogicalPhy} stacks cross-wired at the
- * analog boundary. The adapter is real, so the RDI handshakes the LogPhy
- * harness stubbed out are driven by hardware here.
- *
- * The analog macro is not modelled: pllLock, clocksUngatedAndStable and
- * txSelfCalDone are tied high.
- *
- * @param exposeDataPath
- *   exposes the chip-facing data ports. Leaving them tied off lets the
- *   simulator drop the beat packing, which every test pays for across the
- *   reset wait, so only the data tests turn it on.
- * @param exposeAdapterProbes
- *   taps AdapterSM registers through BoringUtils. The taps register extra
- *   scopes in the Verilator model, so this is an escape hatch: turn it off and
- *   read the same registers from a waveform.
- */
+  * analog boundary, each built and wired as UcieDigitalTop builds it in the
+  * single-clock build. The adapter is real, so the RDI handshakes the LogPhy
+  * harness stands in for are driven by hardware here.
+  *
+  * The analog side is [[LoopbackPhy]]. The register block is not built: the PHY
+  * controls sit at their reset values, the adapter advertises Raw Format as
+  * software sets it before training, and its mailbox and register target are
+  * idle.
+  *
+  * @param exposeDataPath
+  *   exposes the chip-facing data ports. Leaving them tied off lets the
+  *   simulator drop the beat packing, which every test pays for across the
+  *   reset wait, so only the data tests turn it on.
+  * @param exposeAdapterProbes
+  *   taps Adapter LSM registers through BoringUtils. The taps register extra
+  *   scopes in the Verilator model, so this is an escape hatch: turn it off and
+  *   read the same registers from a waveform.
+  */
 class UcieDigitalLoopbackHarness(
     val afeParams: AfeParams = new AfeParams(),
     val sbParams: SidebandParams = new SidebandParams(),
     val rdiParams: RdiParams = RdiParams(64, 32),
     val fdiParams: FdiParams = FdiParams(64, 32),
-    val protocolParams: ProtocolLayerParams = new ProtocolLayerParams(),
     val exposeDataPath: Boolean = false,
     val exposeAdapterProbes: Boolean = true
 ) extends Module {
@@ -140,7 +146,6 @@ class UcieDigitalLoopbackHarness(
 
     val txValid = Option.when(exposeDataPath)(Input(Vec(2, Bool())))
     val txData = Option.when(exposeDataPath)(Input(Vec(2, UInt(beatBits.W))))
-    val rxReady = Option.when(exposeDataPath)(Input(Vec(2, Bool())))
     val rxData = Option.when(exposeDataPath)(Output(Vec(2, UInt(beatBits.W))))
   })
 
@@ -150,45 +155,30 @@ class UcieDigitalLoopbackHarness(
         afeParams = afeParams,
         sbParams = sbParams,
         rdiParams = rdiParams
-      )(sim = true)
+      )
     )
   )
   val adapters =
     Seq.fill(2)(Module(new D2DAdapter(fdiParams, rdiParams, sbParams)))
   val protocols = Seq.fill(2)(
-    Module(new ProtocolLayer(protocolParams, fdiParams, sbParams))
+    Module(new ProtocolLayer(fdiParams = fdiParams, sbParams = sbParams))
   )
 
   for (i <- 0 until 2) {
     val phy = phys(i).io
-    val peer = phys(1 - i).io
     val adapter = adapters(i).io
     val proto = protocols(i).io
 
-    // The peer's half rate pair becomes a serial stream at its bump driver.
-    val peerSb = peer.analog.sidebandLink.out
-    phy.analog.sidebandLink.in.bits :=
-      SbDriver.bump(
-        peerSb.clk,
-        peerSb.d0.asBool,
-        peerSb.d1.asBool,
-        includeDefaultModels = true
-      )
-    phy.analog.sidebandLink.in.fwClock :=
-      SbDriver.bump(
-        peerSb.clk,
-        peerSb.fwClockD0.asBool,
-        peerSb.fwClockD1.asBool,
-        includeDefaultModels = true
-      )
+    val repairClkSwitched = Wire(Bool())
+    LoopbackPhy.connect(phy.analog, phys(1 - i).io.analog, repairClkSwitched)
+    val tuner = Module(new DefaultTuner(afeParams))
+    phy.hwTuner <> tuner.io
 
-    phy.analog.mainband.rx.bits := peer.analog.mainband.tx.bits
-    phy.analog.mainband.rx.valid := peer.analog.mainband.tx.valid
-    phy.analog.mainband.tx.ready := peer.analog.mainband.rx.ready
-
-    phy.analog.status.pllLock := true.B
-    phy.analog.status.clocksUngatedAndStable := true.B
-    phy.analog.status.txSelfCalDone := true.B
+    // The single-clock build: both divided domains are this clock
+    val mainbandResets = Module(new MainbandResets(false))
+    phy.clkRst := mainbandResets.io.out
+    adapter.clkRst := mainbandResets.io.out
+    proto.clkRst := mainbandResets.io.out
 
     // The whole stack in two lines, as UcieDigitalTop wires it. Driving any FDI
     // signal here as well would win by last connect and make the protocol layer
@@ -198,54 +188,47 @@ class UcieDigitalLoopbackHarness(
 
     // Error reporting is enabled by these, so tying them low would gate FDI
     // error reporting off rather than leave it at its default.
-    adapter.regs.corrProtoReport := true.B
-    adapter.regs.nonFatalProtoReport := true.B
-    adapter.regs.fatalProtoReport := true.B
+    proto.ctrl.corrProtoReport := true.B
+    proto.ctrl.nonFatalProtoReport := true.B
+    proto.ctrl.fatalProtoReport := true.B
+
+    // The adapter's register side. Raw Format resets to 0, and software sets
+    // it before training, or {AdvCap.Adapter} resolves to no protocol.
+    adapter.regs.rawFormatEnable := true.B
+    adapter.regs.swRetrain := io.protoCtrl(i)(ProtoCtrl.retrain)
+    adapter.regs.linkReset := false.B
+    adapter.regs.remoteRegAccessThreshold := 0.U
+    adapter.regs.internalCorrError := false.B
+    adapter.regs.internalNonFatalError := false.B
+    adapter.regs.internalFatalError := false.B
+    adapter.regs.linkDownError := false.B
+    adapter.regs.mailboxSideband.req.valid := false.B
+    adapter.regs.mailboxSideband.req.bits :=
+      0.U.asTypeOf(adapter.regs.mailboxSideband.req.bits)
+    adapter.regs.mailboxSideband.resp.ready := true.B
+    // As UcieController ties it, with no register block behind it
+    adapter.regs.sidebandRegTarget.req.ready := false.B
+    adapter.regs.sidebandRegTarget.resp.valid := false.B
+    adapter.regs.sidebandRegTarget.resp.bits :=
+      0.U.asTypeOf(adapter.regs.sidebandRegTarget.resp.bits)
 
     // Identical parameters on both dies so PARAM interoperates, and no retries
     // because a retry costs another full timeout.
+    LoopbackPhy.tieCtrl(phy.ctrl)
     phy.ctrl.pwrGood := io.pwrGood(i)
     phy.ctrl.swStartLinkTraining := io.swStartLinkTraining(i)
-    phy.ctrl.retryTrainingAmt := 0.U
-    phy.ctrl.maxErrorThresholdPerLane := 0.U
-    phy.ctrl.changeInRuntimeLinkCtrlRegsDetected := false.B
-    phy.ctrl.runtimeLinkCtrlBusyBit := false.B
-    phy.ctrl.runtimeRequestForRepair := false.B
-    phy.ctrl.swRetrainRequest := false.B
-    phy.ctrl.linkOpParamOverride := false.B
-    phy.ctrl.clockPhaseSelect := 0.U
 
-    phy.ctrl.localPhyParamSettings.valid := true.B
-    phy.ctrl.localPhyParamSettings.bits.voltageSwing := 0.U
-    phy.ctrl.localPhyParamSettings.bits.maxDataRate := 0.U
-    phy.ctrl.localPhyParamSettings.bits.clockMode := 0.U
-    phy.ctrl.localPhyParamSettings.bits.clockPhase := 0.U
-    phy.ctrl.localPhyParamSettings.bits.ucieSx8 := 0.U
-    phy.ctrl.localPhyParamSettings.bits.sbFeatExt := 0.U
-    phy.ctrl.localPhyParamSettings.bits.txAdjRuntime := 0.U
-    phy.ctrl.localPhyParamSettings.bits.moduleId := 0.U
-
-    phy.ctrl.linkTrainingParameters.clockPhase := 0.U
-    phy.ctrl.linkTrainingParameters.dataPattern := 0.U
-    phy.ctrl.linkTrainingParameters.validPattern := 0.U
-    phy.ctrl.linkTrainingParameters.patternMode := 0.U
-    phy.ctrl.linkTrainingParameters.iterationCount := 0.U
-    phy.ctrl.linkTrainingParameters.idleCount := 0.U
-    phy.ctrl.linkTrainingParameters.burstCount := 0.U
-    phy.ctrl.linkTrainingParameters.maxErrorThreshold := 0.U
-    phy.ctrl.linkTrainingParameters.comparisonMode := 0.U
-
-    // The protocol layer decides when to present Active, because the adapter
-    // edge-detects nop to active and only inside its bring-up window. A level
-    // held from reset consumes the edge before that window opens.
+    // In Reset the protocol layer asks for Active on pl_inband_pres by
+    // itself. The software request goes with Start Link Training, as the
+    // register bridge drives it.
     proto.ctrl.requestActive := io.protoCtrl(i)(ProtoCtrl.active)
     proto.ctrl.requestRetrain := io.protoCtrl(i)(ProtoCtrl.retrain)
     proto.ctrl.requestLinkReset := io.protoCtrl(i)(ProtoCtrl.linkReset)
     proto.ctrl.requestDisable := io.protoCtrl(i)(ProtoCtrl.disable)
+    proto.ctrl.requestLinkError := false.B
 
     proto.mainbandTx.valid := io.txValid.map(_(i)).getOrElse(false.B)
     proto.mainbandTx.bits.data := io.txData.map(_(i)).getOrElse(0.U)
-    proto.mainbandRx.ready := io.rxReady.map(_(i)).getOrElse(false.B)
     io.rxData.foreach(_(i) := proto.mainbandRx.bits.data)
 
     io.ltState(i) := phy.status.ltState
@@ -292,23 +275,30 @@ class UcieDigitalLoopbackHarness(
 
     f(DieFlag.negotiatedProto) := proto.status.negotiatedProtocolValid
     f(DieFlag.protoStalled) := proto.status.stalled
-    f(DieFlag.rxOverflow) := proto.status.rxOverflow
+    // A level, because a dropped beat is a one-cycle event
+    val rxErrorSeen = RegInit(false.B)
+    when(proto.status.errUncorrectable) { rxErrorSeen := true.B }
+    f(DieFlag.protoRxError) := rxErrorSeen
     f(DieFlag.chipTxReady) := proto.mainbandTx.ready
     f(DieFlag.chipRxValid) := proto.mainbandRx.valid
+    f(DieFlag.repairClkSwitched) := repairClkSwitched
 
-    // advCapSent and advCapRcvd are a live view of PARAM_EXCH, not a record
-    // that it happened: the adapter clears both on leaving that sub-state.
+    // advCapSent and advCapRcvd stay set once the link is up, until the LSM
+    // goes down
     if (exposeAdapterProbes) {
-      val sm = adapters(i).linkManager
-      io.adapterLinkInit(i) := BoringUtils.tapAndRead(sm.linkInitStateReg)
-      f(DieFlag.advCapSent) := BoringUtils.tapAndRead(sm.paramExchSbMsgSntFlag)
-      f(DieFlag.advCapRcvd) := BoringUtils.tapAndRead(sm.paramExchSbMsgRcvFlag)
-      f(DieFlag.actReqSent) := BoringUtils.tapAndRead(sm.activeSbMsgExtReqReg)
-      f(DieFlag.actReqRcvd) := BoringUtils.tapAndRead(sm.activeSbMsgReqRcvFlag)
-      f(DieFlag.actRspSent) := BoringUtils.tapAndRead(sm.activeSbMsgExtRspReg)
-      f(DieFlag.actRspRcvd) := BoringUtils.tapAndRead(sm.activeSbMsgRspRcvFlag)
-      f(DieFlag.transitionToActive) :=
-        BoringUtils.tapAndRead(sm.transitionToActiveReg)
+      val lsm = adapters(i).linkManager
+      io.adapterLinkInit(i) := BoringUtils.tapAndRead(lsm.initSM.stateReg)
+      f(DieFlag.advCapSent) := BoringUtils.tapAndRead(lsm.initSM.advCapSentFlag)
+      f(DieFlag.advCapRcvd) := BoringUtils.tapAndRead(lsm.initSM.advCapRcvdFlag)
+      f(DieFlag.actReqSent) :=
+        BoringUtils.tapAndRead(lsm.requester.io.sentReqActive)
+      f(DieFlag.actReqRcvd) :=
+        BoringUtils.tapAndRead(lsm.responder.io.peerReqActive)
+      f(DieFlag.actRspSent) :=
+        BoringUtils.tapAndRead(lsm.responder.io.sentRspActive)
+      f(DieFlag.actRspRcvd) :=
+        BoringUtils.tapAndRead(lsm.requester.io.rcvdRspActive)
+      f(DieFlag.activeEntryDone) := BoringUtils.tapAndRead(lsm.activeEntryDone)
     } else {
       io.adapterLinkInit(i) := LinkInitState.INIT_START
     }
@@ -316,4 +306,3 @@ class UcieDigitalLoopbackHarness(
     io.flags(i) := f.asUInt
   }
 }
- */

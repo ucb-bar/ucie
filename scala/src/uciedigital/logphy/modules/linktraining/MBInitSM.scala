@@ -32,6 +32,15 @@ class MBInitSM(afeParams: AfeParams, sbParams: SidebandParams) extends Module {
     val localPhySettings = Flipped(Valid(new PHYParamExchangeIO()))
     val targetWidthCode = Input(UInt(3.W))
 
+    // REPAIRCLK reports every clock lane as passing without looking, and
+    // asks the PHY for nothing
+    val repairClkBypass = Input(Bool())
+    // The PHY's clock-detect mode: asked for through REPAIRCLK (a decode of
+    // the state, for the LTSM to register), and `rxClkSrcSettled` once the
+    // PHY's RX clock source is as asked, there and after the switch back
+    val rxClkFromTxQReq = Output(Bool())
+    val rxClkSrcSettled = Input(Bool())
+
     val currentState = Output(MBInitState())
     val mbLaneCtrlIo = new MainbandLaneCtrlIO(afeParams)
     val mbInitCalStart = Output(Bool())
@@ -188,6 +197,14 @@ class MBInitSM(afeParams: AfeParams, sbParams: SidebandParams) extends Module {
   responder.io.phyParams.localPhySettings.bits.clockMode := localNegotiatedClockMode
   responder.io.phyParams.localPhySettings.bits.maxDataRate := localNegotiatedMaxDataRate
   responder.io.phyParams.interoperableParamsFound := interoperableParamsFound
+
+  // The RX samples the forwarded clock as data through REPAIRCLK. Both halves
+  // enter and leave the state together, so either names it.
+  io.rxClkFromTxQReq := !io.repairClkBypass &&
+    (requester.io.currentState === MBInitState.sREPAIRCLK ||
+      responder.io.currentState === MBInitState.sREPAIRCLK)
+  responder.io.rxClkSrcSettled := io.rxClkSrcSettled
+  responder.io.repairClkBypass := io.repairClkBypass
 
   // ===========================================================================
   // Outputs
@@ -837,6 +854,10 @@ class MBInitResponder(afeParams: AfeParams, sbParams: SidebandParams)
     val txWidthChanged = Input(Bool())
     val localTxFunctionalLanes = Input(UInt(3.W))
     val localTxCodeValid = Input(Bool())
+    // The PHY's RX clock source is as REPAIRCLK asked, so the reader may arm
+    val rxClkSrcSettled = Input(Bool())
+    // REPAIRCLK's result is a pass whatever the reader saw
+    val repairClkBypass = Input(Bool())
 
     val done = Output(Bool())
     val error = Output(Bool())
@@ -956,14 +977,15 @@ class MBInitResponder(afeParams: AfeParams, sbParams: SidebandParams)
   io.phyParams.remotePhySettings.bits.maxDataRate := sbMsgExchanger.io.resp
     .bits(67, 64)
 
-  // MsgInfo[3] is RRDCK_L, which a Standard Package lacks, so it passes
+  // MsgInfo[3] is RRDCK_L, which a Standard Package lacks, so it passes.
+  // With the check bypassed, so does every other lane.
   val mbRepairClkResult = Wire(UInt(16.W))
   mbRepairClkResult := Cat(
     0.U(12.W),
     1.U(1.W),
-    io.patternReaderIo.resp.bits.perLaneStatusBits(2),
-    io.patternReaderIo.resp.bits.perLaneStatusBits(1),
-    io.patternReaderIo.resp.bits.perLaneStatusBits(0)
+    io.repairClkBypass || io.patternReaderIo.resp.bits.perLaneStatusBits(2),
+    io.repairClkBypass || io.patternReaderIo.resp.bits.perLaneStatusBits(1),
+    io.repairClkBypass || io.patternReaderIo.resp.bits.perLaneStatusBits(0)
   )
 
   // MsgInfo[1] is RRDVLD_L, which passes as RRDCK_L does
@@ -1107,9 +1129,13 @@ class MBInitResponder(afeParams: AfeParams, sbParams: SidebandParams)
           sbMsgExchanger.io.rxRefBitPattern.valid := true.B
           sbMsgExchanger.io.rxRefBitPattern.bits := SBM.MBINIT_REPAIRCLK_INIT_REQ
 
+          // The reader arms, and so the resp goes out and the partner's
+          // pattern starts, only once the RX samples the forwarded clock as
+          // data
           io.patternReaderIo.req.bits.patternType := PatternSelect.CLKREPAIR
           io.patternReaderIo.req.valid :=
-            sbMsgExchanger.io.msgReceived && !readerArmed
+            sbMsgExchanger.io.msgReceived && !readerArmed &&
+              io.rxClkSrcSettled
           when(io.patternReaderIo.req.fire) {
             readerArmed := true.B
           }
@@ -1167,9 +1193,11 @@ class MBInitResponder(afeParams: AfeParams, sbParams: SidebandParams)
           sbMsgExchanger.io.rxRefBitPattern.valid := true.B
           sbMsgExchanger.io.rxRefBitPattern.bits := SBM.MBINIT_REPAIRVAL_INIT_REQ
 
+          // Only once the RX is back on the forwarded clock after REPAIRCLK
           io.patternReaderIo.req.bits.patternType := PatternSelect.VALTRAIN
           io.patternReaderIo.req.valid :=
-            sbMsgExchanger.io.msgReceived && !readerArmed
+            sbMsgExchanger.io.msgReceived && !readerArmed &&
+              io.rxClkSrcSettled
           when(io.patternReaderIo.req.fire) {
             readerArmed := true.B
           }

@@ -166,6 +166,9 @@ class RDIStateMachine(sbParams: SidebandParams) extends Module {
   }
   requester.io.rspActiveSent := rspActiveSent
 
+  // Set while our request stays open only to take the remote's answer
+  val requesterDrainOnly = RegInit(false.B)
+
   // An Active request goes to Reset once the LTSM was down. No sideband message
   // exists for this.
   val inLinkDown = (currentState === RDIState.linkReset) ||
@@ -216,12 +219,24 @@ class RDIStateMachine(sbParams: SidebandParams) extends Module {
     (io.internalReset ||
       (activeExitRequested && !responder.io.linkErrorResponsePending))
   // A move the responder makes ends our other exchanges, including one
-  // starting now, so none carries into a state it was not meant for. One
-  // for the same state is moot once the remote's move gets us there.
+  // starting now, so none carries into a state it was not meant for. One for
+  // the same state whose request has gone out is the exception: when both
+  // sides ask at once, the remote still answers ours, and an aborted
+  // request would leave that answer unclaimed (an unhandled message). So it
+  // stays open to take the answer, and its own move is dropped, since the
+  // responder's got us there and the answer may land after we move on.
+  val sameStateOwed = requester.io.requestSent &&
+    requester.io.targetState === responder.io.targetState &&
+    responder.io.targetState =/= RDIState.linkError
   requester.io.abort := linkErrorExit || localOnlyLinkError ||
-    responderMoves ||
+    (responderMoves && !sameStateOwed) ||
     (responder.io.linkErrorRequestSeen && !localLinkErrorEvent &&
       !requester.io.linkErrorExchangePending)
+  when(requester.io.abort || requester.io.transitionDone) {
+    requesterDrainOnly := false.B
+  }.elsewhen(responderMoves && sameStateOwed) {
+    requesterDrainOnly := true.B
+  }
   responder.io.abort := linkErrorExit ||
     (localLinkErrorEvent && !responder.io.linkErrorRequestSeen &&
       !responder.io.linkErrorResponsePending)
@@ -255,7 +270,7 @@ class RDIStateMachine(sbParams: SidebandParams) extends Module {
       currentState := responder.io.targetState
     }.elsewhen(
       requester.io.transitionDone && !responderCommits &&
-        arcOk(currentState, requester.io.targetState)
+        !requesterDrainOnly && arcOk(currentState, requester.io.targetState)
     ) {
       currentState := requester.io.targetState
     }
@@ -288,6 +303,9 @@ class RDIStateMachineRequester(sbParams: SidebandParams) extends Module {
     val transitionDone = Output(Bool())
     val targetState = Output(RDIState())
     val handshakeTimedOut = Output(Bool())
+
+    // The request message has gone out, so the remote owes an answer
+    val requestSent = Output(Bool())
   })
 
   object Substate extends ChiselEnum {
@@ -319,6 +337,8 @@ class RDIStateMachineRequester(sbParams: SidebandParams) extends Module {
   io.transitionDone := false.B
   io.targetState := pendingTargetReg
   io.busy := substateReg =/= Substate.sIdle
+  io.requestSent := substateReg === Substate.sExchange &&
+    sbMsgExchanger.io.msgSent
   io.exitPending := substateReg === Substate.sExchange &&
     (pendingKindReg === RDIStateMachineKind.retrain ||
       pendingKindReg === RDIStateMachineKind.linkReset ||

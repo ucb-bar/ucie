@@ -226,11 +226,7 @@ module MBInitToLtsm_props #(
     !stall;
   endproperty
   // Its sub-state sits at PARAM until started, and steps through MBINIT in
-  // order
-  logic [2:0] state_q;
-  always_ff @(posedge clk or posedge rst)
-    if (rst) state_q <= '0;
-    else state_q <= state;
+  // order (state_q above)
   property p_state_idle;
     !ran |-> state == '0;
   endproperty

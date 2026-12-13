@@ -34,6 +34,8 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
   // The controller's side
   val lanes = dut.io.analog.lanes
   dut.io.ctlSel := in("ctl_sel", Bool())
+  dut.io.txEqFromPhyTest := in("eq_from_phytest", Bool())
+  dut.io.rxTermFromPhyTest := in("term_from_phytest", Bool())
   lanes.mbTxDataEn := in("tx_data_en", UInt(n.W)).asBools
   lanes.mbTxValidEn := in("tx_valid_en", Bool())
   lanes.mbTxTrackEn := in("tx_track_en", Bool())
@@ -53,6 +55,11 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
   dut.io.analog.freqSel := 0.U.asTypeOf(dut.io.analog.freqSel)
   dut.io.pllLock := in("pll_lock_in", Bool())
   out("pll_lock_out", Bool()) := dut.io.analog.pllLock
+  // The REPAIRCLK clock-detect switch passes through unchanged
+  dut.io.analog.rxClkFromTxQReq := in("rx_clk_from_txq_req_in", Bool())
+  out("rx_clk_from_txq_req_out", Bool()) := dut.io.rxClkFromTxQReq
+  dut.io.rxClkFromTxQAck := in("rx_clk_from_txq_ack_in", Bool())
+  out("rx_clk_from_txq_ack_out", Bool()) := dut.io.analog.rxClkFromTxQAck
 
   // Mainband words, each lane's word side by side
   val w = afe.mbSerializerRatio
@@ -72,7 +79,8 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
     .asTypeOf(dut.io.phyRx.data)
   dut.io.phyRx.valid := in("phy_rx_valid", UInt(w.W))
   dut.io.phyRx.track := in("phy_rx_track", UInt(w.W))
-  // The controller takes nothing from the P clock lane, so its words are free
+  // The P clock lane's and track's words reach the controller through the
+  // clock repair detectors, as RCKP, RCKN and RTRK
   dut.io.phyRx.clkp := in("phy_rx_clkp", UInt(w.W))
   out("mb_rx_data", UInt((n * w).W)) := dut.io.mbRx.data.asUInt
   out("mb_rx_valid", UInt(w.W)) := dut.io.mbRx.valid

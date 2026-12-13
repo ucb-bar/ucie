@@ -54,7 +54,10 @@ class SidebandChannelRandomTest
   val sbLinkW = 1
   val numCredits = 8
   val desTimeoutCycles = 256
-  val depths = SidebandPriorityQueueDepths(4, 4, 4, 4)
+  // Completions take no credit, so the nodes require room for all 32 tags a
+  // requester can have outstanding. The other classes stay shallow so the
+  // queue-full cases are reachable.
+  val depths = SidebandPriorityQueueDepths(4, 32, 4, 4)
   val protocolDefaultRandomPackets = 80
   val d2dDefaultRandomPackets = 81
   val logPhyDefaultRandomPackets = 66
@@ -94,6 +97,9 @@ class SidebandChannelRandomTest
   def remoteOf(msg: BigInt): Boolean = (((msg >> 58) & BigInt(1)) == 1)
   def bitWidthForOpcode(opcode: BigInt): Int =
     if (noDataOpcodes.contains(opcode)) 64 else 128
+
+  // On FDI and RDI an opcode without data sends only its header phases
+  def ncBeats(msg: BigInt): Int = bitWidthForOpcode(opcodeOf(msg)) / ncW
 
   def parity(value: BigInt, width: Int): BigInt = {
     var p = BigInt(0)
@@ -147,6 +153,35 @@ class SidebandChannelRandomTest
   def consumesCredit(msg: BigInt): Boolean = !isRegAccessCompletion(
     opcodeOf(msg)
   )
+
+  // Memory and configuration accesses may target the remote die. DMS register
+  // accesses stay local.
+  val remoteRegRequestOpcodes = {
+    import SBMsgOpcode._
+    Seq(
+      MemoryRead_32b,
+      MemoryWrite_32b,
+      ConfigurationRead_32b,
+      ConfigurationWrite_32b,
+      MemoryRead_64b,
+      MemoryWrite_64b,
+      ConfigurationRead_64b,
+      ConfigurationWrite_64b
+    ).map(_.litValue).toSet
+  }
+  val regRequestOpcodes = remoteRegRequestOpcodes ++ {
+    import SBMsgOpcode._
+    Seq(
+      DMSRegisterRead_32b,
+      DMSRegisterWrite_32b,
+      DMSRegisterRead_64b,
+      DMSRegisterWrite_64b
+    ).map(_.litValue).toSet
+  }
+  def isRegRequest(msg: BigInt): Boolean =
+    regRequestOpcodes.contains(opcodeOf(msg))
+  def isRemoteRegRequest(msg: BigInt): Boolean =
+    remoteOf(msg) && remoteRegRequestOpcodes.contains(opcodeOf(msg))
 
   // Builds a packet and sets CP/DP for the chosen opcode.
   def makeMsg(
@@ -260,23 +295,28 @@ class SidebandChannelRandomTest
   // Serial Capture Helpers
   // ============================================================================
 
-  // Reassembles four NC beats into one 128-bit packet.
+  // Reassembles NC beats into one packet. Phase 0 carries the opcode, which
+  // sets the length, and the phases of a packet are on consecutive cycles.
   class NcPacketCapture(port: Port, scoreboard: PacketScoreboard) {
     private var beats = 0
+    private var target = 0
     private var data = BigInt(0)
 
     def observe(valid: Boolean, bits: BigInt): Option[BigInt] = {
       var completed: Option[BigInt] = None
       if (valid) {
+        if (beats == 0) target = ncBeats(bits)
         data |= (bits & mask(ncW)) << (beats * ncW)
         beats += 1
-        if (beats == (msgW / ncW)) {
+        if (beats == target) {
           val packet = data
-          scoreboard.observe(port, data)
+          scoreboard.observe(port, data, target * ncW)
           beats = 0
           data = 0
           completed = Some(packet)
         }
+      } else {
+        assert(beats == 0, s"${port.name} packet had a gap after $beats beats")
       }
       completed
     }
@@ -350,27 +390,8 @@ class SidebandChannelRandomTest
   // ============================================================================
 
   class ProtocolHarness extends Module {
-    val io = IO(new Bundle {
-      val layer = new Bundle {
-        val in = Flipped(Decoupled(UInt(msgW.W)))
-        val out = Decoupled(UInt(msgW.W))
-        val status = new Bundle {
-          val sbParityErr = Output(Bool())
-          val rxPriorityQueuesFull = Output(Bool())
-          val invalidRouteUpper = Output(Bool())
-          val invalidRouteCurr = Output(Bool())
-          val invalidRouteLower = Output(Bool())
-        }
-      }
-      val fdi = new Bundle {
-        val in = Flipped(Valid(UInt(ncW.W)))
-        val out = Valid(UInt(ncW.W))
-        val txCreditReturn = Input(Bool())
-        val rxCreditReturn = Output(Bool())
-      }
-    })
-
     val dut = Module(new ProtocolSidebandChannel(msgW, ncW, numCredits, depths))
+    val io = IO(chiselTypeOf(dut.io))
     dut.io <> io
 
     block(Verification) {
@@ -391,33 +412,8 @@ class SidebandChannelRandomTest
   }
 
   class D2DHarness extends Module {
-    val io = IO(new Bundle {
-      val fdi = new Bundle {
-        val in = Flipped(Valid(UInt(ncW.W)))
-        val out = Valid(UInt(ncW.W))
-        val txCreditReturn = Input(Bool())
-        val rxCreditReturn = Output(Bool())
-      }
-      val rdi = new Bundle {
-        val in = Flipped(Valid(UInt(ncW.W)))
-        val out = Valid(UInt(ncW.W))
-        val txCreditReturn = Input(Bool())
-        val rxCreditReturn = Output(Bool())
-      }
-      val layer = new Bundle {
-        val in = Flipped(Decoupled(UInt(msgW.W)))
-        val out = Decoupled(UInt(msgW.W))
-        val status = new Bundle {
-          val sbParityErr = Output(Bool())
-          val rxPriorityQueuesFull = Output(Bool())
-          val invalidRouteUpper = Output(Bool())
-          val invalidRouteCurr = Output(Bool())
-          val invalidRouteLower = Output(Bool())
-        }
-      }
-    })
-
     val dut = Module(new D2DSidebandChannel(msgW, ncW, ncW, numCredits, depths))
+    val io = IO(chiselTypeOf(dut.io))
     dut.io <> io
 
     block(Verification) {
@@ -438,18 +434,24 @@ class SidebandChannelRandomTest
 
   class LogPhyHarness extends Module {
     val io = IO(new Bundle {
+      val linkReset = Input(Bool())
+      val flushRegAccess = Input(Bool())
+      val clearParityContainment = Input(Bool())
       val rdi = new Bundle {
         val in = Flipped(Valid(UInt(ncW.W)))
         val out = Valid(UInt(ncW.W))
         val txCreditReturn = Input(Bool())
         val rxCreditReturn = Output(Bool())
         val activity = Output(Bool())
+        val txHold = Input(Bool())
       }
       val layer = new Bundle {
         val in = Flipped(Decoupled(UInt(msgW.W)))
         val out = Decoupled(UInt(msgW.W))
+        val outIsRaw = Output(Bool())
         val status = new Bundle {
           val sbParityErr = Output(Bool())
+          val sbParityErrEvent = Output(Bool())
           val rxPriorityQueuesFull = Output(Bool())
           val desTimedout = Output(Bool())
           val invalidRouteUpper = Output(Bool())
@@ -485,8 +487,16 @@ class SidebandChannelRandomTest
         depths
       )
     )
+    dut.io.linkReset := io.linkReset
+    dut.io.flushRegAccess := io.flushRegAccess
+    dut.io.clearParityContainment := io.clearParityContainment
     dut.io.rdi <> io.rdi
-    dut.io.layer <> io.layer
+    dut.io.layer.in <> io.layer.in
+    io.layer.status <> dut.io.layer.status
+    io.layer.out.valid := dut.io.layer.out.valid
+    io.layer.out.bits := dut.io.layer.out.bits.data
+    io.layer.outIsRaw := dut.io.layer.out.bits.isRaw
+    dut.io.layer.out.ready := io.layer.out.ready
     dut.io.link.in <> io.link.in
     dut.io.link.ctrl <> io.link.ctrl
     // This harness stands in for the PHY, so the half rate pair the channel
@@ -538,16 +548,22 @@ class SidebandChannelRandomTest
 
   // These route models feed the scoreboard; the DUT still decides the real route.
   def routeD2D(from: Port, msg: BigInt): Option[Port] = from match {
+    // The Adapter answers a Protocol Layer register access to the PHY itself
     case FdiPort =>
-      if (!remoteOf(msg) && dstOf(msg) == 1) Some(LayerPort)
+      if (!remoteOf(msg) && dstOf(msg) == 2 && isRegRequest(msg))
+        Some(LayerPort)
+      else if (!remoteOf(msg) && dstOf(msg) == 1) Some(LayerPort)
       else if (remoteOf(msg) || dstOf(msg) == 2) Some(RdiPort)
       else None
     case LayerPort =>
       if (!remoteOf(msg) && dstOf(msg) == 0) Some(FdiPort)
       else if (remoteOf(msg) || dstOf(msg) == 2) Some(RdiPort)
       else None
+    // Remote register requests and all completions from RDI end at the Adapter
     case RdiPort =>
-      if (dstOf(msg) == 1) Some(LayerPort)
+      if (isRemoteRegRequest(msg) || isRegAccessCompletion(opcodeOf(msg)))
+        Some(LayerPort)
+      else if (dstOf(msg) == 1) Some(LayerPort)
       else if (dstOf(msg) == 0) Some(FdiPort)
       else None
     case LinkPort => None
@@ -570,8 +586,10 @@ class SidebandChannelRandomTest
       if (!remoteOf(msg) && (dstOf(msg) == 0 || dstOf(msg) == 1)) Some(RdiPort)
       else if (remoteOf(msg)) Some(LinkPort)
       else None
+    // A remote register request from the link goes up to the Adapter
     case LinkPort =>
-      if (dstOf(msg) == 2) Some(LayerPort)
+      if (isRemoteRegRequest(msg)) Some(RdiPort)
+      else if (dstOf(msg) == 2) Some(LayerPort)
       else if (dstOf(msg) == 0 || dstOf(msg) == 1) Some(RdiPort)
       else None
     case _ => None
@@ -736,6 +754,7 @@ class SidebandChannelRandomTest
           c.io.layer.in.valid.poke(false.B)
           c.io.fdi.in.valid.poke(false.B)
           c.io.fdi.txCreditReturn.poke(false.B)
+          c.io.fdi.txHold.poke(false.B)
         }
         def drain(): Unit = {
           idleInputs()
@@ -754,7 +773,7 @@ class SidebandChannelRandomTest
           c.io.layer.in.valid.poke(false.B)
         }
         def sendFdi(msg: BigInt): Unit = {
-          for (i <- 0 until 4) {
+          for (i <- 0 until ncBeats(msg)) {
             c.io.fdi.in.bits.poke(((msg >> (i * ncW)) & mask(ncW)).U(ncW.W))
             c.io.fdi.in.valid.poke(true.B)
             tick()
@@ -825,33 +844,53 @@ class SidebandChannelRandomTest
           )
           cov.hit("fdi_credit_block")
 
-          val buffered = makeMsg(
+          // The node holds credit-blocked packets in its TX queue for the
+          // class, so the layer input backpressures once that queue and the
+          // layer skid are full
+          val buffered = (0 until priorityDepth(2)).map { i =>
+            makeMsg(
+              2,
+              remote = false,
+              SBMsgOpcode.MemoryRead_32b.litValue,
+              tagBase + 22 + i
+            )
+          }
+          for (msg <- buffered) {
+            c.io.layer.in.bits.poke(msg.U(msgW.W))
+            c.io.layer.in.valid.poke(true.B)
+            assert(
+              c.io.layer.in.ready.peek().litToBoolean,
+              "protocol layer buffer did not accept packet behind credit block"
+            )
+            tick()
+          }
+          val refused = makeMsg(
             2,
             remote = false,
             SBMsgOpcode.MemoryRead_32b.litValue,
-            tagBase + 22
+            tagBase + 40
           )
-          c.io.layer.in.bits.poke(buffered.U(msgW.W))
-          c.io.layer.in.valid.poke(true.B)
-          assert(
-            c.io.layer.in.ready.peek().litToBoolean,
-            "protocol layer buffer did not accept packet behind credit block"
-          )
-          tick()
-          assert(
-            !c.io.layer.in.ready.peek().litToBoolean,
-            "protocol layer input did not backpressure behind credit block"
-          )
-          tick()
+          c.io.layer.in.bits.poke(refused.U(msgW.W))
+          for (_ <- 0 until 4) {
+            assert(
+              !c.io.layer.in.ready.peek().litToBoolean,
+              "protocol layer input did not backpressure behind credit block"
+            )
+            tick()
+          }
           c.io.layer.in.valid.poke(false.B)
+          assert(
+            fdiOut.idle && sb.isEmpty,
+            "protocol credit-blocked packets leaked before credit return"
+          )
           cov.hit("switch_curr_backpressure")
 
           expectRoute(LayerPort, blocked)
-          expectRoute(LayerPort, buffered)
-          forceFdiCreditReturn = true
-          tick()
-          forceFdiCreditReturn = true
-          tick()
+          buffered.foreach(expectRoute(LayerPort, _))
+          for (_ <- 0 until (1 + buffered.length)) {
+            forceFdiCreditReturn = true
+            tick()
+          }
           drain()
           cov.hit("fdi_credit_recovery")
 
@@ -895,16 +934,31 @@ class SidebandChannelRandomTest
           tick()
           sb.expect(LayerPort, dummy)
 
+          // Completions are never dropped. A requester has at most 32
+          // outstanding, which the completion queue holds, so that class
+          // fills to the outstanding set and must not report full. The layer
+          // output skid holds the dummy.
+          val completionClass = rank == 1
+          val count =
+            if (completionClass) priorityDepth(rank)
+            else priorityDepth(rank) + 1
           val before = fdiQueueFullHits
-          for (i <- 0 to priorityDepth(rank)) {
+          for (i <- 0 until count) {
             val msg =
               makeMsg(0, remote = false, priorityOpcode(rank), tagBase + i + 1)
             sendFdiToBlockedLayer(msg)
           }
-          assert(
-            fdiQueueFullHits > before,
-            s"protocol FDI RX queue did not report full for rank=$rank"
-          )
+          if (completionClass) {
+            assert(
+              fdiQueueFullHits == before,
+              s"protocol FDI RX queue dropped a register completion"
+            )
+          } else {
+            assert(
+              fdiQueueFullHits > before,
+              s"protocol FDI RX queue did not report full for rank=$rank"
+            )
+          }
 
           c.io.layer.out.ready.poke(true.B)
           drain()
@@ -991,11 +1045,12 @@ class SidebandChannelRandomTest
         drain()
 
         // Verifies an incomplete FDI packet does not escape the deserializer.
+        // Two phases complete a packet without data, so this one has data.
         sendFdiPartial(
           makeMsg(
             0,
             remote = false,
-            SBMsgOpcode.MessageWithoutData.litValue,
+            SBMsgOpcode.MemoryWrite_64b.litValue,
             120
           ),
           beats = 2
@@ -1169,7 +1224,7 @@ class SidebandChannelRandomTest
             .option(cov.hit("invalid_route_lower"))
           if (c.io.layer.status.sbParityErr.peek().litToBoolean)
             sawParityErr = true
-          if (c.io.layer.status.rxPriorityQueuesFull.peek().litToBoolean) {
+          if (c.io.layer.status.fdiRxQueuesFull.peek().litToBoolean) {
             fdiQueueFullHits += 1
             cov.hit("fdi_rx_queue_full")
           }
@@ -1232,6 +1287,10 @@ class SidebandChannelRandomTest
           c.io.rdi.in.valid.poke(false.B)
           c.io.fdi.txCreditReturn.poke(false.B)
           c.io.rdi.txCreditReturn.poke(false.B)
+          c.io.fdi.txHold.poke(false.B)
+          c.io.rdi.txHold.poke(false.B)
+          c.io.flushRequesterRegAccess.poke(false.B)
+          c.io.flushCompleterRegAccess.poke(false.B)
         }
         def drain(): Unit = {
           idleInputs(); c.io.layer.out.ready.poke(true.B)
@@ -1251,7 +1310,7 @@ class SidebandChannelRandomTest
           tick(); c.io.layer.in.valid.poke(false.B)
         }
         def sendNc(port: Port, msg: BigInt): Unit = {
-          for (i <- 0 until 4) {
+          for (i <- 0 until ncBeats(msg)) {
             val chunk = ((msg >> (i * ncW)) & mask(ncW)).U(ncW.W)
             if (port == FdiPort) {
               c.io.fdi.in.bits.poke(chunk); c.io.fdi.in.valid.poke(true.B)
@@ -1340,33 +1399,53 @@ class SidebandChannelRandomTest
           )
           cov.hit("fdi_credit_block")
 
-          val buffered = makeMsg(
+          // The node holds credit-blocked packets in its TX queue for the
+          // class, so the layer input backpressures once that queue and the
+          // layer skid are full
+          val buffered = (0 until priorityDepth(2)).map { i =>
+            makeMsg(
+              0,
+              remote = false,
+              SBMsgOpcode.MemoryRead_32b.litValue,
+              tagBase + 22 + i
+            )
+          }
+          for (msg <- buffered) {
+            c.io.layer.in.bits.poke(msg.U(msgW.W))
+            c.io.layer.in.valid.poke(true.B)
+            assert(
+              c.io.layer.in.ready.peek().litToBoolean,
+              "d2d layer buffer did not accept packet behind credit block"
+            )
+            tick()
+          }
+          val refused = makeMsg(
             0,
             remote = false,
             SBMsgOpcode.MemoryRead_32b.litValue,
-            tagBase + 22
+            tagBase + 40
           )
-          c.io.layer.in.bits.poke(buffered.U(msgW.W))
-          c.io.layer.in.valid.poke(true.B)
-          assert(
-            c.io.layer.in.ready.peek().litToBoolean,
-            "d2d layer buffer did not accept packet behind credit block"
-          )
-          tick()
-          assert(
-            !c.io.layer.in.ready.peek().litToBoolean,
-            "d2d layer input did not backpressure behind credit block"
-          )
-          tick()
+          c.io.layer.in.bits.poke(refused.U(msgW.W))
+          for (_ <- 0 until 4) {
+            assert(
+              !c.io.layer.in.ready.peek().litToBoolean,
+              "d2d layer input did not backpressure behind credit block"
+            )
+            tick()
+          }
           c.io.layer.in.valid.poke(false.B)
+          assert(
+            fdiOut.idle && rdiOut.idle && sb.isEmpty,
+            "d2d credit-blocked packets leaked before credit return"
+          )
           cov.hit("switch_curr_backpressure")
 
           expectRoute(LayerPort, blocked)
-          expectRoute(LayerPort, buffered)
-          forceFdiCreditReturn = true
-          tick()
-          forceFdiCreditReturn = true
-          tick()
+          buffered.foreach(expectRoute(LayerPort, _))
+          for (_ <- 0 until (1 + buffered.length)) {
+            forceFdiCreditReturn = true
+            tick()
+          }
           drain()
           cov.hit("fdi_credit_recovery")
 
@@ -1409,16 +1488,31 @@ class SidebandChannelRandomTest
           tick()
           sb.expect(LayerPort, dummy)
 
+          // Completions are never dropped. A requester has at most 32
+          // outstanding, which the completion queue holds, so that class
+          // fills to the outstanding set and must not report full.
+          val completionClass = rank == 1
+          // The layer output queue holds the dummy and one more packet
+          val count =
+            if (completionClass) priorityDepth(rank)
+            else priorityDepth(rank) + 2
           val before = fdiQueueFullHits
-          for (i <- 0 to priorityDepth(rank)) {
+          for (i <- 0 until count) {
             val msg =
               makeMsg(1, remote = false, priorityOpcode(rank), tagBase + i + 1)
             sendFdiToBlockedLayer(msg)
           }
-          assert(
-            fdiQueueFullHits > before,
-            s"d2d FDI RX queue did not report full for rank=$rank"
-          )
+          if (completionClass) {
+            assert(
+              fdiQueueFullHits == before,
+              s"d2d FDI RX queue dropped a register completion"
+            )
+          } else {
+            assert(
+              fdiQueueFullHits > before,
+              s"d2d FDI RX queue did not report full for rank=$rank"
+            )
+          }
 
           c.io.layer.out.ready.poke(true.B)
           drain()
@@ -1434,12 +1528,22 @@ class SidebandChannelRandomTest
             SBMsgOpcode.MessageWithoutData.litValue,
             tagBase
           )
+          val dummyTwo = makeMsg(
+            1,
+            remote = false,
+            SBMsgOpcode.MessageWithoutData.litValue,
+            tagBase + 3
+          )
           val low = makeMsg(1, remote = false, priorityOpcode(3), tagBase + 1)
           val high = makeMsg(1, remote = false, priorityOpcode(0), tagBase + 2)
 
-          sendNc(FdiPort, dummy)
-          tick()
-          sb.expect(LayerPort, dummy)
+          // The layer output queue holds two, so two dummies fill it and the
+          // contention happens in the RX priority queues
+          for (d <- Seq(dummy, dummyTwo)) {
+            sendNc(FdiPort, d)
+            tick()
+            sb.expect(LayerPort, d)
+          }
           sendNc(FdiPort, low)
           tick()
           sendNc(FdiPort, high)
@@ -1452,11 +1556,11 @@ class SidebandChannelRandomTest
           cov.hit("fdi_priority_contention")
         }
         def sendFdiRdiPair(fdiMsg: BigInt, rdiMsg: BigInt): Unit = {
-          for (i <- 0 until 4) {
+          for (i <- 0 until math.max(ncBeats(fdiMsg), ncBeats(rdiMsg))) {
             c.io.fdi.in.bits.poke(((fdiMsg >> (i * ncW)) & mask(ncW)).U(ncW.W))
             c.io.rdi.in.bits.poke(((rdiMsg >> (i * ncW)) & mask(ncW)).U(ncW.W))
-            c.io.fdi.in.valid.poke(true.B)
-            c.io.rdi.in.valid.poke(true.B)
+            c.io.fdi.in.valid.poke((i < ncBeats(fdiMsg)).B)
+            c.io.rdi.in.valid.poke((i < ncBeats(rdiMsg)).B)
             tick()
           }
           c.io.fdi.in.valid.poke(false.B)
@@ -1678,12 +1782,13 @@ class SidebandChannelRandomTest
         drain()
 
         // Verifies an incomplete FDI packet does not escape the deserializer.
+        // Two phases complete a packet without data, so this one has data.
         sendNcPartial(
           FdiPort,
           makeMsg(
             1,
             remote = false,
-            SBMsgOpcode.MessageWithoutData.litValue,
+            SBMsgOpcode.MemoryWrite_64b.litValue,
             120
           ),
           beats = 2
@@ -1727,7 +1832,13 @@ class SidebandChannelRandomTest
                 "d2d invalid current route status was not observed"
               )
             case Some("invalid_route_lower") =>
-              send(RdiPort, randomMsg(rand, 2, false, randomOpcode(rand), tag))
+              // A completion from RDI always ends at the Adapter, so it has
+              // no invalid route
+              val opcode = Iterator
+                .continually(randomOpcode(rand))
+                .dropWhile(isRegAccessCompletion)
+                .next()
+              send(RdiPort, randomMsg(rand, 2, false, opcode, tag))
               expectGoalHit(
                 "invalid_route_lower",
                 "d2d invalid lower route status was not observed"
@@ -1936,8 +2047,21 @@ class SidebandChannelRandomTest
           c.io.layer.in.valid.poke(false.B)
           c.io.rdi.in.valid.poke(false.B)
           c.io.rdi.txCreditReturn.poke(false.B)
+          c.io.rdi.txHold.poke(false.B)
+          c.io.linkReset.poke(false.B)
+          c.io.flushRegAccess.poke(false.B)
+          c.io.clearParityContainment.poke(false.B)
           c.io.link.in.bits.poke(0.U)
           c.io.link.in.fwClock.poke(0.U)
+        }
+        // A header CP error loses link framing, so the receiver holds
+        // contained until link error recovery clears it, as the LTSM does
+        def clearLinkContainment(): Unit = {
+          c.io.clearParityContainment.poke(true.B)
+          tick()
+          tick()
+          c.io.clearParityContainment.poke(false.B)
+          for (_ <- 0 until 4) tick()
         }
         def drain(): Unit = {
           idleInputs(); c.io.layer.out.ready.poke(true.B)
@@ -1957,7 +2081,7 @@ class SidebandChannelRandomTest
           tick(); c.io.layer.in.valid.poke(false.B)
         }
         def sendRdi(msg: BigInt): Unit = {
-          for (i <- 0 until 4) {
+          for (i <- 0 until ncBeats(msg)) {
             c.io.rdi.in.bits.poke(((msg >> (i * ncW)) & mask(ncW)).U(ncW.W))
             c.io.rdi.in.valid.poke(true.B)
             tick()
@@ -2052,33 +2176,53 @@ class SidebandChannelRandomTest
           )
           cov.hit("rdi_credit_block")
 
-          val buffered = makeMsg(
+          // The node holds credit-blocked packets in its TX queue for the
+          // class, so the layer input backpressures once that queue and the
+          // layer skid are full
+          val buffered = (0 until priorityDepth(2)).map { i =>
+            makeMsg(
+              1,
+              remote = false,
+              SBMsgOpcode.MemoryRead_32b.litValue,
+              tagBase + 22 + i
+            )
+          }
+          for (msg <- buffered) {
+            c.io.layer.in.bits.poke(msg.U(msgW.W))
+            c.io.layer.in.valid.poke(true.B)
+            assert(
+              c.io.layer.in.ready.peek().litToBoolean,
+              "logphy layer buffer did not accept packet behind credit block"
+            )
+            tick()
+          }
+          val refused = makeMsg(
             1,
             remote = false,
             SBMsgOpcode.MemoryRead_32b.litValue,
-            tagBase + 22
+            tagBase + 40
           )
-          c.io.layer.in.bits.poke(buffered.U(msgW.W))
-          c.io.layer.in.valid.poke(true.B)
-          assert(
-            c.io.layer.in.ready.peek().litToBoolean,
-            "logphy layer buffer did not accept packet behind credit block"
-          )
-          tick()
-          assert(
-            !c.io.layer.in.ready.peek().litToBoolean,
-            "logphy layer input did not backpressure behind credit block"
-          )
-          tick()
+          c.io.layer.in.bits.poke(refused.U(msgW.W))
+          for (_ <- 0 until 4) {
+            assert(
+              !c.io.layer.in.ready.peek().litToBoolean,
+              "logphy layer input did not backpressure behind credit block"
+            )
+            tick()
+          }
           c.io.layer.in.valid.poke(false.B)
+          assert(
+            rdiOut.idle && linkOut.idle && sb.isEmpty,
+            "logphy credit-blocked packets leaked before credit return"
+          )
           cov.hit("switch_curr_backpressure")
 
           expectRoute(LayerPort, blocked)
-          expectRoute(LayerPort, buffered)
-          forceRdiCreditReturn = true
-          tick()
-          forceRdiCreditReturn = true
-          tick()
+          buffered.foreach(expectRoute(LayerPort, _))
+          for (_ <- 0 until (1 + buffered.length)) {
+            forceRdiCreditReturn = true
+            tick()
+          }
           drain()
           cov.hit("rdi_credit_recovery")
 
@@ -2121,16 +2265,31 @@ class SidebandChannelRandomTest
           tick()
           sb.expect(LayerPort, dummy)
 
+          // Completions are never dropped. A requester has at most 32
+          // outstanding, which the completion queue holds, so that class
+          // fills to the outstanding set and must not report full.
+          val completionClass = rank == 1
+          // The layer output queue holds the dummy and one more packet
+          val count =
+            if (completionClass) priorityDepth(rank)
+            else priorityDepth(rank) + 2
           val before = rdiQueueFullHits
-          for (i <- 0 to priorityDepth(rank)) {
+          for (i <- 0 until count) {
             val msg =
               makeMsg(2, remote = false, priorityOpcode(rank), tagBase + i + 1)
             sendRdiToBlockedLayer(msg)
           }
-          assert(
-            rdiQueueFullHits > before,
-            s"logphy RDI RX queue did not report full for rank=$rank"
-          )
+          if (completionClass) {
+            assert(
+              rdiQueueFullHits == before,
+              s"logphy RDI RX queue dropped a register completion"
+            )
+          } else {
+            assert(
+              rdiQueueFullHits > before,
+              s"logphy RDI RX queue did not report full for rank=$rank"
+            )
+          }
 
           c.io.layer.out.ready.poke(true.B)
           drain()
@@ -2146,12 +2305,22 @@ class SidebandChannelRandomTest
             SBMsgOpcode.MessageWithoutData.litValue,
             tagBase
           )
+          val dummyTwo = makeMsg(
+            2,
+            remote = false,
+            SBMsgOpcode.MessageWithoutData.litValue,
+            tagBase + 3
+          )
           val low = makeMsg(2, remote = false, priorityOpcode(3), tagBase + 1)
           val high = makeMsg(2, remote = false, priorityOpcode(0), tagBase + 2)
 
-          sendRdi(dummy)
-          tick()
-          sb.expect(LayerPort, dummy)
+          // The layer output queue holds two, so two dummies fill it and the
+          // contention happens in the RX priority queues
+          for (d <- Seq(dummy, dummyTwo)) {
+            sendRdi(d)
+            tick()
+            sb.expect(LayerPort, d)
+          }
           sendRdi(low)
           tick()
           sendRdi(high)
@@ -2286,8 +2455,11 @@ class SidebandChannelRandomTest
           expectRoute(LinkPort, dummy)
           sendLink(dummy)
 
+          // The layer output queue holds the dummy and one packet and the RX
+          // queue four. The next waits at the deserializer, and the last keeps
+          // the stimulus running while that one reports full.
           val before = rdiQueueFullHits
-          for (i <- 0 until (priorityDepth(0) + 2)) {
+          for (i <- 0 until (priorityDepth(0) + 3)) {
             val msg = makeMsg(
               2,
               remote = false,
@@ -2436,11 +2608,12 @@ class SidebandChannelRandomTest
         drain()
 
         // Verifies an incomplete RDI packet does not escape the deserializer.
+        // Two phases complete a packet without data, so this one has data.
         sendRdiPartial(
           makeMsg(
             2,
             remote = false,
-            SBMsgOpcode.MessageWithoutData.litValue,
+            SBMsgOpcode.MemoryWrite_64b.litValue,
             120
           ),
           beats = 2
@@ -2501,6 +2674,9 @@ class SidebandChannelRandomTest
         c.io.link.ctrl.txMode.poke(SBRxTxMode.PACKET)
 
         // Verifies freeze holds a link-bound packet until accepting resumes.
+        // A word already in the layer path still finishes, and LogicalPhy
+        // stops layer ingress itself while frozen, so the held packet comes
+        // from RDI.
         val freezeBlockMsg = makeMsg(
           0,
           remote = true,
@@ -2508,20 +2684,26 @@ class SidebandChannelRandomTest
           311
         )
         c.io.link.ctrl.freezeAcceptingPackets.poke(true.B)
-        c.io.layer.in.bits.poke(freezeBlockMsg.U(msgW.W))
-        c.io.layer.in.valid.poke(true.B)
+
+        // The serializer finishes the gap after the last packet first
         var freezeGuard = 0
-        while (!c.io.layer.in.ready.peek().litToBoolean && freezeGuard < 10) {
+        while (
+          !c.io.link.ctrl.allPacketsSent.peek().litToBoolean && freezeGuard < 64
+        ) {
           tick(); freezeGuard += 1
         }
+        assert(freezeGuard < 64, "logphy frozen link never drained")
+        expectRoute(RdiPort, freezeBlockMsg)
+        sendRdi(freezeBlockMsg)
+        for (_ <- 0 until 64) {
+          c.io.link.out.fwClock.expect(0.U)
+          c.io.link.ctrl.allPacketsSent.expect(true.B)
+          tick()
+        }
         assert(
-          freezeGuard < 10,
-          "logphy freeze packet did not enter layer buffer"
+          linkOut.idle && !sb.isEmpty,
+          "logphy freeze let a link-bound packet out"
         )
-        tick()
-        c.io.layer.in.valid.poke(false.B)
-        for (_ <- 0 until 4) tick()
-        expectRoute(LayerPort, freezeBlockMsg)
         cov.hit("link_freeze_blocks_tx")
         c.io.link.ctrl.freezeAcceptingPackets.poke(false.B)
         drain()
@@ -2652,6 +2834,7 @@ class SidebandChannelRandomTest
               expectParitySeen(
                 "logphy link parity error status was not observed"
               )
+              clearLinkContainment()
               cov.hit("link_parity_drop")
             case _ =>
               val from = Seq(LayerPort, RdiPort, LinkPort)(rand.nextInt(3))

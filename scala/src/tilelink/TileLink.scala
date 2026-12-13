@@ -375,6 +375,16 @@ class UcieClkRegs(
       // The rate link training has negotiated, from the UCIe controller. It is
       // produced on the TX sideband clock, which this block does not run on.
       val freqSel = Input(UInt(4.W))
+      // MBINIT.REPAIRCLK's clock-detect request from the UCIe controller, on
+      // the TX sideband clock too: the RX on this die's TX clock while high.
+      // Answered on `rxClkFromTxQAck` once the switch has settled; see
+      // `repairPhase`.
+      val rxClkFromTxQReq = Input(Bool())
+      val rxClkFromTxQAck = Output(Bool())
+      // The controller owns the lanes, from a flop on the PHY test clock. The
+      // request counts only then: until the controller's own reset has run,
+      // its flops hold anything.
+      val rxClkFromTxQAllowed = Input(Bool())
       // Per-PLL lock out of the clocking tile: PLL8 in bit 0, PLL12 in bit 1.
       val pllLock = Input(UInt(2.W))
       // The UCIe reset: holds the rest of the UCIe block in reset. See
@@ -445,6 +455,25 @@ class UcieClkRegs(
     // rate training settled on. The entry is applied automatically whenever
     // training moves to a new rate; see `autoApply`.
     val freqSelAutoEn = RegInit(false.B)
+    // With the table in charge, high has each entry carry the forwarded
+    // clock's phase too (`txClkPhase`, `clkPhaseSel`, `clkGateEdgeSel`). Low,
+    // out of reset, the table moves only the rate and the phase stays with the
+    // direct registers, as PhyTest sets it, so an entry written without a
+    // phase changes nothing it did not before.
+    val clkPhaseFromTable = RegInit(false.B)
+    val phaseFromTable = freqSelAutoEn && clkPhaseFromTable
+
+    // MBINIT.REPAIRCLK's own forwarded clock phase, for the clock-detect
+    // switch below. There the RX samples the partner's clock on this die's
+    // TX quadrature clock, so this phase places those samples, and the data
+    // phase would leave them wherever the two dies' offset puts them. Off
+    // out of reset. `repairPhaseLive` is the copy the switch took, so a write
+    // mid-switch changes nothing until the next one.
+    val repairClkPhase = RegInit(UcieClkRegs.repairClkPhaseReset)
+    val repairPhaseLive = RegInit(UcieClkRegs.repairClkPhaseReset)
+    // The tile runs `repairPhaseLive`, and the TX gate is held shut to move it
+    val repairPhaseOn = RegInit(false.B)
+    val repairTxGating = RegInit(false.B)
 
     // `freqSel` crosses from the sideband clock. It changes only in SPEEDIDLE
     // and is then held, so a word crossing is sound. The bits can skew for a
@@ -607,6 +636,9 @@ class UcieClkRegs(
     // PHY test clock domain (on its own bypass pin) would not notice.
     val live = RegInit(
       (new ClkRateCfgIO).Lit(
+        _.txClkPhase -> 0.U,
+        _.delayTaps -> ClockingTile.phaseSelWidth.U,
+        _.clkGateEdgeSel -> false.B,
         _.mainClkSel -> 3.U,
         _.txClkDiv -> 0.U,
         _.pll8En -> false.B,
@@ -649,6 +681,13 @@ class UcieClkRegs(
     pending.pll8En := Mux(freqSelAutoEn, applyEntry.pll8En, pll8En)
     pending.pll12En := Mux(freqSelAutoEn, applyEntry.pll12En, pll12En)
     pending.x2En := Mux(freqSelAutoEn, applyEntry.x2En, x2En)
+    // The phase too: the entry's with the table in charge of it, else the
+    // direct registers (the delay line as a tap count, as the table keeps it)
+    pending.txClkPhase := Mux(phaseFromTable, applyEntry.txClkPhase, txClkPhase)
+    pending.delayTaps :=
+      Mux(phaseFromTable, applyEntry.delayTaps, PopCount(clkPhaseSel))
+    pending.clkGateEdgeSel :=
+      Mux(phaseFromTable, applyEntry.clkGateEdgeSel, clkGateEdgeSel)
 
     // Which lock the gate waits on. The tile reports each PLL's lock raw, so
     // the selection is decoded here, with every selector listed. Then a macro
@@ -726,8 +765,15 @@ class UcieClkRegs(
     val rxDividerRst = RegInit(false.B)
     io.txDividerRstb :=
       RegNext(!(ucieRstReq || txDividerRst), false.B).asAsyncReset
+    // The clock-detect switch below holds the RX dividers too, with the RX
+    // clock gated, so a `repairDivRst` that is not yet declared is referenced
+    // through a wire.
+    val repairDivRstWire = Wire(Bool())
     io.rxDividerRstb :=
-      RegNext(!(ucieRstReq || rxDividerRst), false.B).asAsyncReset
+      RegNext(
+        !(ucieRstReq || rxDividerRst || repairDivRstWire),
+        false.B
+      ).asAsyncReset
 
     // Applying a configuration: gate, switch under the gate, ungate. A mux,
     // divider or delay code changed under a running clock glitches the
@@ -849,8 +895,28 @@ class UcieClkRegs(
       !gateDwellDone && pllSettling
 
     // Whether the tile is running the table's entry for the rate training has
-    // settled on.
-    val liveIsSelected = live.asUInt === selected.asUInt
+    // settled on: its phase too, unless the phase is the direct registers'.
+    val liveIsSelected = {
+      val rate = Seq[ClkRateCfgIO => Data](
+        _.mainClkSel,
+        _.txClkDiv,
+        _.pll8En,
+        _.pll12En,
+        _.x2En
+      )
+      val phase = Seq[ClkRateCfgIO => Data](
+        _.txClkPhase,
+        _.delayTaps,
+        _.clkGateEdgeSel
+      )
+      def same(fs: Seq[ClkRateCfgIO => Data]): Bool =
+        fs.map(f => f(live).asUInt === f(selected).asUInt).reduce(_ && _)
+      require(
+        (rate ++ phase).map(_(live).getWidth).sum == live.getWidth,
+        "every ClkRateCfgIO field must be compared"
+      )
+      same(rate) && (!phaseFromTable || same(phase))
+    }
 
     // With the table in charge, the sequencer applies a new rate without
     // software. It starts whenever the live configuration differs from the
@@ -915,9 +981,34 @@ class UcieClkRegs(
           // tile can produce before anything moves.
           applyCount := applyCount + 1.U
           when(gateDwellDone) {
-            liveTxClkPhase := txClkPhase
-            liveClkPhaseSel := clkPhaseSel
-            liveClkGateEdgeSel := clkGateEdgeSel
+            // The phase goes with the entry when the table is in charge of it
+            // and this is a whole apply. The direct registers take it too, so
+            // a read shows what runs and `clkPhaseAutoApply` sees no change
+            // to chase. The live entry's phase fields follow every apply, so
+            // a phase moved by hand under the table reads as not the table's
+            // and the entry applies again, unless the phase is left to the
+            // direct registers (`clkPhaseFromTable` low).
+            val tableFull = applyFull && phaseFromTable
+            val newTxClkPhase =
+              Mux(tableFull, applyEntry.txClkPhase, txClkPhase)
+            val newClkPhaseSel = Mux(
+              tableFull,
+              UcieClkRegs.thermometer(applyEntry.delayTaps),
+              clkPhaseSel
+            )
+            val newClkGateEdgeSel =
+              Mux(tableFull, applyEntry.clkGateEdgeSel, clkGateEdgeSel)
+            liveTxClkPhase := newTxClkPhase
+            liveClkPhaseSel := newClkPhaseSel
+            liveClkGateEdgeSel := newClkGateEdgeSel
+            live.txClkPhase := newTxClkPhase
+            live.delayTaps := PopCount(newClkPhaseSel)
+            live.clkGateEdgeSel := newClkGateEdgeSel
+            when(tableFull) {
+              txClkPhase := newTxClkPhase
+              clkPhaseSel := newClkPhaseSel
+              clkGateEdgeSel := newClkGateEdgeSel
+            }
             when(applyFull) {
               // Taken now, so a request written from here on runs again
               // after this apply, with the shadows as they are then. So does
@@ -1085,6 +1176,9 @@ class UcieClkRegs(
     when(manual) {
       live.mainClkSel := mainClkSel
       live.txClkDiv := txClkDiv
+      live.txClkPhase := txClkPhase
+      live.delayTaps := PopCount(clkPhaseSel)
+      live.clkGateEdgeSel := clkGateEdgeSel
       liveTxClkPhase := txClkPhase
       liveClkPhaseSel := clkPhaseSel
       liveClkGateEdgeSel := clkGateEdgeSel
@@ -1124,7 +1218,14 @@ class UcieClkRegs(
       ClockingTile.pll8Settings.dcoarse.U(ClockingTile.pllDcoarseWidth.W)
     )
     io.txClkDiv := flop(Mux(manual, txClkDiv, live.txClkDiv), 0.U)
-    io.txClkPhase := flop(Mux(manual, txClkPhase, liveTxClkPhase), 0.U)
+    io.txClkPhase := flop(
+      Mux(
+        repairPhaseOn,
+        repairPhaseLive.txClkPhase,
+        Mux(manual, txClkPhase, liveTxClkPhase)
+      ),
+      0.U
+    )
     io.phyTestClkDiv :=
       flop(Mux(manual, phyTestClkDiv, livePhyTestDiv), 4.U)
     io.phyTestClkSrcSel :=
@@ -1134,15 +1235,151 @@ class UcieClkRegs(
     io.sbClkDiv := flop(Mux(manual, sbClkDiv, liveSbDiv), 2.U)
     io.sbClkSrcSel := flop(Mux(manual, sbClkSrcSel, liveSbSrc), 0.U)
     io.sbClkBypassEn := flop(Mux(manual, sbClkBypassEn, liveSbBypass), true.B)
-    io.rxClkFromTxQ := rxClkFromTxQ
+
+    // The UCIe controller's clock-detect switch for MBINIT.REPAIRCLK: the RX
+    // onto this die's TX clock while the request holds, so the P clock lane
+    // samples the forwarded clock as data, and back afterwards.
+    //
+    // Onto the TX clock, as the generated `set_rx_clk_src` and
+    // `reset_dividers` do it: RX clock gated, mux switched with the RX
+    // dividers held in reset, reset released, gate reopened, each step held
+    // a gate dwell. The TX clock runs throughout, so the gate takes each
+    // enable and the dividers restart on a clean edge; the deserializers'
+    // first word after the restart is whatever their flops held, and the TX
+    // clock flushes it long before the partner's pattern arrives. A dead
+    // forwarded clock, which is what REPAIRCLK looks for, gives the gate no
+    // edge to shut on; the mux then switches under an open gate, as it does
+    // for software, and the TX clock's first edges shut and reopen it.
+    //
+    // Back onto the forwarded clock, the mux switches with the gate open and
+    // the dividers running, and nothing else. The forwarded clock is parked
+    // then, and the partner's next burst starts it: a gate shut for the
+    // switch could only reopen on that burst's first three edges and would
+    // lose its first six UI, and dividers reset for it would hand the
+    // burst's first group over inside their flops' stale word. Either leaves
+    // the controller's RX aligner locking a group late. Switched live, the
+    // deserializers keep the zeros they sampled on the TX clock and the burst
+    // arrives whole in the word after them; the one runt the switch can make
+    // moves the word boundary, which the aligner finds again on that burst.
+    //
+    // Software's own `rxClkFromTxQ` stays in force either way. The
+    // acknowledge is the applied level once the switch has settled, which
+    // the controller compares with its request. In both FSM and manual mode,
+    // since neither sequences these.
+    // Each synchronized on its own, then combined
+    val repairReqSync =
+      Sync3(io.rxClkFromTxQReq) && Sync3(io.rxClkFromTxQAllowed)
+    val repairApplied = RegInit(false.B)
+    val repairGating = RegInit(false.B)
+    val repairDivRst = RegInit(false.B)
+    val repairAck = RegInit(false.B)
+    val repairPhase = RegInit(0.U(3.W))
+    val repairCount = RegInit(0.U(UcieClkRegs.ungateDelayWidth.W))
+    val repairDwellDone = repairCount +& 1.U >= gateDwell
+    repairCount := Mux(repairPhase === 0.U, 0.U, repairCount + 1.U)
+    // With `repairClkPhase` enabled, the TX gate shuts with the RX gate, the
+    // tile takes REPAIRCLK's phase with the mux, and both gates reopen
+    // together. The RX is on the TX clock by then, so its dividers restart
+    // with that clock stopped. On the way back the TX gate alone shuts again
+    // to restore the data phase, and the acknowledge drops only after, so
+    // REPAIRVAL's patterns go out on the data phase.
+    switch(repairPhase) {
+      is(0.U) {
+        when(repairReqSync && !repairApplied) {
+          repairGating := true.B
+          repairTxGating := repairClkPhase.en
+          repairPhaseLive := repairClkPhase
+          repairPhase := 1.U
+        }.elsewhen(!repairReqSync && repairApplied) {
+          repairApplied := false.B
+          repairTxGating := repairPhaseOn
+          repairPhase := Mux(repairPhaseOn, 6.U, 5.U)
+        }
+      }
+      is(1.U) {
+        when(repairDwellDone) {
+          repairApplied := true.B
+          repairDivRst := true.B
+          repairPhaseOn := repairPhaseLive.en
+          repairCount := 0.U
+          repairPhase := 2.U
+        }
+      }
+      is(2.U) {
+        when(repairDwellDone) {
+          repairDivRst := false.B
+          repairCount := 0.U
+          repairPhase := 3.U
+        }
+      }
+      is(3.U) {
+        when(repairDwellDone) {
+          repairGating := false.B
+          repairTxGating := false.B
+          repairCount := 0.U
+          repairPhase := 4.U
+        }
+      }
+      is(4.U) {
+        when(repairDwellDone) {
+          repairAck := true.B
+          repairPhase := 0.U
+        }
+      }
+      is(5.U) {
+        when(repairDwellDone) {
+          repairAck := false.B
+          repairPhase := 0.U
+        }
+      }
+      // Back from REPAIRCLK's phase: the TX gate shut, the data phase back
+      is(6.U) {
+        when(repairDwellDone) {
+          repairPhaseOn := false.B
+          repairCount := 0.U
+          repairPhase := 7.U
+        }
+      }
+      is(7.U) {
+        when(repairDwellDone) {
+          repairTxGating := false.B
+          repairCount := 0.U
+          repairPhase := 5.U
+        }
+      }
+    }
+    // The UCIe reset idles it, so a reset mid-switch leaves the RX on the
+    // forwarded clock with its gate open, and the tile on the data phase
+    when(ucieRstReq) {
+      repairApplied := false.B
+      repairGating := false.B
+      repairDivRst := false.B
+      repairAck := false.B
+      repairPhase := 0.U
+      repairPhaseOn := false.B
+      repairTxGating := false.B
+    }
+    io.rxClkFromTxQAck := repairAck
+    io.rxClkFromTxQ := rxClkFromTxQ || repairApplied
+    repairDivRstWire := repairDivRst
     io.clkPhaseSel := flop(
-      Mux(manual, clkPhaseSel, liveClkPhaseSel),
+      Mux(
+        repairPhaseOn,
+        UcieClkRegs.thermometer(repairPhaseLive.delayTaps),
+        Mux(manual, clkPhaseSel, liveClkPhaseSel)
+      ),
       UcieClkRegs.maxPhaseSel.U(ClockingTile.phaseSelWidth.W)
     )
-    io.clkEn := flop(Mux(manual, clkEn, fsmClkEn), false.B)
-    io.clkGateEdgeSel :=
-      flop(Mux(manual, clkGateEdgeSel, liveClkGateEdgeSel), false.B)
-    io.rxClkEn := rxClkEn
+    io.clkEn := flop(Mux(manual, clkEn, fsmClkEn) && !repairTxGating, false.B)
+    io.clkGateEdgeSel := flop(
+      Mux(
+        repairPhaseOn,
+        repairPhaseLive.clkGateEdgeSel,
+        Mux(manual, clkGateEdgeSel, liveClkGateEdgeSel)
+      ),
+      false.B
+    )
+    io.rxClkEn := rxClkEn && !repairGating
     io.phyTestClkEn := flop(Mux(manual, phyTestClkEn, fsmPhyTestClkEn), true.B)
     io.sbClkEn := flop(Mux(manual, sbClkEn, fsmSbClkEn), true.B)
     io.clksReady := flop(Mux(manual, manualClksReady, fsmClksReady), false.B)
@@ -1231,7 +1468,25 @@ class UcieClkRegs(
         toRegFieldR(pll8CodeInt, "pll8CodeInt"),
         toRegFieldR(pll12CodeFull, "pll12CodeFull"),
         toRegFieldR(pll12CodeInt, "pll12CodeInt"),
-        toRegFieldRw(gateDwell, "clkCfgGateDwell")
+        toRegFieldRw(gateDwell, "clkCfgGateDwell"),
+        // The REPAIRCLK clock-detect switch: bit 0 the controller's request,
+        // bit 1 the RX gate shut for it, bit 2 the mux on the TX clock for it,
+        // bit 3 the acknowledge, bit 4 the RX dividers held for it, bit 5 the
+        // TX gate shut for it, bit 6 the tile on REPAIRCLK's phase.
+        toRegFieldR(
+          Cat(
+            repairPhaseOn,
+            repairTxGating,
+            repairDivRst,
+            repairAck,
+            repairApplied,
+            repairGating,
+            repairReqSync
+          ),
+          "rxClkDetectStatus"
+        ),
+        toRegFieldRw(clkPhaseFromTable, "clkPhaseFromTable"),
+        toRegFieldRw(repairClkPhase, "repairClkPhase")
       )
       // The table is at a fixed slot so adding a scalar does not move every
       // entry. But one scalar too many then silently overlaps `rateCfg_0`.
@@ -1288,15 +1543,36 @@ object ClkUngateSrc extends ChiselEnum {
   val delay = Value(2.U(2.W))
 }
 
+/** The forwarded clock's phase for MBINIT.REPAIRCLK's clock check, and whether
+  * to use it: the TX quadrature coarse phase, the global delay line as a tap
+  * count, and the TX gate's edge select, as a rate table entry holds them.
+  * Packed most significant first.
+  */
+class RepairClkPhaseIO extends Bundle {
+  val en = Bool()
+  val txClkPhase = UInt(ClockingTile.txClkPhaseWidth.W)
+  val delayTaps = UInt(UcieClkRegs.delayTapsWidth.W)
+  val clkGateEdgeSel = Bool()
+}
+
 /** One rate's analog clocking configuration.
   *
-  * Holds everything that sets the lane rate, and nothing else. The sampling
-  * phase is a training result, not a property of the rate, so it has its own
-  * register. So do the PHY test and TX sideband clocks, whose rate does not
+  * Holds everything that sets the lane rate, and the forwarded clock's phase at
+  * that rate: the TX quadrature clock's coarse phase, the global delay line as
+  * a tap count, and the TX gate's edge select. Training finds the phase per
+  * rate (the bring-up guide's table), and a rate change that left the old
+  * rate's phase in place would leave the clock off centre. The PHY test and TX
+  * sideband clocks have registers of their own, since their rate does not
   * follow the lanes. The PLL enables cover the whole part, so an entry that
   * turns off a PLL one of those clocks divides stops that clock.
+  *
+  * The phase fields are declared first, so the rate fields keep the low bit
+  * positions software had (`Codegen.rateCfg*Lsb`).
   */
 class ClkRateCfgIO extends Bundle {
+  val txClkPhase = UInt(ClockingTile.txClkPhaseWidth.W)
+  val delayTaps = UInt(UcieClkRegs.delayTapsWidth.W)
+  val clkGateEdgeSel = Bool()
   val mainClkSel = UInt(ClockingTile.mainClkSelWidth.W)
   val txClkDiv = UInt(ClockingTile.txClkDivWidth.W)
   val pll8En = Bool()
@@ -1319,6 +1595,33 @@ object UcieClkRegs {
 
   /** Rates the translation table holds, one per `SpeedMode` code. */
   val rateCfgs = 8
+
+  /** Width of a table entry's global delay, a tap count from 0 to 64. */
+  val delayTapsWidth = 7
+
+  /** `repairClkPhase` out of reset: off, and the direct phase registers' own
+    * reset values (coarse phase 0, every tap, edge select 0).
+    */
+  def repairClkPhaseReset: RepairClkPhaseIO =
+    (new RepairClkPhaseIO).Lit(
+      _.en -> false.B,
+      _.txClkPhase -> 0.U,
+      _.delayTaps -> ClockingTile.phaseSelWidth.U,
+      _.clkGateEdgeSel -> false.B
+    )
+
+  /** The global delay line's thermometer code for `taps` taps on. */
+  def thermometer(taps: UInt): UInt = {
+    val all = ((BigInt(1) << ClockingTile.phaseSelWidth) - 1).U
+    Mux(
+      taps >= ClockingTile.phaseSelWidth.U,
+      all,
+      ((1.U((ClockingTile.phaseSelWidth + 1).W) << taps) - 1.U)(
+        ClockingTile.phaseSelWidth - 1,
+        0
+      )
+    )
+  }
 
   /** Reset value of `clkCfgGateDwell`: cycles the gate is held before the
     * configuration moves, and again after ungating. Covers each gate taking a
@@ -2219,6 +2522,10 @@ class UcieController(
         digitalParams.logPhy.sideband,
         digitalParams.logPhy.separateDivClocks
       )
+      // Tile settings PhyTest keeps under the controller; see
+      // `PhySignalTranslation`
+      val txEqFromPhyTest = Output(Bool())
+      val rxTermFromPhyTest = Output(Bool())
     })
     private val top = ucieDigital.module
     io.chipFacingIo <> top.io.chipFacingIo
@@ -2242,6 +2549,31 @@ class UcieController(
       // the lanes.
       val controllerRst = RegInit(true.B)
       top.reset := reset.asBool || controllerRst
+
+      // MBINIT.REPAIRCLK reports every clock lane as passing without looking,
+      // and asks the clock register block for no clock-detect switch, so the
+      // RX stays on whatever clock source software set. For a link whose RX
+      // software has already moved onto this die's TX clock (`rxClkFromTxQ`,
+      // the repair this PHY offers), or a bring-up that wants the switch out
+      // of the way. Static: write it with the controller in reset.
+      val repairClkBypass = RegInit(false.B)
+      top.io.ctrl.repairClkBypass := repairClkBypass
+
+      // Tile settings PhyTest can keep while the controller owns the lanes,
+      // each off out of reset, leaving it to the controller. They reach the
+      // tiles only, so a write takes effect at once.
+      // - Rx termination: PhyTest's `RES_ON` at every rate, in place of the
+      //   controller's per-rate table (`rx_term_at_rate`), which sets every
+      //   leg on or off.
+      // - Tx EQ: PhyTest's EQ segments on every enabled lane, whatever PHY
+      //   Control's Tx Eq Enable says.
+      // RX word alignment stays the controller's: its training bursts do not
+      // keep one word boundary from state to state, so its aligner finds
+      // the boundary again on each, which no framing set once can do.
+      val rxTermFromPhyTest = RegInit(false.B)
+      val txEqFromPhyTest = RegInit(false.B)
+      io.rxTermFromPhyTest := rxTermFromPhyTest
+      io.txEqFromPhyTest := txEqFromPhyTest
 
       val regBlockIo = top.io.regBlockIo.get
       val (spec, irqs) =
@@ -2274,6 +2606,23 @@ class UcieController(
         ),
         (ctrlBase + 24) -> Seq(
           RegField(1, controllerRst, RegFieldDesc("ucieControllerRst", ""))
+        ),
+        (ctrlBase + 32) -> Seq(
+          RegField(
+            1,
+            repairClkBypass,
+            RegFieldDesc("ucieRepairClkBypass", "")
+          )
+        ),
+        (ctrlBase + 40) -> Seq(
+          RegField(
+            1,
+            rxTermFromPhyTest,
+            RegFieldDesc("ucieRxTermFromPhyTest", "")
+          )
+        ),
+        (ctrlBase + 48) -> Seq(
+          RegField(1, txEqFromPhyTest, RegFieldDesc("ucieTxEqFromPhyTest", ""))
         )
       )
     }
@@ -2389,13 +2738,37 @@ class UcieTL(
   // handover. maxLinkWidth follows (UcieDigitalTopParams.validate)
   val ucieAfeParams =
     defaultUcieDigitalParams.logPhy.afe.copy(mbLanes = params.numLanes)
+  // Rx termination per rate is the controller's to set (every leg on or off,
+  // `PhySignalTranslation`), from the vendor block's `rx_term_at_rate`, which
+  // resets to `terminatedAtRate` and software can rewrite for its channel
+  // (sec 5.4.3: package, rate and reach decide). Out of reset every rate is
+  // terminated, as `setup_ucie` terminates every lane for PhyTest: the
+  // partner tri-states lanes between training patterns, which is exactly
+  // where the RX aligner looks for a burst start, and an unterminated bump
+  // reads x there in simulation (noise, on silicon).
+  // `ucieRxTermFromPhyTest` hands termination back to PhyTest's `RES_ON`.
   val ucieRegParams = defaultUcieDigitalParams.regs
     .copy(
       baseAddress = params.ucieRegsBaseAddress,
       numModules = 1,
       maxLinkWidth = params.numLanes,
       includeRegNode = false,
-      includeInterruptNode = false
+      includeInterruptNode = false,
+      phyCapability = defaultUcieDigitalParams.regs.phyCapability.copy(
+        terminatedAtRate =
+          edu.berkeley.cs.uciedigital.common.SpeedMode.gtsPerCode
+            .map(_ -> true)
+            .toMap,
+        // This receiver asks its partner for a free-running forwarded clock
+        // in ACTIVE (MBINIT.PARAM clock mode). In strobe mode the
+        // controller's TX parks the clock 16 UI after each burst, the
+        // spec's minimum, but the RX tile hands a word over only 31 UI after
+        // it ends, and everything after it, the aligner through the
+        // adapter, runs on the same divided clock. A parked clock would
+        // leave each burst's tail in that pipeline until the next burst,
+        // so a TileLink request waiting for its own response never gets it.
+        rxClockModeSupport = 0x2
+      )
     )
   // `Phy` derives txDivClk from the main clock and rxDivClk from the received
   // forwarded clock, so the two mainband domains are separate here and the
@@ -2728,6 +3101,8 @@ class UcieTL(
       new PhySignalTranslation(params.numLanes, ucieAfeParams)
     )
     signals.io.ctlSel := selUcie
+    signals.io.txEqFromPhyTest := ucieDigital.io.txEqFromPhyTest
+    signals.io.rxTermFromPhyTest := ucieDigital.io.rxTermFromPhyTest
     signals.io.analog <> ucieDigital.io.phyFacingIo.phy
     signals.io.txctlIn := regs.module.io.phy.txctl
     signals.io.rxctlIn := regs.module.io.phy.rxctl
@@ -2743,6 +3118,15 @@ class UcieTL(
       phy.io.clkRst.pll12Lock,
       phy.io.clkRst.pll8Lock
     )
+    // MBINIT.REPAIRCLK's clock-detect switch: the LTSM's request to the
+    // clock register block, which sequences the RX clock mux, and the
+    // acknowledge back, each a level through a synchronizer.
+    clkRegs.module.io.rxClkFromTxQReq := signals.io.rxClkFromTxQReq
+    clkRegs.module.io.rxClkFromTxQAllowed := selUcieFlop
+    signals.io.rxClkFromTxQAck :=
+      withClockAndReset(phy.io.clkRst.sbClk, phy.io.clkRst.sbRst) {
+        Sync3(clkRegs.module.io.rxClkFromTxQAck)
+      }
     // The clock register block reports lock and ungated status in place of a
     // PHY. Lock drops the cycle the requested rate changes, as the old rate's
     // answer is still crossing, and counts only after `lockHoldCycles` held.

@@ -83,7 +83,7 @@ class PhyVendorRegBlock(
   val tSts = vIn.trainer
 
   // ===========================================================================
-  // LINK_INTEGRATION (0x38) and TRAIN_MODE (0x40)
+  // LINK_INTEGRATION (0x38), LINK_TERMINATION (0x3C) and TRAIN_MODE (0x40)
   // ===========================================================================
   val linkRows: Seq[(Int, Seq[RegField])] = {
     val remoteTerm = f.RW(
@@ -96,10 +96,30 @@ class PhyVendorRegBlock(
     // The spec leaves this to the implementation, so it is a vendor row
     vOut.remoteRxTerminated := remoteTerm.reg.asBool
 
+    // This die's Rx termination at each rate, bit i for SpeedMode code i
+    // (Table 9-8 order, 4 GT/s in bit 0). The PHY terminates at the
+    // operating rate when its bit and PHY Control's Rx Terminated Control
+    // are both set, as Rx Termination Status reports. Sec 5.4.3 makes the
+    // choice a matter of package, rate and channel reach, so software sets
+    // it for its channel; it resets to the integration's `terminatedAtRate`.
+    // Sticky, as policy, so a Link reset keeps it.
+    val rates = SpeedMode.all.length
+    val termAtRate = f.RWS(
+      rates,
+      UcieRegParams.rxTermAtRateBits(params.phyCapability),
+      "rx_term_at_rate",
+      "LINK_TERMINATION Rx termination per data rate, bit i for rate code i (1 terminated)"
+    )
+    vOut.rxTermAtRate := termAtRate.reg
+
     Seq(
       0x38 -> Seq(
         remoteTerm.field,
         f.RsvdP(31, "link_integration_rsvd_31_1")
+      ),
+      0x3c -> Seq(
+        termAtRate.field,
+        f.RsvdP(32 - rates, s"link_termination_rsvd_31_$rates")
       )
     )
   }
@@ -110,6 +130,12 @@ class PhyVendorRegBlock(
     0,
     "train_sw_jobs_en",
     "TRAIN_MODE Software drives the jobs (0: the hardware side finishes each sub-state at once). Read only in RESET, see train_sts_sw_active"
+  )
+  val hwFullRate = f.RWS(
+    1,
+    0,
+    "train_hw_full_rate",
+    "TRAIN_MODE The hardware side advertises Target Link Speed (0: 4 GT/s, as its reset codes hold only there). For software that has set the PHY up for every rate up to it. Read only in RESET"
   )
   val autoFinishEn = f.RWS(
     1,
@@ -138,6 +164,7 @@ class PhyVendorRegBlock(
 
   vOut.tsOverrideEnable := tsOverride.reg.asBool
   tCtrl.swJobsEn := swJobsEn.reg.asBool
+  tCtrl.hwFullRate := hwFullRate.reg.asBool
   tCtrl.autoFinishEn := autoFinishEn.reg.asBool
   tCtrl.finishWatermark := finishWatermark.reg
 
@@ -449,7 +476,7 @@ class PhyVendorRegBlock(
       swJobsEn.field,
       autoFinishEn.field,
       irqEn.field,
-      f.RsvdP(1, "train_mode_rsvd_3"),
+      hwFullRate.field,
       tsOverride.field,
       f.RsvdP(3, "train_mode_rsvd_7_5"),
       finishWatermark.field

@@ -11,6 +11,9 @@ module MBInitSM_checker
   input logic cal_done,
   input logic [2:0] init_width_code,
   input logic width_reset,
+  input logic repair_clk_bypass,
+  input logic rx_clk_src_settled,
+  input logic rx_clk_from_txq_req,
   input logic loc_valid,
   input logic [3:0] loc_rate,
   input logic [4:0] loc_vswing,
@@ -852,6 +855,13 @@ module MBInitSM_checker
   // Calibration runs in CAL
   assert_mbi_cal_start: assert property (cal_start == (state == S_CAL));
 
+  // The PHY's clock-detect switch is asked for through REPAIRCLK alone,
+  // unless bypassed. This proof's PHY answers at once; the sequencer that
+  // really answers is in the clock register block.
+  assume_mbi_rx_clk_settled: assume property (rx_clk_src_settled);
+  assert_mbi_rx_clk_req: assert property (
+    rx_clk_from_txq_req == (!repair_clk_bypass && state == S_CLK));
+
   // One clock repair or VALTRAIN pattern per init, after its resp
   assert_mbi_repair_pattern: assert property (
     pw_req_valid && pw_req_ready && state inside {S_CLK, S_VAL} |->
@@ -878,10 +888,12 @@ module MBInitSM_checker
     rsp_fire && rsp_kind == K_VAL_INIT |->
       pr_armed && pr_type_q == 2'd1 && pr_consecutive_q && !pr_aggregate_q);
 
-  // The result resp carries the reader's final verdict, after it stopped
+  // The result resp carries the reader's final verdict, after it stopped.
+  // With REPAIRCLK bypassed, every clock lane passes whatever the reader saw.
   assert_mbi_clk_result: assert property (
     rsp_fire && rsp_kind == K_CLK_RESULT |->
-      pr_done && pr_verdict_final && rsp_info[2:0] == pr_resp_lanes[2:0] &&
+      pr_done && pr_verdict_final &&
+      rsp_info[2:0] == (repair_clk_bypass ? 3'b111 : pr_resp_lanes[2:0]) &&
       rsp_info[15:4] == '0 && rsp_payload == '0);
   assert_mbi_val_result: assert property (
     rsp_fire && rsp_kind == K_VAL_RESULT |->

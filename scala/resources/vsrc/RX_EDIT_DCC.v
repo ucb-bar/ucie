@@ -26,6 +26,13 @@
 // Needs dcc.v (module dcc) in the compile list, unless the dcc is left
 // out with +define+RX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
+//
+// This copy differs from the delivered model only in: the comment text above (no library paths
+// or cell names), the delays rounded, a two-state pad under Verilator, the input latch's @* written out as a list
+// (with timing on, Verilator runs an @* around a delay as a loop that never waits), and the
+// comparators' aperture watching the level they compare (din) rather than the pad, so a
+// terminated lane tri-stated at 0 is no change, and +define+RX_APERTURE_RANDOM (below). Keep in
+// step with the delivered model.
 
 `timescale 1ps/1fs
 
@@ -128,30 +135,42 @@ wire din = (D2D_RX === 1'b1) ? 1'b1 :
            (D2D_RX === 1'bz && (|RES_ON) === 1'b1) ? 1'b0 : 1'bx;
 `endif
 
-// Comparators: a decision is x when D2D_RX changed within T_SETUP before or T_HOLD after the edge.
+// Comparators: a decision is x when the level they compare (din) changed within T_SETUP before
+// or T_HOLD after the edge. A partner that tri-states a lane it held low leaves a terminated
+// input at the same level, so that is no change.
+//
+// With +define+RX_APERTURE_RANDOM such a decision is a random bit instead, as a comparator
+// resolves on silicon. Only for a test that samples on edges on purpose, such as a training
+// sweep, where an x would reach logic that cannot take it, and that checks the margin of the
+// sampling point it settles on by other means. Off, sampling on an edge shows up as x.
+`ifdef RX_APERTURE_RANDOM
+`define RX_EDIT_DCC_APERTURE_BIT ($urandom & 1)
+`else
+`define RX_EDIT_DCC_APERTURE_BIT 1'bx
+`endif
 realtime t_chg, t_o, t_e;
 initial t_chg = -1.0e9;
-always @(D2D_RX) t_chg = $realtime;
+always @(din) t_chg = $realtime;
 
 reg odd, even, odd_dly;
 always @(posedge clk) begin                            // Comparator (CLK)  + SR latch
     t_o = $realtime;
     #(T_HOLD);
-    odd <= #(T_DEC) (t_chg > t_o - T_SETUP) ? 1'bx : din;
+    odd <= #(T_DEC) (t_chg > t_o - T_SETUP) ? `RX_EDIT_DCC_APERTURE_BIT : din;
 end
 always @(negedge clk) begin                            // Comparator (CLKB) + SR latch
     t_e = $realtime;
     #(T_HOLD);
-    even <= #(T_DEC) (t_chg > t_e - T_SETUP) ? 1'bx : din;
+    even <= #(T_DEC) (t_chg > t_e - T_SETUP) ? `RX_EDIT_DCC_APERTURE_BIT : din;
 end
-always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;         // DES_ODD input latch: ODD -> ODD_DELAY
+always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;          // DES_ODD_Digital latch (C2MOS + keeper): ODD -> ODD_IN
 
 // ---------------------------------------------------------------- deserializer
-// Each DES / DES_Digital cell: OLD = input at the rising edge, NEW = input at the falling edge,
+// Each DES_Digital cell (rising- and falling-edge flip-flops): OLD = input at the rising edge, NEW = input at the falling edge,
 // both updated on the falling edge.
 wire o0_st2, o1_st2, e0_st2, e1_st2;
-RX_EDIT_DCC_des #(.TD(T_GATE)) u_o2 (.c(clk2), .d(odd_dly), .q_old(o0_st2), .q_new(o1_st2));  // DES_ODD_Edit_Edit
-RX_EDIT_DCC_des #(.TD(T_GATE)) u_e2 (.c(clk2), .d(even),    .q_old(e0_st2), .q_new(e1_st2));  // DES
+RX_EDIT_DCC_des #(.TD(T_GATE)) u_o2 (.c(clk2), .d(odd_dly), .q_old(o0_st2), .q_new(o1_st2));  // DES_Digital_1to2 (odd)
+RX_EDIT_DCC_des #(.TD(T_GATE)) u_e2 (.c(clk2), .d(even),    .q_old(e0_st2), .q_new(e1_st2));  // DES_Digital_1to2 (even)
 
 wire [3:0] o_st3, e_st3;                                // index = position in the 4-bit group
 RX_EDIT_DCC_des #(.TD(T_GATE)) u_o30 (.c(clk4), .d(o0_st2), .q_old(o_st3[0]), .q_new(o_st3[2]));
@@ -175,7 +194,7 @@ endgenerate
 endmodule
 
 
-// 1:2 deserializer cell (DES, DES_ODD_Edit_Edit, DES_Digital).
+// 1:2 deserializer cell (DES_Digital).
 module RX_EDIT_DCC_des #(parameter real TD = 3.0) (
     input      c, d,
     output reg q_old, q_new

@@ -31,6 +31,11 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val cal_done = IO(Input(Bool()))
   val init_width_code = IO(Input(UInt(3.W)))
   val width_reset = IO(Input(Bool()))
+  // REPAIRCLK's clock-detect switch: pass without checking, the PHY's RX
+  // clock source as asked, and the request the LTSM registers
+  val repair_clk_bypass = IO(Input(Bool()))
+  val rx_clk_src_settled = IO(Input(Bool()))
+  val rx_clk_from_txq_req = IO(Output(Bool()))
 
   val loc_valid = IO(Input(Bool()))
   val loc_rate = IO(Input(UInt(4.W)))
@@ -144,6 +149,9 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
     mbi.io.pauseAfterParam := pause_after_param
     mbi.io.mbInitCalDone := cal_done
     mbi.io.targetWidthCode := init_width_code
+    mbi.io.repairClkBypass := repair_clk_bypass
+    mbi.io.rxClkSrcSettled := rx_clk_src_settled
+    rx_clk_from_txq_req := mbi.io.rxClkFromTxQReq
 
     val loc = mbi.io.localPhySettings
     loc.valid := loc_valid

@@ -93,7 +93,10 @@ class ProtocolStateRequestSM extends Module {
   // already on the pin stays.
   val needsNopFirst = inReset ||
     (inRetrain && (desiredState === FDIStateReq.active))
-  val nopFirstDone = nopPresentedReg && statusStable
+  // NOP on the pin now as well as last cycle: the registered flag alone is a
+  // cycle late, so it still read NOP on the cycle a request first went out
+  val nopFirstDone =
+    (reqReg === FDIStateReq.nop) && nopPresentedReg && statusStable
   val blockedOnNop = (desiredState =/= reqReg) && !nopFirstDone
 
   // A status change invalidates a request made under the old status. This

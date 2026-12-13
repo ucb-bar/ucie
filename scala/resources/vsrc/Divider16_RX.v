@@ -110,9 +110,15 @@ always @(posedge clk8  or posedge rst) q16 <= rst ? 1'b0 : ~q16;
 always @(q16) clk16 <= #(q16 ? T_D16_R : T_D16_F) q16;
 
 // RESET width check: shorter than T_RST_MIN does not clear the divider in the circuit (see
-// above), so the state becomes unknown.
+// above), so the state becomes unknown. RESET's rising edge clears it again: a pulse that rises
+// again before `rst` releases leaves `rst` high throughout, with no edge to clear the state,
+// though a reset held from then on clears the circuit. (VCS makes such a pulse at time 0, while
+// it initializes the flop that drives RESET.)
 real t_rst_rise = -1.0e12;
-always @(posedge RESET) t_rst_rise = $realtime;
+always @(posedge RESET) begin
+    t_rst_rise = $realtime;
+    q2 = 1'b0; q4 = 1'b0; q8 = 1'b0; q16 = 1'b0;
+end
 always @(negedge RESET)
     if ($realtime - t_rst_rise < T_RST_MIN) begin
         $display("WARNING: %m: RESET high for only %.1f ps (< %.1f ps): divider state unknown",

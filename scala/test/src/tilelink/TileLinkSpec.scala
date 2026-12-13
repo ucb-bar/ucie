@@ -22,7 +22,9 @@ import edu.berkeley.cs.chippy.{
   TLBackpressureTestWidget
 }
 import chisel3.simulator.ChiselSim
+import chisel3.simulator.HasSimulator
 import chisel3.simulator.HasSimulator.simulators.verilator
+import svsim.CommonCompilationSettings
 import svsim.verilator.Backend.CompilationSettings
 import _root_.circt.stage.ChiselStage
 import edu.berkeley.cs.uciedigital.{AmsLevel, Utils}
@@ -1067,6 +1069,105 @@ task automatic check_period(
     fails = fails + 1;
   end
 endtask
+          """.trim + "\n" + pllRates
+
+  /** Clocks off the PLLs, checked against the PLLs themselves.
+    *
+    * The PLL models are bang-bang loops: each takes microseconds to settle once
+    * enabled and dithers around lock, and PLL12 cannot reach 12 GHz from the
+    * 100 MHz reference (its fine range is about 12.36-12.64 GHz; see
+    * `PllSpec`). The tile ties both lock outputs high, so nothing in the design
+    * says when a loop has settled. So `wait_pll_settle` waits for the loops,
+    * and a clock off a PLL is checked against that PLL's edges counted over the
+    * same window, which is exact whatever rate the PLL settles at.
+    */
+  lazy val pllRates: String = """
+`ifndef CLOCKING_TILE
+`define CLOCKING_TILE SimTop.harness.ucieTL.phy.clkTile
+`endif
+
+integer rate_n_pt = 0, rate_n_sb = 0, rate_n_tx = 0, rate_n_pll8 = 0, rate_n_pll12 = 0;
+always @(posedge `CLOCKING_TILE.PhyTestClk) rate_n_pt = rate_n_pt + 1;
+always @(posedge `CLOCKING_TILE.SbClk) rate_n_sb = rate_n_sb + 1;
+always @(posedge `CLOCKING_TILE.TxClk) rate_n_tx = rate_n_tx + 1;
+always @(posedge `CLOCKING_TILE.pll8.clk_out) rate_n_pll8 = rate_n_pll8 + 1;
+always @(posedge `CLOCKING_TILE.pll12.clk_out) rate_n_pll12 = rate_n_pll12 + 1;
+
+// Edges of each clock in the last `count_rates` window.
+localparam real RATE_WINDOW_PS = 2.0e6;
+integer rate_pt = 0, rate_sb = 0, rate_tx = 0, rate_pll8 = 0, rate_pll12 = 0;
+task automatic count_rates();
+  rate_n_pt = 0;
+  rate_n_sb = 0;
+  rate_n_tx = 0;
+  rate_n_pll8 = 0;
+  rate_n_pll12 = 0;
+  #(RATE_WINDOW_PS);
+  rate_pt = rate_n_pt;
+  rate_sb = rate_n_sb;
+  rate_tx = rate_n_tx;
+  rate_pll8 = rate_n_pll8;
+  rate_pll12 = rate_n_pll12;
+endtask
+
+// Waits until each PLL's rate holds within 2 MHz over two 1 us windows. An
+// off PLL counts as settled.
+task automatic wait_pll_settle();
+  integer p8, p12, q8, q12;
+  q8 = -100;
+  q12 = -100;
+  for (int w = 1; w <= 60; w++) begin
+    rate_n_pll8 = 0;
+    rate_n_pll12 = 0;
+    #(1.0e6);
+    p8 = rate_n_pll8;
+    p12 = rate_n_pll12;
+    if (p8 - q8 <= 2 && q8 - p8 <= 2 && p12 - q12 <= 2 && q12 - p12 <= 2) begin
+      $display("PLLs settled within %0d us: PLL8 %0d MHz, PLL12 %0d MHz", w, p8, p12);
+      return;
+    end
+    q8 = p8;
+    q12 = p12;
+  end
+  $fatal(1, "the PLLs were still moving after 60 us: PLL8 %0d MHz, PLL12 %0d MHz", p8, p12);
+endtask
+
+// One PLL's mean period over 2000 of its cycles: 0 PLL8, 1 PLL12.
+task automatic pll_period(input integer src, output real p);
+  real a;
+  if (src == 0) begin
+    @(posedge `CLOCKING_TILE.pll8.clk_out) a = $realtime;
+    repeat (2000) @(posedge `CLOCKING_TILE.pll8.clk_out);
+  end else begin
+    @(posedge `CLOCKING_TILE.pll12.clk_out) a = $realtime;
+    repeat (2000) @(posedge `CLOCKING_TILE.pll12.clk_out);
+  end
+  p = ($realtime - a) / 2000.0;
+endtask
+
+// A source's edges in the window: 0 PLL8, 1 PLL12, 2 an 800 MHz bypass pin.
+function automatic integer rate_of(input integer src);
+  rate_of = (src == 0) ? rate_pll8 : (src == 1) ? rate_pll12 : $rtoi(RATE_WINDOW_PS / 1250.0);
+endfunction
+
+// Fails unless a clock's `n` edges in the window are its source's times
+// `mult` over `div`, to within one edge on each count.
+task automatic check_rate(
+  input string what, input integer n, input integer src, input integer mult,
+  input integer div, inout integer fails
+);
+  integer s;
+  string name;
+  s = rate_of(src) * mult;
+  name = (src == 0) ? "PLL8" : (src == 1) ? "PLL12" : "its bypass pin";
+  $display("%s: %0.1f ps, off %s at %0.1f MHz x%0d / %0d", what,
+           (n > 0) ? RATE_WINDOW_PS / n : 0.0, name,
+           rate_of(src) * 1.0e6 / RATE_WINDOW_PS, mult, div);
+  if (n * div - s > div + mult || s - n * div > div + mult) begin
+    $display("FAIL: %s should run at %s x%0d / %0d", what, name, mult, div);
+    fails = fails + 1;
+  end
+endtask
           """.trim
 }
 
@@ -1304,10 +1405,11 @@ manual_simple();
   *   - the clock gate stops TX and nothing else;
   *   - a PLL either clock divides follows its enable, so turning it off stops
   *     that clock;
-  *   - an apply holds a moved clock's gate shut until its PLL locks;
   *   - each domain still answers over MMIO, as software needs.
   * Rates and pauses (gaps far longer than any period) are read by hierarchical
-  * name off the clocking tile, since the register map shows neither.
+  * name off the clocking tile, since the register map shows neither. Each rate
+  * is checked against the PLL it divides, after the loops settle; see
+  * `TestDriverItems.pllRates`.
   */
 class ClkSrcSelTestDriver extends SVTestDriver {
   setStimulus(
@@ -1331,7 +1433,7 @@ begin : clk_src_sel
   `EXPECT_UCIE_MSG(regDrv, `CLK_CFG_BUSY, 64'h0, "apply onto the PLLs did not finish");
   expect_clks(-1, -1, 1, "PhyTest and sideband onto the PLLs");
   wait_pll_lock();
-  expect_periods(1250.0, 1250.0, "PhyTest PLL12 /15, sideband PLL8 /10");
+  expect_rates(1, 15, 0, 10, "PhyTest PLL12 /15, sideband PLL8 /10");
   reset_ucie();
   expect_domains_answer(64'h1);
 
@@ -1341,8 +1443,8 @@ begin : clk_src_sel
   set_clk_en(64'h1);
   set_main_clk(64'h1, 64'h1);
   expect_clks(0, 0, 1, "main clock onto PLL12 /2");
-  expect_periods(1250.0, 1250.0, "PhyTest and sideband with the main clock moved");
-  expect_tx_period(166.67, "TX PLL12 /2");
+  expect_rates(1, 15, 0, 10, "PhyTest and sideband with the main clock moved");
+  expect_tx_rate(1, 1, 2, "TX PLL12 /2");
 
   // 3. PhyTest onto PLL8 /8, 1 GHz, and the sideband onto PLL12 /15, 800 MHz.
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_SRC_SEL, 64'h0);
@@ -1352,7 +1454,7 @@ begin : clk_src_sel
   clear_gaps();
   apply_clk_cfg();
   expect_clks(-1, -1, 1, "PhyTest onto PLL8 /8, sideband onto PLL12 /15");
-  expect_periods(1000.0, 1250.0, "PhyTest PLL8 /8, sideband PLL12 /15");
+  expect_rates(0, 8, 1, 15, "PhyTest PLL8 /8, sideband PLL12 /15");
   reset_ucie();
   expect_domains_answer(64'h2);
 
@@ -1373,8 +1475,8 @@ begin : clk_src_sel
   clear_gaps();
   apply_clk_cfg();
   expect_clks(0, 0, 1, "rate table entry, doubler /4");
-  expect_periods(1000.0, 1250.0, "PhyTest and sideband under the rate table");
-  expect_tx_period(250.0, "TX doubler /4 from the rate table");
+  expect_rates(0, 8, 1, 15, "PhyTest and sideband under the rate table");
+  expect_tx_rate(0, 2, 4, "TX doubler /4 from the rate table");
 
   // 6. An entry that switches off PLL12, under the sideband. The apply
   // finishes and PLL12 turns off, as the entry says, so the sideband stops.
@@ -1393,7 +1495,7 @@ begin : clk_src_sel
   clear_gaps();
   apply_clk_cfg();
   wait_pll_lock();
-  expect_periods(1000.0, 1250.0, "sideband back on PLL12 /15");
+  expect_rates(0, 8, 1, 15, "sideband back on PLL12 /15");
   set_freq_sel_auto(64'h0);
   reset_ucie();
   expect_domains_answer(64'h3);
@@ -1402,32 +1504,28 @@ begin : clk_src_sel
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_BYPASS_EN, 64'h1);
   `WRITE_UCIE(regDrv, `SB_CLK_BYPASS_EN, 64'h1);
   apply_clk_cfg();
-  expect_periods(1250.0, 1250.0, "both bypass pins");
+  expect_rates(2, 1, 2, 1, "both bypass pins");
   reset_ucie();
   expect_domains_answer(64'h4);
 end
           """.trim,
-    moduleItems = """
+    moduleItems = TestDriverItems.pllRates + """
 `define CLK_TILE SimTop.harness.ucieTL.phy.clkTile
 
 // The longest gap between rising edges on each of the clocking tile's three
-// outputs since `clear_gaps`, and the latest period.
+// outputs since `clear_gaps`.
 realtime pt_last = 0, sb_last = 0, tx_last = 0;
 realtime pt_gap = 0, sb_gap = 0, tx_gap = 0;
-realtime pt_period = 0, sb_period = 0, tx_period = 0;
 always @(posedge `CLK_TILE.PhyTestClk) begin
   if ($realtime - pt_last > pt_gap) pt_gap = $realtime - pt_last;
-  pt_period = $realtime - pt_last;
   pt_last = $realtime;
 end
 always @(posedge `CLK_TILE.SbClk) begin
   if ($realtime - sb_last > sb_gap) sb_gap = $realtime - sb_last;
-  sb_period = $realtime - sb_last;
   sb_last = $realtime;
 end
 always @(posedge `CLK_TILE.TxClk) begin
   if ($realtime - tx_last > tx_gap) tx_gap = $realtime - tx_last;
-  tx_period = $realtime - tx_last;
   tx_last = $realtime;
 end
 
@@ -1493,33 +1591,40 @@ task expect_clks(input int pt_paused, input int sb_paused, input int tx_paused, 
   end
 endtask
 
-task expect_periods(input realtime pt, input realtime sb, input string what);
+// PhyTest and the sideband against their sources (0 PLL8, 1 PLL12, 2 the
+// bypass pin) and divisions.
+task expect_rates(input int pt_src, input int pt_div, input int sb_src, input int sb_div,
+                  input string what);
+  integer fails;
   begin
-    #20000;
-    $display("%s: PhyTest period %0.1f ps, sideband %0.1f ps", what, pt_period, sb_period);
-    if (pt_period < pt - 1.0 || pt_period > pt + 1.0)
-      $fatal(1, "%s: PhyTest period %0.1f ps, expected %0.1f", what, pt_period, pt);
-    if (sb_period < sb - 1.0 || sb_period > sb + 1.0)
-      $fatal(1, "%s: sideband period %0.1f ps, expected %0.1f", what, sb_period, sb);
+    fails = 0;
+    count_rates();
+    check_rate({what, ": PhyTest"}, rate_pt, pt_src, 1, pt_div, fails);
+    check_rate({what, ": sideband"}, rate_sb, sb_src, 1, sb_div, fails);
+    if (fails != 0) $fatal(1, "%s: a clock ran at the wrong rate", what);
   end
 endtask
 
-task expect_tx_period(input realtime tx, input string what);
+// TX against a PLL, times `mult` (2 through the doubler) over `div`.
+task expect_tx_rate(input int src, input int mult, input int div, input string what);
+  integer fails;
   begin
-    #20000;
-    $display("%s: TX period %0.2f ps", what, tx_period);
-    if (tx_period < tx - 1.0 || tx_period > tx + 1.0)
-      $fatal(1, "%s: TX period %0.2f ps, expected %0.2f", what, tx_period, tx);
+    fails = 0;
+    count_rates();
+    check_rate(what, rate_tx, src, mult, div, fails);
+    if (fails != 0) $fatal(1, "%s: TX ran at the wrong rate", what);
   end
 endtask
 
-// Both PLLs locked, as the clocking registers see it.
+// Both PLLs locked, as the clocking registers see it, then settled: the tile
+// ties lock high, so the register alone says nothing.
 task wait_pll_lock;
   reg [63:0] lock;
   begin
     lock = 0;
     while (lock != 64'h3)
       `READ_UCIE(regDrv, `PLL_LOCK_OBSERVED, lock);
+    wait_pll_settle();
   end
 endtask
 
@@ -1674,7 +1779,7 @@ localparam int N_PKTS = 4;
 localparam int MAX_UNITS = 48;
 // The global delay and gate edge select that centre the forwarded clock on the
 // data at 16 GT/s (`Codegen.digitalGlobalDelayTaps`, `digitalClkGateEdgeSel`).
-localparam int CENTRED_TAPS = 46;
+localparam int CENTRED_TAPS = 34;
 localparam int CENTRED_EDGE_SEL = 1;
 localparam string HANDOFFS [3] = '{"default handoff", "TX backup handoff", "RX backup handoff"};
 
@@ -2018,7 +2123,7 @@ end
 localparam int N_PKTS = 8;
 // The global delay and gate edge select that centre the forwarded clock on the
 // data at 16 GT/s (`Codegen.digitalGlobalDelayTaps`, `digitalClkGateEdgeSel`).
-localparam int CENTRED_TAPS = 46;
+localparam int CENTRED_TAPS = 34;
 localparam int CENTRED_EDGE_SEL = 1;
 
 task automatic wait_idle_words();
@@ -2316,7 +2421,7 @@ localparam int N_PKTS = 24;
 // The global delay and gate edge select that centre the forwarded clock on the
 // data at 16 GT/s, `PT_CENTRED_DELAY_TAPS` and `PT_CENTRED_EDGE_SEL` in the
 // program.
-localparam int CENTRED_TAPS = 46;
+localparam int CENTRED_TAPS = 34;
 localparam int CENTRED_EDGE_SEL = 1;
 
 task automatic arm(input int n);
@@ -2796,6 +2901,7 @@ class PllClockingTestDriver extends SVTestDriver {
     """
 begin : pll_clocking
   reg [63:0] cap;
+  reg [63:0] kp8, dbias12, dcoarse8;
   real p;
   integer fails;
   fails = 0;
@@ -2811,12 +2917,16 @@ begin : pll_clocking
   `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
 
   // The PLL settings are applied fields: a write reaches the cells only at
-  // an apply. The models ignore them, as long as the RDAC stays nonzero.
+  // an apply. Both PLLs are off here; the models run on these settings, so
+  // the nominal ones go back before either starts.
+  `READ_UCIE(regDrv, `PLL8_KP, kp8);
+  `READ_UCIE(regDrv, `PLL12_DBIAS, dbias12);
+  `READ_UCIE(regDrv, `PLL8_DCOARSE, dcoarse8);
   `WRITE_UCIE(regDrv, `PLL8_KP, 64'h1234);
   `WRITE_UCIE(regDrv, `PLL12_DBIAS, 64'h0ab);
   `WRITE_UCIE(regDrv, `PLL8_DCOARSE, 64'h15);
   #20000;
-  if (`CLOCKING_TILE.Pll8Cfg_kp !== 16'h0 || `CLOCKING_TILE.Pll8Dcoarse !== 6'h0) begin
+  if (`CLOCKING_TILE.Pll8Cfg_kp !== kp8[15:0] || `CLOCKING_TILE.Pll8Dcoarse !== dcoarse8[5:0]) begin
     $display("FAIL: a PLL setting reached the tile without an apply");
     fails = fails + 1;
   end
@@ -2827,6 +2937,10 @@ begin : pll_clocking
     fails = fails + 1;
   end
   `EXPECT_UCIE(regDrv, `PLL8_KP, 64'h1234);
+  `WRITE_UCIE(regDrv, `PLL8_KP, kp8);
+  `WRITE_UCIE(regDrv, `PLL12_DBIAS, dbias12);
+  `WRITE_UCIE(regDrv, `PLL8_DCOARSE, dcoarse8);
+  apply_clk_cfg();
 
   // Something to read back from each clock's register block.
   `WRITE_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
@@ -2843,8 +2957,9 @@ begin : pll_clocking
   `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
   check_gate_shuts("Moving the PHY test clock onto PLL8", 1, 0, fails);
   `EXPECT_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
-  phytest_period(p);
-  check_period("PHY test clock on PLL8 / 8", p, 1000.0, fails);
+  wait_pll_settle();
+  count_rates();
+  check_rate("PHY test clock on PLL8 / 8", rate_pt, 0, 1, 8, fails);
 
   // TX sideband clock onto PLL12 / 15, starting PLL12 in the same apply.
   `WRITE_UCIE(regDrv, `PLL12_EN, 64'h1);
@@ -2855,8 +2970,9 @@ begin : pll_clocking
   `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
   check_gate_shuts("Moving the TX sideband clock onto PLL12", 0, 1, fails);
   `EXPECT_UCIE(regDrv, `PCIE_EXT_CAP_ID, cap);
-  sb_period(p);
-  check_period("TX sideband clock on PLL12 / 15", p, 1250.0, fails);
+  wait_pll_settle();
+  count_rates();
+  check_rate("TX sideband clock on PLL12 / 15", rate_sb, 1, 1, 15, fails);
 
   // Both PLL enables off, under both dividers. The enables pass through, so
   // both PLLs stop, and both clocks with them. The apply shuts each clock's
@@ -2884,8 +3000,9 @@ begin : pll_clocking
   `EXPECT_UCIE(regDrv, `PLL_LOCK_OBSERVED, 64'h3);
   `READ_UCIE(regDrv, `PCIE_EXT_CAP_ID, cap);
   `EXPECT_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
-  phytest_period(p);
-  check_period("PHY test clock on PLL8 / 8 again", p, 1000.0, fails);
+  wait_pll_settle();
+  count_rates();
+  check_rate("PHY test clock on PLL8 / 8 again", rate_pt, 0, 1, 8, fails);
 
   // A new setting for a running PLL moves behind the gate of the clock it
   // feeds. The PLL keeps running, and the gate stays shut a dwell after the
@@ -2919,22 +3036,25 @@ begin : pll_clocking
     fails = fails + 1;
   end
   `EXPECT_UCIE(regDrv, `PCIE_EXT_CAP_ID, cap);
-  sb_period(p);
-  check_period("TX sideband clock on PLL8 / 10", p, 1250.0, fails);
+  count_rates();
+  check_rate("TX sideband clock on PLL8 / 10", rate_sb, 0, 1, 10, fails);
 
-  // Back onto PLL12 at the same /10, 1.2 GHz: a change of PLL alone, with
-  // PLL12 enabled in the same apply. The gate has to shut for it.
-  `WRITE_UCIE(regDrv, `SB_CLK_SRC_SEL, 64'h1);
+  // The PHY test clock onto PLL12 at the same /8: a change of PLL alone, with
+  // PLL12 enabled in the same apply. The gate has to shut for it. (The TX
+  // sideband divider allows only its two 800 MHz settings, PLL8 / 10 and
+  // PLL12 / 15, so it cannot change PLL alone.)
+  `WRITE_UCIE(regDrv, `PHY_TEST_CLK_SRC_SEL, 64'h1);
   `WRITE_UCIE(regDrv, `PLL12_EN, 64'h1);
   apply_clk_cfg();
-  check_gate_shuts("Moving the TX sideband clock back onto PLL12", 0, 1, fails);
+  check_gate_shuts("Moving the PHY test clock onto PLL12", 1, 0, fails);
   if (`CLOCKING_TILE.Pll12En !== 1'b1) begin
-    $display("FAIL: PLL12 was not turned on for the TX sideband clock");
+    $display("FAIL: PLL12 was not turned on for the PHY test clock");
     fails = fails + 1;
   end
-  `EXPECT_UCIE(regDrv, `PCIE_EXT_CAP_ID, cap);
-  sb_period(p);
-  check_period("TX sideband clock on PLL12 / 10", p, 833.3, fails);
+  `EXPECT_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
+  wait_pll_settle();
+  count_rates();
+  check_rate("PHY test clock on PLL12 / 8", rate_pt, 1, 1, 8, fails);
 
   // Both back onto their bypass pins, with both PLLs off in the same apply.
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_BYPASS_EN, 64'h1);
@@ -2955,9 +3075,9 @@ begin : pll_clocking
   end
 
   pulse_mon_en = 0;
-  // Under the shortest half period either clock has, 416.7 ps at PLL12 / 10,
-  // and far over a runt.
-  check_pulses(400.0, fails);
+  // Under the shortest half period either clock has, 320 ps at PLL12 / 8
+  // (PLL12 starts at 12.5 GHz), and far over a runt.
+  check_pulses(300.0, fails);
   if (fails != 0) $fatal(1, "%0d PLL clocking checks failed", fails);
 end
           """.trim,
@@ -3059,10 +3179,12 @@ begin : clk_en
     $display("FAIL: PLL8 never reported lock");
     fails = fails + 1;
   end
+  // Lock is tied high, so software waits out the loop itself.
+  wait_pll_settle();
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_EN, 64'h1);
   `EXPECT_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
-  phytest_period(p);
-  check_period("PHY test clock on PLL8 / 8", p, 1000.0, fails);
+  count_rates();
+  check_rate("PHY test clock on PLL8 / 8", rate_pt, 0, 1, 8, fails);
   wait_meter_windows();
   expect_meter("PHY test clock on PLL8 / 8", `CLK_METER_PHY_TEST, 2048, fails);
 
@@ -3080,8 +3202,8 @@ begin : clk_en
   end
   `WRITE_UCIE(regDrv, `SB_CLK_EN, 64'h1);
   `EXPECT_UCIE(regDrv, `PCIE_EXT_CAP_ID, cap);
-  sb_period(p);
-  check_period("TX sideband clock on PLL8 / 10", p, 1250.0, fails);
+  count_rates();
+  check_rate("TX sideband clock on PLL8 / 10", rate_sb, 0, 1, 10, fails);
 
   // From here each apply moves the PHY test clock and shuts its gate itself.
   `WRITE_UCIE(regDrv, `CLK_CFG_GATE_PHY_TEST, 64'h1);
@@ -3098,8 +3220,8 @@ begin : clk_en
   `WRITE_UCIE(regDrv, `CLK_CFG_UNGATE_REQ, 64'h1);
   wait_not_busy("an apply released by software", fails);
   `EXPECT_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
-  phytest_period(p);
-  check_period("PHY test clock on PLL8 / 12", p, 1500.0, fails);
+  count_rates();
+  check_rate("PHY test clock on PLL8 / 12", rate_pt, 0, 1, 12, fails);
 
   // `delay`: the gate opens `CLK_CFG_UNGATE_DELAY` chip cycles into the
   // wait, after the dwell, and before the dwell out. 2000 cycles is 4 us.
@@ -3117,8 +3239,8 @@ begin : clk_en
     fails = fails + 1;
   end
   wait_not_busy("an apply released by the delay", fails);
-  phytest_period(p);
-  check_period("PHY test clock back on PLL8 / 8", p, 1000.0, fails);
+  count_rates();
+  check_rate("PHY test clock back on PLL8 / 8", rate_pt, 0, 1, 8, fails);
 
   // `pllLock`: lock is tied high, so the apply ends without a release.
   `WRITE_UCIE(regDrv, `CLK_CFG_UNGATE_SRC, 64'h0);
@@ -3128,8 +3250,9 @@ begin : clk_en
   `WRITE_UCIE(regDrv, `CLK_CFG_APPLY, 64'h1);
   wait_not_busy("an apply waiting on the tied-high lock", fails);
   `EXPECT_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
-  phytest_period(p);
-  check_period("PHY test clock on PLL12 / 12", p, 1000.0, fails);
+  wait_pll_settle();
+  count_rates();
+  check_rate("PHY test clock on PLL12 / 12", rate_pt, 1, 1, 12, fails);
 
   pulse_mon_en = 0;
   check_pulses(400.0, fails);
@@ -3350,9 +3473,11 @@ begin : rate_auto_apply
 
   `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
   `WRITE_UCIE(regDrv, `CLK_EN, 64'h1);
-  // The analog bypass pin, /1 and /2, and no PLL.
-  set_rate_cfg(0, 3, 0, 0);
-  set_rate_cfg(1, 3, 1, 0);
+  // The analog bypass pin, /1 and /2, and no PLL, each entry with its own
+  // phase, which the table applies with `clkPhaseFromTable`.
+  set_rate_cfg_with_phase(0, 3, 0, 0, 0, 46, 1);
+  set_rate_cfg_with_phase(1, 3, 1, 0, 0, 30, 0);
+  `WRITE_UCIE(regDrv, `CLK_PHASE_FROM_TABLE, 64'h1);
   freq_sel = 4'd0;
   force `UCIE_CLK_REGS.io_freqSel = freq_sel;
   #20000;
@@ -3361,6 +3486,21 @@ begin : rate_auto_apply
   sb_gate_shuts = 0;
   `WRITE_UCIE(regDrv, `FREQ_SEL_AUTO_EN, 64'h1);
 
+  // The tile runs the reset phase, not rate 0's entry, so turning the table
+  // on applies that entry at once.
+  #1000000;
+  busy = 1;
+  for (int i = 0; i < 256 && busy != 0; i++)
+    `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
+  $display("Table on at rate 0: %0d UCIe main gate shuts, %0d taps, edge select %0d",
+           main_gate_shuts, $countones(`CLOCKING_TILE.PhaseSel), `CLOCKING_TILE.ClkGateEdgeSel);
+  if (main_gate_shuts != 1 || $countones(`CLOCKING_TILE.PhaseSel) !== 46 ||
+      `CLOCKING_TILE.ClkGateEdgeSel !== 1'b1) begin
+    $display("FAIL: turning the table on should apply rate 0's entry once");
+    fails = fails + 1;
+  end
+  main_gate_shuts = 0;
+
   for (int r = 1; r >= 0; r--) begin
     freq_sel = r;
     #1000000;
@@ -3368,13 +3508,26 @@ begin : rate_auto_apply
     for (int i = 0; i < 256 && busy != 0; i++)
       `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
     `EXPECT_UCIE(regDrv, `FREQ_SEL_OBSERVED, r);
-    $display("Rate %0d: TX division select %0d, clocks ready %0d for rate %0d",
+    $display("Rate %0d: TX division select %0d, clocks ready %0d for rate %0d, phase %0d, %0d taps, edge select %0d",
              r, `CLOCKING_TILE.TxClkDiv, `UCIE_CLK_REGS.io_clksReady,
-             `UCIE_CLK_REGS.io_clksReadyFreqSel);
+             `UCIE_CLK_REGS.io_clksReadyFreqSel, `CLOCKING_TILE.TxClkPhase,
+             $countones(`CLOCKING_TILE.PhaseSel), `CLOCKING_TILE.ClkGateEdgeSel);
     if (`CLOCKING_TILE.TxClkDiv !== r) begin
       $display("FAIL: rate %0d's entry was not applied", r);
       fails = fails + 1;
     end
+    // The entry's phase moved with its rate: 46 taps with edge select 1 at
+    // /1, 30 taps at /2.
+    if (`CLOCKING_TILE.TxClkPhase !== 3'd0 ||
+        $countones(`CLOCKING_TILE.PhaseSel) !== (r == 0 ? 46 : 30) ||
+        `CLOCKING_TILE.ClkGateEdgeSel !== (r == 0)) begin
+      $display("FAIL: rate %0d's phase was not applied with its entry", r);
+      fails = fails + 1;
+    end
+    // And the direct registers read what the table applied.
+    `EXPECT_UCIE(regDrv, `TX_CLK_PHASE, 64'h0);
+    `EXPECT_UCIE(regDrv, `CLK_PHASE_SEL, r == 0 ? 64'h3fff_ffff_ffff : 64'h3fff_ffff);
+    `EXPECT_UCIE(regDrv, `CLK_GATE_EDGE_SEL, r == 0 ? 64'h1 : 64'h0);
     if (`UCIE_CLK_REGS.io_clksReady !== 1'b1 ||
         `UCIE_CLK_REGS.io_clksReadyFreqSel !== r) begin
       $display("FAIL: clocks not reported ready at rate %0d", r);
@@ -3398,7 +3551,7 @@ begin : rate_auto_apply
   // The rate moves again while an apply waits out its gate dwell. That
   // apply copies the entry for the rate it started on; another follows for
   // the new one.
-  set_rate_cfg(2, 3, 2, 0);
+  set_rate_cfg_with_phase(2, 3, 2, 0, 1, 30, 0);
   div_changes = 0;
   fork : div_watch
     forever @(`CLOCKING_TILE.TxClkDiv) begin
@@ -3415,10 +3568,16 @@ begin : rate_auto_apply
   for (int i = 0; i < 256 && busy != 0; i++)
     `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
   disable div_watch;
-  $display("Rate 2 then 1 mid-apply: %0d TX division changes, %0d then %0d",
-           div_changes, divs[0], divs[1]);
+  $display("Rate 2 then 1 mid-apply: %0d TX division changes, %0d then %0d; coarse phase now %0d",
+           div_changes, divs[0], divs[1], `CLOCKING_TILE.TxClkPhase);
   if (div_changes != 2 || divs[0] != 2 || divs[1] != 1) begin
     $display("FAIL: expected rate 2's entry, then rate 1's");
+    fails = fails + 1;
+  end
+  // Rate 2's entry carried coarse phase 1, rate 1's phase 0: the last apply's
+  // phase stands.
+  if (`CLOCKING_TILE.TxClkPhase !== 3'd0) begin
+    $display("FAIL: rate 1's phase did not replace rate 2's");
     fails = fails + 1;
   end
 
@@ -3661,8 +3820,6 @@ begin : clk_manual
   step(`MANUAL_CLKS_READY, want.clksReady, want, "manualClksReady", fails);
   want = clk_outs(); want.clksReadyFreqSel = 4'd5;
   step(`MANUAL_CLKS_READY_FREQ_SEL, 5, want, "manualClksReadyFreqSel", fails);
-  want = clk_outs(); want.clksUngated = ~want.clksUngated;
-  step(`MANUAL_CLKS_UNGATED, want.clksUngated, want, "manualClksUngated", fails);
   // Neither an apply nor the rate table does anything.
   want = clk_outs(); step(`CLK_CFG_APPLY, 1, want, "clkCfgApply", fails);
   `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
@@ -3688,7 +3845,6 @@ begin : clk_manual
       want = clk_outs();
       want.clksReady = prev.clksReady;
       want.clksReadyFreqSel = prev.clksReadyFreqSel;
-      want.clksUngated = prev.clksUngated;
       if (want !== prev) moved = moved + 1;
     end
   join
@@ -3740,7 +3896,6 @@ typedef struct packed {
   logic ucieRst;
   logic clksReady;
   logic [3:0] clksReadyFreqSel;
-  logic clksUngated;
 } clk_outs_t;
 
 function automatic clk_outs_t clk_outs();
@@ -3769,7 +3924,6 @@ function automatic clk_outs_t clk_outs();
   o.ucieRst = `UCIE_CLK_REGS.io_ucieRst;
   o.clksReady = `UCIE_CLK_REGS.io_clksReady;
   o.clksReadyFreqSel = `UCIE_CLK_REGS.io_clksReadyFreqSel;
-  o.clksUngated = `UCIE_CLK_REGS.io_clksUngated;
   return o;
 endfunction
 
@@ -3798,69 +3952,71 @@ endtask
   )
 }
 
-/** The PHY test and TX sideband dividers at every ratio, each off both PLLs.
+/** The PHY test and TX sideband dividers at every ratio they allow, off both
+  * PLLs.
   *
   * Neither divider has a duty cycle corrector. Odd ratios come from the cells'
   * fast dividers (a /5 is high 2 source cycles of 5, a /3 high 1 of 3), and
   * both cells invert their output. So `PhyTestClk` at /15 is high 9 of 15, and
-  * `SbClk` is high 3 of 5 at /5 and 10 of 15 at /15. Even ratios end in a /2
-  * and are 50%.
+  * `SbClk` is high 10 of 15 at /15. Even ratios end in a /2 and are 50%. The TX
+  * sideband divider allows only its two 800 MHz settings, PLL8 / 10 and PLL12 /
+  * 15 (`sb_div_core` stops the run on any other), so its /5 is not checked.
+  * Periods are whole PLL periods, measured once each loop settles.
   */
 class DividerDutyTestDriver extends SVTestDriver {
   setStimulus(
     "DividerDutyTestDriver",
     """
 begin : divider_duty
-  real hi, lo;
+  real hi, lo, t8, t12;
   integer fails;
   fails = 0;
 
   `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
 
-  // Odd ratios off the PLLs.
+  // Off PLL8: the PHY test clock's /15, and the sideband's /10.
   use_internal_clk(0, 6);
   `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
+  wait_pll_settle();
+  pll_period(0, t8);
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, PLL8 / 15", hi, lo, 1875.0, 0.6, fails);
+  check_duty("PHY test clock, PLL8 / 15", hi, lo, 15.0 * t8, 0.6, fails);
   `WRITE_UCIE(regDrv, `SB_CLK_SRC_SEL, 64'h0);
-  `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h1);
+  `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h2);
   `WRITE_UCIE(regDrv, `SB_CLK_BYPASS_EN, 64'h0);
   apply_clk_cfg();
   `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
   sb_duty(hi, lo);
-  check_duty("TX sideband clock, PLL8 / 5", hi, lo, 625.0, 0.6, fails);
+  check_duty("TX sideband clock, PLL8 / 10", hi, lo, 10.0 * t8, 0.5, fails);
+
+  // Off PLL12: the sideband's /15, and the PHY test clock's /8, /6, /12 and
+  // /15.
   `WRITE_UCIE(regDrv, `PLL12_EN, 64'h1);
   `WRITE_UCIE(regDrv, `SB_CLK_SRC_SEL, 64'h1);
   `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h3);
   apply_clk_cfg();
+  wait_pll_settle();
+  pll_period(1, t12);
   sb_duty(hi, lo);
-  check_duty("TX sideband clock, PLL12 / 15", hi, lo, 1250.0, 2.0 / 3.0, fails);
-
-  // Even ratios: the sideband's /10 and the PHY test clock's /8, /6 and /12,
-  // off PLL12, and the PHY test clock's /15 off PLL12 too.
-  `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'h2);
-  apply_clk_cfg();
-  `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
-  sb_duty(hi, lo);
-  check_duty("TX sideband clock, PLL12 / 10", hi, lo, 833.33, 0.5, fails);
+  check_duty("TX sideband clock, PLL12 / 15", hi, lo, 15.0 * t12, 2.0 / 3.0, fails);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_SRC_SEL, 64'h1);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'h4);
   apply_clk_cfg();
   `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, PLL12 / 8", hi, lo, 666.67, 0.5, fails);
+  check_duty("PHY test clock, PLL12 / 8", hi, lo, 8.0 * t12, 0.5, fails);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'h3);
   apply_clk_cfg();
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, PLL12 / 6", hi, lo, 500.0, 0.5, fails);
+  check_duty("PHY test clock, PLL12 / 6", hi, lo, 6.0 * t12, 0.5, fails);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'h5);
   apply_clk_cfg();
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, PLL12 / 12", hi, lo, 1000.0, 0.5, fails);
+  check_duty("PHY test clock, PLL12 / 12", hi, lo, 12.0 * t12, 0.5, fails);
   `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'h6);
   apply_clk_cfg();
   phytest_duty(hi, lo);
-  check_duty("PHY test clock, PLL12 / 15", hi, lo, 1250.0, 0.6, fails);
+  check_duty("PHY test clock, PLL12 / 15", hi, lo, 15.0 * t12, 0.6, fails);
 
   if (fails != 0) $fatal(1, "%0d divider duty checks failed", fails);
 end
@@ -4221,6 +4377,24 @@ endtask
   * drives the tester directly: each access holds `req.valid` for exactly one
   * accepted beat, then waits for its one response.
   */
+object MultiClockRegAccess {
+
+  /** Verilator for a `MultiClockRegAccess` harness. Its clocks step in turn,
+    * not at real periods, so the models' checks that time real periods are off
+    * (`UCIE_UNTIMED_CLOCKS`).
+    */
+  def simulator: HasSimulator = verilator(
+    CommonCompilationSettings(verilogPreprocessorDefines =
+      Seq(
+        CommonCompilationSettings.VerilogPreprocessorDefine(
+          "UCIE_UNTIMED_CLOCKS"
+        )
+      )
+    ),
+    Utils.verilatorSettings
+  )
+}
+
 class MultiClockRegAccess(
     io: TLTesterIO,
     harnessClock: Clock,
@@ -4298,7 +4472,7 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
     it("should be able to read/write MMIO registers using ChiselSim") {
       implicit val p = Parameters.empty
       implicit val simulator =
-        verilator(verilatorSettings = Utils.verilatorSettings)
+        MultiClockRegAccess.simulator
       implicit val testingDirectory = new HasTestingDirectory {
         override def getDirectory =
           (Utils.buildRoot / "UcieTL_should_be_able_to_read_write_MMIO_registers_using_ChiselSim").toNIO
@@ -4364,7 +4538,7 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
     ) {
       implicit val p = Parameters.empty
       implicit val simulator =
-        verilator(verilatorSettings = Utils.verilatorSettings)
+        MultiClockRegAccess.simulator
       implicit val testingDirectory = new HasTestingDirectory {
         override def getDirectory =
           (Utils.buildRoot / "UcieTL_should_reset_ucie_keeping_clock_cfg").toNIO

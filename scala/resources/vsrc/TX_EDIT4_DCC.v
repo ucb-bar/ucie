@@ -24,6 +24,11 @@
 // Needs dcc.v (module dcc) in the compile list, unless the dcc is left
 // out with +define+TX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
+//
+// This copy differs from the delivered model only in: the comment text above (no library paths),
+// the delays rounded, a two-state pad under Verilator, and the latches' @* written out as lists (with timing on, an
+// @* around a delay runs in Verilator as a loop that never waits). Keep in step with the
+// delivered model.
 
 `timescale 1ps/1fs
 

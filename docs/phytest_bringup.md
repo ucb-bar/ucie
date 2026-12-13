@@ -291,10 +291,39 @@ as written, under a running clock unless `clkEn` = 0. Entering or leaving manual
 output. The resets behave the same in both modes: `ucieRst` holds both divider resets.
 
 **Rate table.** `UCIE_RATE_CFG` + 8·rate, with `freqSelAutoEn`, is for the UCIe digital stack's
-training. PhyTest doesn't use it; leave `freqSelAutoEn` = 0. An all-zero entry selects PLL8 with no
-PLL on. An entry that turns off a PLL the PHY test or sideband clock divides stops that clock.
-An apply starts once `freqSel` has held still for 3 chip cycles, and copies the entry for the rate
-it started on. If the rate moves during the apply, another apply follows.
+training. PhyTest doesn't use it; leave `freqSelAutoEn` = 0. An entry holds the rate (main clock
+select, TX division, PLL and X2 enables), and can hold the forwarded clock's phase at that rate
+(the TX quadrature coarse phase, the global delay as a tap count, the TX gate edge select: step 5's
+table, one row per rate). `set_rate_cfg(rate, main_sel, tx_div, pll_en)` writes the rate alone;
+`set_rate_cfg_with_phase(rate, main_sel, tx_div, pll_en, tx_phase, delay_taps, edge_sel)` adds the
+phase. Out of reset (`UCIE_CLK_PHASE_FROM_TABLE` = 0) the table moves only the rate, and the phase
+stays with the direct registers `UCIE_TX_CLK_PHASE`, `UCIE_CLK_PHASE_SEL` and
+`UCIE_CLK_GATE_EDGE_SEL` (`set_tx_phase`, `set_global_delay`); the entry's phase fields are ignored.
+With `UCIE_CLK_PHASE_FROM_TABLE` = 1 an apply from the table moves the entry's phase with the rate,
+and those three registers then read what it applied; a phase written to them by hand is put back by
+the table at its next apply. An all-zero entry selects PLL8 with no PLL on. An entry that turns off a PLL the PHY test
+or sideband clock divides stops that clock. An apply starts once `freqSel` has held still for 3 chip
+cycles, and copies the entry for the rate it started on. If the rate moves during the apply, another
+apply follows. Out of reset the controller's hardware tuner advertises 4 GT/s whatever the DVSEC
+asks (it trains on the PHY's reset codes, which hold only there), so `freqSel` stays at rate 0 and
+only entry 0 is ever applied. Software that has filled the table for every rate up to DVSEC Target
+Link Speed, phase included, sets TRAIN_MODE's `train_hw_full_rate` (vendor block `0x7040`, bit 3,
+read in RESET) to let the tuner advertise that speed: MBINIT then runs on entry 0, and SPEEDIDLE
+moves to the negotiated rate's entry. `setup_ucie_digital_at_rate(rate)` does both writes;
+`setup_ucie_digital_sw_trained(rate)` runs the software trainer instead (step 12). Plain
+`setup_ucie_digital` leaves both at reset, so with `freqSelAutoEn` = 0 the link runs at whatever
+rate the clocks were set to by hand while the controller believes it runs at 4 GT/s.
+
+**Divided by 4, the forwarded clock's phase is known only to half a UI.** The main clock dividers
+that make TxClk and TxClkQ have no reset, so TxClkQ's lead is the requested phase give or take
+whole main clock periods (`set_tx_phase` in `Codegen.scala`). At ÷1 and ÷2 a main clock period is a
+whole number of UI and moves nothing. At ÷4 (4 GT/s off 8 GHz) it is half a UI: one power-up, rate
+change or coarse phase change can put every sample half a UI from where the last one did, and the
+simulation shows both (the loopback track lane's REPAIRCLK samples move 125 ps between two
+bring-ups in `ControllerDiagnosticsSpec`). A phase centred on the data in one half is on the data
+edge in the other, so at ÷4 put the samples a quarter UI from the data edges, where both halves
+are a quarter UI clear. The same holds for REPAIRCLK's samples (section 8.5). The tests check every
+sample in both halves (`SampleCheck`).
 
 ### 1.5 Clock domain crossings
 
@@ -303,7 +332,8 @@ Only the crossings that set a rule for software:
 | Crossing | Rule |
 |---|---|
 | Bus → `UcieTLRegs` (PHY test clock) and bus → `UcieController` (sideband clock) | One-entry asynchronous crossing. Accepts no request until the destination domain is clocked and out of reset (section 3). |
-| PHY test clock ↔ `txDivClk`/`rxDivClk`, mainband data | Asynchronous queue, depth 32, one per controller per direction. Only the selected controller's TX words reach the lanes. The PHY test clock must outrun both packet clocks (section 1.3). |
+| PHY test clock ↔ `txDivClk`/`rxDivClk`, mainband data | Asynchronous queue, depth 32, one per direction for PhyTest and one for the TileLink path. Only the selected controller's TX words reach the lanes. The PHY test clock must outrun both packet clocks (section 1.3). The UCIe controller has no queue here: its mainband runs on the divided clocks themselves, and its words cross to the chip clock behind the protocol layer (`txAQ`, `rxAQ`). |
+| Sideband clock → chip clock, the controller's REPAIRCLK clock-detect request | A level through a synchronizer. The clock register block then gates the RX clock, moves it onto this die's TX clock (`rxClkFromTxQ`) and ungates, a gate dwell per step, and answers with another level once done; the controller arms its clock-lane check only on the answer. `UCIE_RX_CLK_DETECT_STATUS` shows the four bits (section 8.5). |
 | PHY test clock → divided clocks, datapath resets | Asserts at once, even with the divided clock stopped. Releases on the third divided-clock edge after the strobe ends; with that clock stopped, it waits for the clock. The RX words in those edges, and through the queues' reset handshake after them, are dropped: about 16 (section 2.1). So after an RX datapath reset, give the RX that many words of forwarded clock before data it must keep. |
 | `UcieClkRegs` → dividers | Asynchronous reset from a flop. **Release only with that direction's clock stopped.** |
 | Clock meters → chip clock | Gray-coded counters. Needs a skew limit on each bus, less than the fastest metered clock's period (section 1.6). |
@@ -320,7 +350,11 @@ reset, because only they can corrupt state that outlives one word:
 | TX `Dctrl` (in `txctl_N_tile`) | Only with `clkEn` = 0. It moves the TX clock path, and a tile divider can lose a count. |
 | `txUiDelay_*`, `rxUiDelay_*`, shufflers, `sampleNegedge` | Any time. At most one word is wrong. Reset the FSMs before the next scored run. |
 | Driver segments and EQ, termination, `VREF`, RX `Dctrl`, open-loop DCC settings, debug muxes | Any time. They reach analog pins or observation logic only. RX `Dctrl` moves the lane's sampling clock, so a change can cost a word. |
-| `txClkGate`, and the controller's `mbTxClkGate` | Any time. Synchronized to the packet clock. |
+| `txClkGate` | Any time. Synchronized to the packet clock. The UCIe controller doesn't use it: it composes its own clock words on `txDivClk`. |
+| `UCIE_REPAIR_CLK_BYPASS` | Only with `UCIE_CONTROLLER_RST` = 1. Read by MBINIT.REPAIRCLK. |
+| `UCIE_REPAIR_CLK_PHASE` | Only with `UCIE_CONTROLLER_RST` = 1. The clock-detect switch copies it at each entry. |
+| `UCIE_RX_TERM_FROM_PHY_TEST`, `UCIE_TX_EQ_FROM_PHY_TEST`, `UCIE_RX_TERM_AT_RATE` | Any time. They reach analog pins only. |
+| `UCIE_CLK_PHASE_FROM_TABLE` | Any time. Set under the table, the entry's phase is applied under the gate. |
 
 PhyTest's own settings (modes, seeds, thresholds, counts) are on the PHY test clock with PhyTest,
 so they need no crossing. They take effect on the next run or frame.
@@ -553,6 +587,9 @@ reaches the clocking tile only at an apply (section 1.4).
 | `UCIE_PLL8_DCOARSE` | `0x101B0` | 6 | 0 | Applied. PLL8's coarse frequency code. | 2 |
 | `UCIE_PLL8_CODE_FULL`, `_CODE_INT`, `UCIE_PLL12_CODE_FULL`, `_CODE_INT` | `0x101B8`–`0x101D0` | 20, 8, 20, 8 | RO | Each PLL's loop state, from the cell. Sampled through two flops with no handshake, so a read can mix two consecutive values. | 2 |
 | `UCIE_CLK_CFG_GATE_DWELL` | `0x101D8` | 16 | 32 | Chip cycles an apply holds its gates shut before and after the switch (section 1.4). 0 acts as 1. | 2 |
+| `UCIE_RX_CLK_DETECT_STATUS` | `0x101E0` | 7 | RO | The controller's REPAIRCLK clock-detect switch: bit 0 its request, bit 1 the RX gate shut for it, bit 2 the RX clock on this die's TX clock for it, bit 3 the acknowledge, bit 4 the RX dividers held for it, bit 5 the TX gate shut for it, bit 6 the TX quadrature clock on REPAIRCLK's phase (section 8.5). | 12 |
+| `UCIE_CLK_PHASE_FROM_TABLE` | `0x101E8` | 1 | 0 | 1: with `freqSelAutoEn`, each rate table entry's phase applies with its rate (section 1.4). 0: the table moves only the rate. | 2 |
+| `UCIE_REPAIR_CLK_PHASE` | `0x101F0` | 12 | 0x080 | MBINIT.REPAIRCLK's own TX quadrature clock phase, for the clock-detect switch: bit 0 gate edge select, bits 7:1 global delay taps (0–64), bits 10:8 coarse phase, bit 11 enable (`set_repair_clk_phase`; section 8.5). The switch copies it at each entry. | 12 |
 
 Leave the rest at reset under PhyTest:
 - `UCIE_CLK_CFG_GATE_PHY_TEST`, `_GATE_SB` = 1: an apply gates that clock across a source change.
@@ -604,7 +641,7 @@ Leave the rest at reset under PhyTest:
 | `UCIE_LOOPBACK_RX_FIFO_OVERFLOW`, `UCIE_LOOPBACK_TX_FIFO_UNDERFLOW` | `0x3518`, `0x3530` | 1 | 0, 0 | Loopback lane's crossing flags. | 6 |
 | `UCIE_RX_LANE_ERRORED` | `0x3580` | 19 | RO | Sticky bit per lane, set at its first error (section 6.4). | 9 |
 | `UCIE_RX_ERR_CLASS_LANE` | `0x3598` | 5 | 0 | Lane the error-class counters watch (section 6.4). | 9 |
-| `UCIE_CONTROLLER_RX_FIFO_OVERFLOW` | `0x35C0` | 1 | 0 | UCIe controller's RX crossing flag (section 7, item 14). | 12 |
+| `UCIE_CONTROLLER_RX_FIFO_OVERFLOW` | `0x35C0` | 1 | 0 | Always 0. The controller has had no RX queue on the packet clock since its mainband moved onto the divided clocks (section 7, item 14). | 12 |
 | `UCIE_TX_QUEUE_LIMIT` | `0x35C8` | 6 | 16 | Most words PhyTest keeps in its TX queue. 0, or above 32: no cap. | 9 |
 | `UCIE_TX_CLK_PARK_ALTERNATE` | `0x35D0` | 1 | 1 | 1 parks a gated clock high and low in turn; 0 parks low every time. | 11, 12 |
 | `UCIE_RX_FRAME_OFFSET` | `0x35D8` | 5 | RO | UI of the RX word where the run's first packet started (`align_rx_words`). | 12 |
@@ -620,6 +657,9 @@ Leave the rest at reset under PhyTest:
 | Register | Offset | Bits | Reset | What it does | Step |
 |---|---|---|---|---|---|
 | `UCIE_CONTROLLER_RST` | `0x3C18` | 1 | 1 | Holds the UCIe controller in reset. | 3, 12 |
+| `UCIE_REPAIR_CLK_BYPASS` | `0x3C20` | 1 | 0 | 1: the controller's MBINIT.REPAIRCLK reports every clock lane as passing without the clock-detect switch (section 8.5). Write it with `UCIE_CONTROLLER_RST` = 1. | 12 |
+| `UCIE_RX_TERM_FROM_PHY_TEST`, `UCIE_TX_EQ_FROM_PHY_TEST` | `0x3C28`, `0x3C30` | 1 each | 0 | 1: PhyTest keeps that setting while the controller owns the lanes (step 12). | 12 |
+| `UCIE_RX_TERM_AT_RATE` | `0x703C` | 8 | `0xFF` | The controller's Rx termination per rate, bit i for rate code i (step 12). 32 bits, the upper half of the 8-byte pair at `UCIE_REMOTE_RX_TERMINATED` (`0x7038`). | 12 |
 | `UCIE_RAW_FORMAT_ENABLE`, `UCIE_RAW_FORMAT_ENABLED` | `0x4010`, `0x4014` | 32 | Per the UCIe spec, RO | Link control and status (`setup_ucie_digital`). | 12 |
 | `UCIE_ERR_LOG0_STATE_NM0`, `UCIE_ERR_LOG1_STATE_NM3_M0` | `0x6080`, `0x6090` | 32 | RO | Link-training state log. | 12 |
 
@@ -690,6 +730,15 @@ use_internal_clk(base, 0, 4);  // PHY test: PLL8 /8 = 1 GHz. Turns on PLL8 (and 
 
 Write each PLL's loop settings (`UCIE_PLL8_*`, `UCIE_PLL12_*`) before enabling it, or in the same
 apply. Keep a PLL enabled while the PHY test or sideband clock divides it (section 1.4).
+
+The PLL cells have no lock output, so the tile ties both bits of `UCIE_PLL_LOCK_OBSERVED` high. The
+`pllLock` ungate source then opens the gate when the apply's dwell ends, while the loop is still
+settling: a few microseconds in the models, starting from `UCIE_PLL*_CODE_INIT`. To keep a domain
+off an unsettled clock, call `set_ungate_src(base, UCIE_CLK_UNGATE_SRC_MMIO, 0)` before the apply,
+read `UCIE_PLL8_CODE_INT` / `UCIE_PLL12_CODE_INT` until it stops drifting (it then dithers by about
+±Kp codes), and then call `release_clk_gate(base)`. In the models, PLL12's fine range at its
+nominal settings is about 12.36–12.64 GHz, which misses 120 × 100 MHz. It settles at the bottom of
+the range (code 0, about 12.36 GHz), so every clock divided from it runs about 3% fast.
 
 To inspect a clock before it is released, call `set_ungate_src(base, UCIE_CLK_UNGATE_SRC_MMIO, 0)`
 first and `release_clk_gate(base)` after.
@@ -772,16 +821,26 @@ Two meter windows after the apply, check:
 **Nominal starting phases** put the forwarded clock half a UI from the data at the RX samplers in
 the behavioral model, ignoring clock-tree/replica mismatch. The lag is the line's fixed delay (825 ps)
 plus taps × the tap delay (1.6 ps), plus half a TX clock period (the line inverts), minus
-`txClkPhase` × 62.5 ps, plus the RX tile's 70 ps from its clock pin to its samplers (its delay line
-at 0 taps, then its clock buffers). Sweep for the real optimum (step 9).
+`txClkPhase` × 62.5 ps, plus 19 ps through the P clock lane's `RX_CKP` to the clock it passes on,
+plus the RX tile's 70 ps from its clock pin to its samplers (its delay line at 0 taps, then its
+clock buffers). Sweep for the real optimum (step 9).
 
 | Rate (8 GHz main) | `txClkPhase` | Global delay taps | Lag, modulo a UI |
 |---|---|---|---|
-| ÷4, 4 GT/s | 1 | 30 | ≈ 130 ps ≈ UI/2 |
-| ÷2, 8 GT/s | 0 | 30 | ≈ 68 ps ≈ UI/2 |
-| ÷1, 16 GT/s | 0 | 46 | ≈ 31 ps = UI/2; `Codegen.digitalGlobalDelayTaps`. Set `clkGateEdgeSel` = 1 first (`Codegen.digitalClkGateEdgeSel`) so a gated clock's first edge samples a burst's first UI (section 8.2). |
+| ÷4, 4 GT/s | 0 | 25 | A quarter UI from the data edges in either half of the ÷4 uncertainty (section 1.4): measured 79 or 204 ps after an edge in `ControllerTwoDieSpec`'s channel. Coarse phase 1 with 30 taps, the UI/2 estimate, measured 24.5 ps after an edge, or 149.5. |
+| ÷2, 8 GT/s | 0 | 15 | ≈ 63 ps ≈ UI/2 (30 taps, the value before `RX_CKP`'s 19 ps, gives 87) |
+| ÷1, 16 GT/s | 0 | 34 | ≈ 31 ps = UI/2, measured 31 ps in `ControllerTwoDieSpec`; `Codegen.digitalGlobalDelayTaps`. The P clock lane's `RX_CKP` adds 19 ps before the clock reaches the other lanes, which 46 taps (the value before it) left out: 12.4 ps from the next edge. Set `clkGateEdgeSel` = 1 first (`Codegen.digitalClkGateEdgeSel`) so a gated clock's first edge samples a burst's first UI (section 8.2). |
 
 Don't start ÷1 at the reset delay: 64 taps with phase 0 sits close to a data edge.
+
+**Under the UCIe controller, set `clkGateEdgeSel` = 1 at ÷4 too**, in the rate table entry
+(`edge_sel`) or by hand. The controller sends its forwarded clock as a word on the clock lanes, not
+through `TxClkGater`, so nothing makes up whole UIs between TxClkQ and the data, and the first clock
+edge of a burst must not trail the burst's first UI. At ÷4 with the row above and edge select 0, the
+clock trails the data by about 1.7 UI on the bumps, each strobe burst in MBINIT loses its first
+Valid frame, and REPAIRMB fails. With 1 it leads and the link trains (every
+`ControllerTwoDieSpec` scenario runs MBINIT at 4 GT/s from the rate table). The same holds after a chip reset,
+which puts edge select back to 0. ÷2 is not simulated.
 
 ### Step 6: first-day check on the on-chip loopback lane
 
@@ -1049,13 +1108,75 @@ In order, it:
 
 Step 9's TX `Dctrl` trims survive item 2.
 
+**Above 4 GT/s.** `setup_ucie_digital` leaves the controller's hardware tuner capped at 4 GT/s
+(section 1.4). With the rate table filled and in charge (`set_rate_cfg_with_phase` for every rate up
+to the one wanted, `UCIE_CLK_PHASE_FROM_TABLE` = 1, `set_freq_sel_auto(1)`):
+
+```c
+setup_ucie_digital_at_rate(base, 3);    // DVSEC Target Link Speed 16 GT/s, train_hw_full_rate
+setup_ucie_digital_sw_trained(base, 3); // 16 GT/s with the software trainer
+```
+
+`setup_ucie_digital_at_rate(rate)` adds three writes between items 5 and 6: TRAIN_MODE's
+`train_hw_full_rate`, Link Capability's Max Link Speed = `rate` (it caps the target, resets to the
+controller's parameter, 24 GT/s, and is HWInit for firmware to say what the part reaches), and
+Target Link Speed = `rate` in the LinkControl read-modify-write. The LTSM reads them only in RESET,
+where it waits for the start. MBINIT then runs on entry 0 (4 GT/s) and
+SPEEDIDLE applies the negotiated rate's entry, phase and all.
+
+`setup_ucie_digital_sw_trained(rate)` sets the same two speeds and `train_sw_jobs_en` instead
+of `train_hw_full_rate`, hands the forwarded clock's
+phase to the direct registers (`UCIE_CLK_PHASE_FROM_TABLE` = 0, so the table moves the rate alone)
+with `UCIE_CLK_PHASE_AUTO_APPLY` = 1, and services the trainer while it waits for link-up. A basic
+trainer: it completes each calibration at once, answers the partner's phase requests and Receiver
+eye sweeps without moving anything, and skips every MBTRAIN operation (which the spec allows)
+except DATATRAINCENTER1, where `train_sw_center_tx` runs a Transmitter-initiated point test at 32
+global delay settings 2 taps apart and leaves the line in the middle of the widest passing run.
+Each move is a phase-only apply, so the lanes keep their word boundary and the partner stays
+aligned. Set the direct phase to the 4 GT/s one first (section 1.2's table), since MBINIT runs on
+it. The line spans three UI at 32 GT/s and more than one at 16; below that the eye is wider than
+the line. `ControllerTwoDieSpec` trains two dies this way off PLL8, to 16 GT/s and to 8 GT/s.
+
+Not 32 GT/s, in simulation: the clocking model's X2 output is high about 20 ps of each 62.5 ps
+period with periods alternating 66.5 and 58.5 ps (and the model warns that the post-layout X2 cell
+drops pulses), and the TX tile's 30 ps output delay swallows the short UIs, so the forwarded
+clock lane stops toggling and every point fails. Even at a corrected duty cycle the alternation
+leaves UIs shorter than that delay. Not 24 GT/s either: the PLL12 model does not reach 12 GHz from the 100 MHz
+reference.
+
+**What the controller sets, and what PhyTest can keep.** Once it owns the lanes the controller
+takes over two tile settings from PhyTest's registers, and sets one clocking choice through the
+rate table. A register each hands them back:
+
+| Setting | The controller's way (register = 0) | PhyTest's way (register = 1) |
+|---|---|---|
+| Rx termination, every lane, the clock lanes too | Every leg on at a rate whose bit is set in `UCIE_RX_TERM_AT_RATE` (and PHY Control's Rx Terminated Control is set), every leg off at the others. It follows the negotiated rate, and Rx Termination Status (PHY Status bit 3) reports it. | `UCIE_RX_TERM_FROM_PHY_TEST`: each lane's `rxctl_N_resOn` at every rate, legs and all. Rx Termination Status then shows only what the controller would have set. |
+| Tx EQ, enabled lanes | EQ segments only with PHY Control's Tx Eq Enable (bit 4), off otherwise. | `UCIE_TX_EQ_FROM_PHY_TEST`: each lane's EQ segments as `txctl_N_tile` has them. |
+| Forwarded clock phase under the rate table | The direct phase registers; the table moves only the rate (section 1.4). | `UCIE_CLK_PHASE_FROM_TABLE` = 1 has the controller's table set it instead: each entry's phase, with its rate. |
+
+They take effect at once (section 1.5). A disabled lane is tri-stated whatever these say, as the
+spec's states require. RX word alignment has no such switch: the controller's training bursts don't
+keep one word boundary from state to state (its aligner sits 16 UI apart in REVERSALMB and in the
+states either side, in `ControllerTwoDieSpec`), so it finds the boundary again on each burst, which
+no `rxUiDelay_l` set once can do.
+
+`UCIE_RX_TERM_AT_RATE` resets with every rate terminated. Spec section 5.4.3 leaves termination to
+the package, the rate and the channel: Advanced Package receivers are unterminated up to 32 GT/s;
+Standard Package ones may be unterminated only on short channels (Tables 5-10 and 5-11, 3 to 10 mm
+at 0.4 V swing, by rate). Set the bits for your channel. Unterminated, a lane the partner tri-states
+between training patterns floats, and the simulation's RX model reads it as x; in silicon it reads
+noise, which is where the controller's aligner looks for a burst start.
+
 The generated accesses are all 64 bits wide. The spec registers in step 6 are 32 bits wide, so a
 64-bit read-modify-write of LinkControl also writes LinkStatus back. That can clear its
 write-1-to-clear error bits.
 
-**Two dies.** `setup_ucie_digital` can't align the words here. `align_rx_words` measures with
-`run_lfsr` (loopback only), but each die must measure against the partner's TX (limitation 16). No
-generated helper does this yet. By hand:
+**Two dies.** Start `setup_ucie_digital` on both dies together. Each die's `align_rx_words`
+(item 3) then receives the partner's 4-packet run, which goes out alongside its own, so it measures
+the partner's TX as it must (limitation 16). If it receives nothing it says so, and the controller's
+aligner finds the word boundary by itself with every `rxUiDelay_l` at 0. Both train in simulation
+(`ControllerTwoDieSpec`: the generated bring-up on both dies, and training without aligning the RX
+words). To measure each direction on its own, by hand:
 1. On both dies: items 1 and 2 above, at the trained delay.
 2. For each direction in turn, with receiving die R and transmitting die T:
    - On R: PhyTest on the mainband, `setup_ucie`'s waveforms, every `rxUiDelay_l` = 0. Arm a finite
@@ -1069,9 +1190,10 @@ generated helper does this yet. By hand:
 
 Don't reset the RX dividers between 2 and 4 of this list. That moves the word boundary measured in 2.
 
-**Once it's up**, `UCIE_CONTROLLER_RX_FIFO_OVERFLOW` should stay 0. If the packet clock outruns the
-controller's sideband clock (1 GHz at 32 GT/s, against 800 MHz), RX words are lost there. On Iris,
-`software/ucie-digital-loopback.c` then sends remote reads and writes through the router.
+**Once it's up**, keep the packet clock at or below the chip clock (16 GT/s at 500 MHz): above it
+the chip-facing RX crossing loses words, and no register flags that (limitation 14;
+`UCIE_CONTROLLER_RX_FIFO_OVERFLOW` always reads 0). On Iris, `software/ucie-digital-loopback.c`
+then sends remote reads and writes through the router.
 
 On an error, the controller logs the training state. State codes are `LTSMState` in
 `scala/src/uciedigital/logphy/utils/Types.scala`.
@@ -1083,7 +1205,8 @@ On an error, the controller logs the training state. State codes are `LTSMState`
 |---|---|
 | No link-up; Error Log 1 flags a sideband deserializer timeout, or Error Log 0 shows SBINIT | The sideband (step 10). Check `controllerSel` = UCIe on both dies; the sideband bumps follow it. |
 | Trains through MBINIT, fails in MBTRAIN (LINKSPEED, its first LFSR comparison) | RX words misaligned: `align_rx_words` received nothing (it prints this), measured the wrong TX, or the RX dividers were reset after it (section 8.4). |
-| `UCIE_CONTROLLER_RX_FIFO_OVERFLOW` = 1 | Packet clock faster than the sideband clock (above). Lower the rate or raise the sideband clock. |
+| Stays in MBINIT, Error Log shows REPAIRCLK | The partner's forwarded clock or track lane didn't reach this die's RX during the clock-detect window (section 8.5). Check `UCIE_RX_CLK_DETECT_STATUS` reached 0xD (acknowledged on the TX clock; 0x4D on REPAIRCLK's phase), then `UCIE_CLK_METER_RX_DIV` with the partner's clock running. A lane that fails with both dies' clocks running may be sampled on the partner's edges: set `UCIE_REPAIR_CLK_PHASE` on one die. |
+| Up, then lost words with no flag | Packet clock faster than the chip clock (above). Lower the rate. |
 | Up, then errors or retraining once traffic flows | The gated clock: repeat step 11 at the same postamble; check `UCIE_TX_CLK_PARK_ALTERNATE`. |
 | A controller-window access hangs | `UCIE_CLK_METER_SB` reads 0 (section 3). |
 
@@ -1104,7 +1227,7 @@ On an error, the controller logs the training state. State codes are `LTSMState`
 | `UCIE_RX_LANE_ERRORED`, `UCIE_RX_ERR_POS_MASK`, the error classes | Sticky per lane; per UI; per edge and sent bit | Errors on one UI point at a serializer or deserializer phase; on one edge, at clock duty cycle. |
 | `UCIE_TX_TEST_FIFO_UNDERFLOW`, `UCIE_RX_TEST_FIFO_OVERFLOW` | Sticky. The mainband TX queue ran dry mid-run, or the RX queue overflowed. Cleared by the datapath reset. | A rate problem, not a channel problem: PHY test clock too slow (section 1.3). |
 | `UCIE_LOOPBACK_TX_FIFO_UNDERFLOW`, `UCIE_LOOPBACK_RX_FIFO_OVERFLOW`, `UCIE_TX_DEBUG_FIFO_UNDERFLOW` | The same, for the loopback lane and the TX debug lane | As above. |
-| `UCIE_CONTROLLER_RX_FIFO_OVERFLOW` | The UCIe controller's RX queue lost a word while it had the lanes. Cleared by the RX datapath reset. | The packet clock outran the sideband clock (limitation 14). |
+| `UCIE_CONTROLLER_RX_FIFO_OVERFLOW` | Always 0: the controller no longer has an RX queue on the packet clock (limitation 14). | Nothing. Kept so the register map holds still. |
 | `UCIE_TL_RX_FIFO_OVERFLOW` | The TileLink path's RX queue lost a word while `mainbandMode` = `tl`. Cleared by the RX datapath reset. | The packet clock outran the chip clock (limitation 14). |
 | Capture SRAM (`UCIE_RX_DATA_LANE`, `UCIE_RX_DATA_OFFSET`, `UCIE_RX_DATA_CHUNK`) | Raw received words, the RX P clock lane's included (lane 19) | Bit-level view. `CaptureMode.error` keeps the window around the first error. |
 | Observation bumps `mux0`, `mux1` (`UCIE_DEBUG_MUX_SEL`, section 6.7) | | Off-chip observation. Set from PHY-test-domain registers. May disturb the link (Kodiak), so keep them off during link tests. |
@@ -1333,12 +1456,15 @@ cell as is, and what the silicon delay line does with one is not known.
 | `set_global_delay(t)` | `clkPhaseSel` = (1 << t) − 1, every tap at t ≥ 64, then apply | Write any `clkGateEdgeSel` first. |
 | `set_tx_delay(l, t)` | Read-modify-write of `Dctrl` alone | Not gated. Keeps driver strength and EQ. |
 | `set_rx_delay`, `set_rx_vref` | `rxctl` `dctrl`, `vref` | |
-| `set_ungate_src`, `release_clk_gate`, `set_rate_cfg`, `set_freq_sel_auto`, `set_clk_manual` | Clock-register fields | `set_rate_cfg` doesn't mask its arguments. |
+| `set_ungate_src`, `release_clk_gate`, `set_rate_cfg(rate, main_sel, tx_div, pll_en)`, `set_rate_cfg_with_phase(..., tx_phase, delay_taps, edge_sel)`, `set_freq_sel_auto`, `set_clk_manual` | Clock-register fields | Neither masks its arguments. The phase applies only with `UCIE_CLK_PHASE_FROM_TABLE` (section 1.4). |
 | `enable_debug_drivers(en)` | Both observation bump drivers and the TX debug lane, on or off | |
 | `setup_ucie` | Section 4, step 4 | Leaves `clkEn` = `rxClkEn` = 1, observation drivers off, and the global delay as it was. |
 | `seed_lfsrs` | Every lane's own default seed, TX and RX | |
 | `run_lfsr(n)` | Target and modes, `reset_fsms`, a settle wait (up to 4096 reads), a finite LFSR run, a packet wait that ends when the count stops climbing | Prints if short. Correct only for TX looped to RX. |
 | `setup_ucie_digital` | UCIe digital stack bring-up (step 12) | Set the global delay first; it keeps the delay and the TX `Dctrl` trims. Gives up on link-up after 2^24 reads, with a message. |
+| `setup_ucie_digital_at_rate(rate)` | The same, to DVSEC Target Link Speed `rate` with the hardware tuner (step 12) | For a rate table filled up to `rate` and in charge. |
+| `setup_ucie_digital_sw_trained(rate)` | The same, with the basic software trainer (step 12) | Leaves the trained global delay in the direct registers. Services the trainer only until link-up: a retrain afterwards runs with nothing to answer its calibrations. |
+| `train_sw_center_tx(substate)` | One global delay sweep of Transmitter-initiated point tests in `substate` (step 12) | Only inside a Transmitter-initiated sub-state waiting for a job, with `UCIE_CLK_PHASE_AUTO_APPLY` = 1. |
 
 ### 6.9 Duty-cycle correctors
 
@@ -1415,9 +1541,11 @@ tracking drift in continuous mode.
     clocks around it (section 2.3, step 6). Section 2.4 realigns the RX alone by hand.
 12. **Fields wider than 32 bits need 64-bit writes.** 32-bit writes are dropped silently.
 13. **Moving valid onto another lane doesn't move that lane's data.**
-14. **The UCIe controller's RX crossing overflows above 25.6 GT/s,** where the RX divided clock
-    outruns the 800 MHz sideband clock. On silicon `UCIE_CONTROLLER_RX_FIFO_OVERFLOW` flags it; in
-    simulation an assertion fires. PhyTest is unaffected. There is no matching TX flag: the
+14. **The UCIe controller's chip-facing RX crossing (`rxAQ`) overflows where the RX divided clock
+    outruns the chip clock,** above 16 GT/s at 500 MHz, as the TileLink path's does. No register
+    flags it: `UCIE_CONTROLLER_RX_FIFO_OVERFLOW` always reads 0, since the controller's mainband
+    runs on the divided clocks and has no queue on the sideband clock any more; in simulation an
+    assertion fires. PhyTest is unaffected. There is no matching TX flag: the
     controller queues only real words, so an empty TX queue between them is normal and can't be told
     from a lost word. (PhyTest's TX flag works because each PhyTest word says whether more of its
     run follows.) The TileLink path's RX queue drains on the chip clock, so it overflows above
@@ -1575,14 +1703,21 @@ need no clock burst.
 
 UCIe's 16 UI minimum would need a change to the divider macro. 32 UI needs none.
 
-**TileLink frames and the UCIe controller.** The same gating applies to mainband TileLink frames
-(`UCIE_TX_CLK_GATE` = 1 with `mainbandMode` = `tl`). It also applies to the UCIe controller once
-it negotiates strobe mode and reaches ACTIVE, which it signals to the PHY as `mbTxClkGate`. In
-ACTIVE the controller queues only real words, and `TxClkGater` sends the idle words between them.
-MBINIT.PARAM's clock mode is taken as 0 = strobe, 1 = continuous; check that against the spec.
-`rx_clk_mode_sel` resets to 0, so out of reset the controller asks for strobe. `setup_ucie_digital`
-sets two packets (64 UI) of postamble, which covers every alignment. Set the same for TileLink
-frames.
+**TileLink frames.** The same gating applies to mainband TileLink frames (`UCIE_TX_CLK_GATE` = 1
+with `mainbandMode` = `tl`). Set two packets of postamble for them too.
+
+**The UCIe controller runs the forwarded clock free in ACTIVE.** The controller skips
+`TxClkGater`: it makes its own forwarded clock and idle words (`MainbandClockWaveform`), and
+`UCIE_TX_CLK_POSTAMBLE` does not reach it. In strobe mode it parks the clock 16 UI after each
+burst, the spec's minimum, which this RX can't use: the tile hands a word over 31 UI after it
+ends, and the controller's whole receive pipeline after it (aligner, descrambler, RX controller,
+adapter) runs on the same divided clock, with no queue onto a free-running one as PhyTest has. A
+burst's tail would wait in that pipeline for the next burst, and a TileLink request waiting for
+its own response never gets it. So `UcieTL` declares the receiver continuous-only in PHY
+Capability (Rx Clock Mode Support), `rx_clk_mode_sel` reads 1, and in MBINIT.PARAM each die asks
+its partner for a free-running clock from MBTRAIN.VALTRAINCENTER through ACTIVE, so a partner
+must be able to run its clock free. The `UCIE_TX_CLK_POSTAMBLE` write in
+`setup_ucie_digital` is for PhyTest runs afterwards.
 
 ### 8.4 Lining the RX words up for the UCIe controller
 
@@ -1632,11 +1767,54 @@ With PhyTest, on both dies at once:
 4. `reset_fsms`, then `txExecute`.
 5. Read `rxDataLane` 19 and 17. Look for the longest run of whole iterations at any of the 48
    alignments, counting an x sample as a miss. 16 or more passes.
+
+Where the samples land in each UI is set by the two dies' clock offset and the channel, not by
+either die, and a sample near the partner's edges resolves either way on silicon. So choose the
+global delay for step 3 the way training would: sweep it on one die and take the middle of the
+range where the capture is clean. Only the difference between the two dies' phases moves anything:
+delaying one die's TX quadrature clock moves its samples later and its partner's samples of its P
+clock lane earlier, and leaves the partner's samples of its track lane, which its TX data clock
+sends, where they were. The P clock and track patterns come from different TX clocks, so their
+edges are offset (by up to half a UI when the forwarded clock is centred on the data) and one phase
+cannot centre both. In `RepairClkSpec`'s channel the data phase puts every sample at least 70 ps
+from an edge (P clock 70 ps, track 107 ps, of a 250 ps UI).
 6. A passing P clock lane: `rxClkFromTxQ` = 0. A failing one: leave it at 1. Then `txClkPFromSram`
    = 0, `txClkP`/`txClkN` back to their defaults, `rxStartMode` = 0.
 
 `RepairClkSpec` runs this between two dies, then again with one die's P clock trace open. It checks
 that only that RX fails, stays on its own TX clock and still receives clean LFSR traffic.
+
+**With the UCIe controller**, MBINIT.REPAIRCLK does the same by itself. On entering the state the
+LTSM asks the clock register block for the clock-detect switch (`UCIE_RX_CLK_DETECT_STATUS` bit 0),
+which gates the RX clock, moves it onto this die's TX clock with the RX dividers held in reset,
+releases them and ungates, a `UCIE_CLK_CFG_GATE_DWELL` per step, then acknowledges (bit 3). With
+`UCIE_REPAIR_CLK_PHASE` enabled (`set_repair_clk_phase(en, tx_phase, delay_taps, edge_sel)`), the
+switch also shuts the TX gate with the RX gate (bit 5), moves the TX quadrature clock to that phase
+(bit 6) and reopens both together; on the way back it shuts the TX gate again to restore the data
+phase before it drops the acknowledge, so REPAIRVAL runs on the data phase. Choose it as for
+PhyTest above: a die's phase moves its own track samples, and the P clock samples on both dies by
+the difference between the two dies' phases. At 4 GT/s a sample's place is known only to half a
+UI (section 1.4), so put each a quarter UI from the partner's edges. `ControllerTwoDieSpec` sets
+it on die A alone for die B 50 ps behind, and on both dies for die B a quarter UI behind. Out of
+reset it is off and REPAIRCLK samples on the data phase, wherever that lands; at no offset the
+4 GT/s entry's phase leaves every sample in that test at least 45 ps clear. The
+switch back is a plain mux switch, gate open and dividers running: the forwarded clock is parked
+then and the partner's next burst starts it, so a gate shut for the switch would reopen on that
+burst's first edges and lose its first UI, and reset dividers would hand its first group over
+inside their stale word; either leaves the aligner locking a group late. The word boundary after
+the switch is arbitrary; the aligner finds the partner's on the next Valid burst. Only then does the responder arm its pattern reader and answer
+the partner's REPAIRCLK init request, so the partner's pattern starts once this RX samples the
+forwarded clock as data. The P clock lane's words reach the reader as RCKP and RCKN both (the N
+bump has no receiver; the pair is received on P), and track as RTRK; each must show 16 iterations in
+a row. On the done exchange the switch is released the same way, and REPAIRVAL's reader arms only
+once the RX is back on the forwarded clock. The word boundary the switch leaves is arbitrary; the
+controller's aligner finds the partner's on the next Valid burst. A failing lane ends in TRAINERROR,
+as UCIe asks for a Standard Package; the repair is software's: `rxClkFromTxQ` = 1 (gate both
+clocks across the change), `UCIE_REPAIR_CLK_BYPASS` = 1 with the controller in reset, then train
+again. The bypass alone, with the RX on the forwarded clock, reports every clock lane as passing
+without looking. A dead forwarded clock gives the RX gate no edge to close on; the mux then
+switches under an open gate, as it does for PhyTest's procedure, and the TX clock's first edges
+close and reopen it.
 
 An RX on its own TX clock samples the partner at whatever phase the two dies' clocks have. In the
 testbench, both dies take one bypass clock and start together, so the phase is clean without
