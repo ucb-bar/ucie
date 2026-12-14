@@ -19,7 +19,7 @@ case class PllUnderTest(
     hasCoarse: Boolean
 )
 
-// Runs a PLL from the tile's reset settings (Iris doc, Table 6):
+// Runs a PLL from the tile's reset settings:
 //   - Dbias 0: no output clock.
 //   - reset with Dbias on: the DCO runs, at code_init.
 //   - auto_en 0: open loop at code_byp. Codes 0 and 143 set the fine step.

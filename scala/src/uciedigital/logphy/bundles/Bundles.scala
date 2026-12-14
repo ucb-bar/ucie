@@ -39,6 +39,12 @@ class PhyCtrlIO extends Bundle {
   val freqSel = Output(SpeedMode())
   val doElectricalIdleRx = Output(Bool())
   val doElectricalIdleTx = Output(Bool())
+  // MBINIT.REPAIRCLK: while this holds, the RX samples the forwarded clock as
+  // data on this die's own TX clock (PhyTest's `rxClkFromTxQ`), so the P
+  // clock lane's words show the clock repair pattern. The PHY answers on
+  // `rxClkFromTxQAck` once its RX clock source is as asked, either way.
+  val rxClkFromTxQReq = Output(Bool())
+  val rxClkFromTxQAck = Input(Bool())
 }
 
 class MainbandLanes(mbNumLanes: Int, mbSerializerRatio: Int) extends Bundle {
@@ -83,8 +89,11 @@ class AnalogSignalIO(afeParams: AfeParams) extends Bundle {
   val doElectricalIdleRx = Output(Bool())
   val txEqEnable = Output(Bool())
   val rxTermEnable = Output(Bool())
+  // The clock-detect switch for MBINIT.REPAIRCLK; see `PhyCtrlIO`
+  val rxClkFromTxQReq = Output(Bool())
 
   val pllLock = Input(Bool())
+  val rxClkFromTxQAck = Input(Bool())
 }
 
 class SubFsmControlIO extends Bundle {

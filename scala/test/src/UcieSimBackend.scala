@@ -60,15 +60,15 @@ object UcieSimBackend {
     case _ => HasSimulator.simulators.verilator(verilatorSettings = settings)
   }
 
-  /** Like `orVerilator`, for a design with a delivered lane tile, whose model
-    * sets `timeprecision 1fs`. A ChiselSim timestep is the timescale's
-    * precision on VCS, but on Verilator the finest precision in the design,
-    * which the tile's model makes 1 fs. At svsim's default timescale, 1 ns /
-    * 100 ps, a Verilator clock runs 100,000 times faster than a VCS one, and
-    * far faster than the tile's delays. So both get a 1 fs precision, with a
-    * unit of ten timesteps as in the default: register randomization fires one
-    * unit in, inside the reset ChiselSim applies first, which steps the clock
-    * by ten timesteps. Step the clock with `timedPeriod`.
+  /** Like `orVerilator`, for a design with a lane tile, whose model sets
+    * `timeprecision 1fs`. A ChiselSim timestep is the timescale's precision on
+    * VCS, but on Verilator the finest precision in the design, which the tile's
+    * model makes 1 fs. At svsim's default timescale, 1 ns / 100 ps, a Verilator
+    * clock runs 100,000 times faster than a VCS one, and far faster than the
+    * tile's delays. So both get a 1 fs precision, with a unit of ten timesteps
+    * as in the default: register randomization fires one unit in, inside the
+    * reset ChiselSim applies first, which steps the clock by ten timesteps.
+    * Step the clock with `timedPeriod`.
     */
   def timed(
       settings: svsim.verilator.Backend.CompilationSettings

@@ -37,6 +37,8 @@ import edu.berkeley.cs.uciedigital.phy.macros.{
 }
 import edu.berkeley.cs.uciedigital.phy.Phy
 import edu.berkeley.cs.uciedigital.phy.macros.clocking.ClockingTile
+import edu.berkeley.cs.uciedigital.common.LTSMState
+import edu.berkeley.cs.uciedigital.logphy.LogPhyTrainerParams
 
 /** Backend code formatter used by `Codegen`. Each method emits a snippet in the
   * target language (SystemVerilog, C, etc.). Each implementation does its own
@@ -333,7 +335,7 @@ object Codegen {
   val txCtlEnnEqLsb: BigInt =
     txCtlLsb("ENN_EQ", TxLaneCtlIO.raw(0, 0, 0, 1, 0))
 
-  /** The Iris harness's centred global delay on the quadrature clock, set with
+  /** The centred global delay on the quadrature clock in simulation, set with
     * [[digitalClkGateEdgeSel]]: the forwarded clock samples each UI half a UI
     * in, and the first edge after a park samples a burst's first UI. Tests set
     * both before gating the clock or handing the link to the UCIe controller;
@@ -342,13 +344,15 @@ object Codegen {
     * Sized for the reset clocking: main clock on the 8 GHz bypass pin, TX
     * division /1, so a 125 ps period and a 62.5 ps UI. The behavioral delay
     * line is 825 ps plus 1.6 ps per tap and inverts, which adds half a period,
-    * so at 46 taps TxClkQ trails TxClk by 86 ps, modulo the period. With the
-    * edge select, each forwarded clock edge then leaves 39 ps ahead of its UI.
-    * The RX tile clocks its samplers 70 ps after its clock pin (its delay line
-    * at 0 taps, then its clock buffers), so the edge samples the UI 31 ps in. A
-    * part brought up at a different rate needs its own value.
+    * so at 34 taps TxClkQ trails TxClk by 66.8 ps, modulo the period. With the
+    * edge select, each forwarded clock edge then leaves 58.2 ps ahead of its
+    * UI. The P clock lane's `RX_CKP` passes the clock on 19 ps after its bump,
+    * and the RX tile clocks its samplers 70 ps after its clock pin (its delay
+    * line at 0 taps, then its clock buffers), so the edge samples the UI 31 ps
+    * in, as `ControllerTwoDieSpec`'s data check measures. A part brought up at
+    * a different rate needs its own value.
     */
-  val digitalGlobalDelayTaps: Int = 46
+  val digitalGlobalDelayTaps: Int = 34
 
   /** `clkGateEdgeSel` for [[digitalGlobalDelayTaps]]. With TxClkQ over half a
     * period behind TxClk, 1 starts each TxClkQ pulse with the TxClk pulse after
@@ -397,13 +401,30 @@ object Codegen {
   /** Where each field sits in a rate table entry.
     *
     * Chisel packs a bundle's first field into the most significant bits, so
-    * these follow `ClkRateCfgIO`'s declaration order: UCIe main clock select,
-    * TX division, then the PLL8, PLL12, and X2 multiplier enables in the three
-    * low bits.
+    * these follow `ClkRateCfgIO`'s declaration order from the top: the TX
+    * quadrature coarse phase, the global delay tap count, the TX gate edge
+    * select, the UCIe main clock select, TX division, then the PLL8 and PLL12
+    * enables in the two low bits. The X2 multiplier has no enable: it runs
+    * whenever PLL8 does.
     */
-  val rateCfgTxClkDivLsb: Int = 3
+  val rateCfgTxClkDivLsb: Int = 2
   val rateCfgMainClkSelLsb: Int =
     rateCfgTxClkDivLsb + ClockingTile.txClkDivWidth
+  val rateCfgClkGateEdgeSelLsb: Int =
+    rateCfgMainClkSelLsb + ClockingTile.mainClkSelWidth
+  val rateCfgDelayTapsLsb: Int = rateCfgClkGateEdgeSelLsb + 1
+  val rateCfgTxClkPhaseLsb: Int =
+    rateCfgDelayTapsLsb + UcieClkRegs.delayTapsWidth
+
+  /** Where each field sits in `repairClkPhase` (`RepairClkPhaseIO`, packed most
+    * significant first): the edge select in bit 0, then the delay taps, the
+    * coarse phase and the enable.
+    */
+  val repairClkPhaseDelayTapsLsb: Int = 1
+  val repairClkPhaseTxClkPhaseLsb: Int =
+    repairClkPhaseDelayTapsLsb + UcieClkRegs.delayTapsWidth
+  val repairClkPhaseEnLsb: Int =
+    repairClkPhaseTxClkPhaseLsb + ClockingTile.txClkPhaseWidth
 
   /** Fine steps within one coarse phase position, and taps between them.
     *
@@ -506,11 +527,11 @@ object Codegen {
     */
   val alignRxPackets: Int = 4
 
-  /** Forwarded clock postamble that `setup_ucie_digital` sets for the
-    * controller, which shares PhyTest's gating registers. Two packets deliver a
-    * burst's last word at any RX word alignment. One packet does so only when
-    * the burst ends at the end of an RX word, as after the clock burst in
-    * `ucie/docs/phytest_bringup.md`, section 8.3.
+  /** Forwarded clock postamble that `setup_ucie_digital` leaves set for PhyTest
+    * runs after the hand-over (the controller makes its own clock). Two packets
+    * deliver a burst's last word at any RX word alignment. One packet does so
+    * only when the burst ends at the end of an RX word, as after the clock
+    * burst in `ucie/docs/phytest_bringup.md`, section 8.3.
     */
   val controllerClkPostambleUi: Int = 2 * Phy.SerdesRatio
 
@@ -527,6 +548,64 @@ object Codegen {
   // ORs this mask in with a read-modify-write.
   val linkControlBringupMask: BigInt = (BigInt(1) << 0) | (BigInt(1) << 10)
 
+  // target_link_speed within LinkControl: after raw_format_enable,
+  // multi_protocol_enable and the 4-bit target_link_width.
+  val linkControlTargetSpeedLsb: Int = 6
+  val linkControlTargetSpeedMask: Long = 0xfL
+
+  // max_link_speed within the pair at the DVSEC header 2 (`dvsecId`), whose
+  // upper half is Link Capability: after raw_format and the 3-bit
+  // max_link_width (`UcieLinkDvsecRegs`).
+  val linkCapMaxSpeedLsb: Int = 32 + 4
+
+  // train_hw_full_rate within the PHY vendor block's TRAIN_MODE, after
+  // train_sw_jobs_en, train_auto_finish_en and train_irq_en
+  // (`PhyVendorRegBlock`).
+  val trainHwFullRateBit: Int = 3
+  val trainSwJobsEnBit: Int = 0
+
+  // The PHY vendor block's software training registers (`PhyVendorRegBlock`),
+  // as bits of the 64-bit pairs software reads: TRAIN_CTRL with TRAIN_STS
+  // above it, RECAL_STATUS with TRAIN_JOB above it, TRAIN_RESULT_LO with
+  // TRAIN_RESULT_HI above it, and CAL_CTRL with CAL_STATUS above it.
+  private val substateWidth: Int = LTSMState().getWidth
+  private val fifoLevelWidth: Int =
+    chisel3.util.log2Ceil(LogPhyTrainerParams.resultDepth + 1)
+  val trainCtrlFinishBit: Int = 0
+  val trainCtrlPopBit: Int = 2
+  val trainCtrlPhaseDoneBit: Int = 6
+  val trainStsWaitingBit: Int = 32 + 1
+  val trainStsSubstateLsb: Int = 32 + 6 + fifoLevelWidth
+  val trainStsSubstateMask: Long = (1L << substateWidth) - 1
+  val trainStsPhaseReqBit: Int = trainStsSubstateLsb + substateWidth + 3
+  val trainStsSweepWaitingBit: Int = trainStsPhaseReqBit + 3
+  val trainJobSubstateLsb: Int = 32 + 3
+  val trainJobGoBit: Int = 32 + 31
+  val trainResultAggregateBit: Int = 32 + 13
+  val trainResultIsRemoteBit: Int = 32 + 14
+  val trainResultValidBit: Int = 32 + 16
+  val calPendingBit: Int = 32
+
+  /** The sub-states `setup_ucie_digital_sw_trained`'s trainer centres the
+    * forwarded clock in: the Transmitter-initiated data sweep, which runs at
+    * the trained rate, on every data lane and Valid.
+    */
+  val trainSwCenterState: Int =
+    LTSMState.sMBTRAIN_DATATRAINCENTER1.litValue.toInt
+
+  /** Global delay taps between the software trainer's points. 1.6 ps a tap, so
+    * 32 points of 3.2 ps cover the line's 102 ps: three UI at 32 GT/s, more
+    * than one at 16 GT/s, and at 8 GT/s and below the middle of an eye wider
+    * than the line.
+    */
+  val trainSwDelayStep: Int = 2
+  val trainSwDelayPoints: Int = 64 / trainSwDelayStep
+
+  /** Polls of TRAIN_RESULT allowed for one point test's result. A point test
+    * takes a few microseconds of sideband exchanges, and a poll about 0.2.
+    */
+  val trainSwResultPolls: Int = 4096
+
   // Bit index of link_status (link-up) within the packed DVSEC LinkStatus
   // word (UcieLinkDvsecRegs.scala), counting from the start of that word's
   // first field (raw_format_enabled, bit 0): raw_format_enabled(1) +
@@ -534,6 +613,13 @@ object Codegen {
   // x32_adv_pkg_enabled(1) + rsvd(3) + link_width_enabled(4) +
   // link_speed_enabled(4) = 15.
   val linkStatusLinkUpBit: Int = 15
+
+  // LinkStatus sits in the upper half of the 8-byte pair that starts at
+  // LinkControl, which is where a 64-bit access must read it: the spec
+  // registers are 4 bytes apart, and a 64-bit access at LinkStatus's own
+  // address is misaligned (the TileLink tester rejects it; a RISC-V core
+  // traps and has it emulated).
+  val linkStatusWordShift: Int = 32
 
   val ucieParams: UcieTLParams = UcieTLParams()
 
@@ -936,6 +1022,18 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("clkMeterWindowCycles", BigInt(UcieClkRegs.meterWindowCycles)),
         ("rateCfgMainClkSelLsb", BigInt(Codegen.rateCfgMainClkSelLsb)),
         ("rateCfgTxClkDivLsb", BigInt(Codegen.rateCfgTxClkDivLsb)),
+        ("rateCfgClkGateEdgeSelLsb", BigInt(Codegen.rateCfgClkGateEdgeSelLsb)),
+        ("rateCfgDelayTapsLsb", BigInt(Codegen.rateCfgDelayTapsLsb)),
+        ("rateCfgTxClkPhaseLsb", BigInt(Codegen.rateCfgTxClkPhaseLsb)),
+        (
+          "repairClkPhaseDelayTapsLsb",
+          BigInt(Codegen.repairClkPhaseDelayTapsLsb)
+        ),
+        (
+          "repairClkPhaseTxClkPhaseLsb",
+          BigInt(Codegen.repairClkPhaseTxClkPhaseLsb)
+        ),
+        ("repairClkPhaseEnLsb", BigInt(Codegen.repairClkPhaseEnLsb)),
         ("trainEyeFinePoints", BigInt(Codegen.trainEyeFinePoints)),
         ("trainEyeFineStep", BigInt(Codegen.trainEyeFineStep)),
         ("trainEyeDivs", BigInt(Codegen.trainEyeDivs)),
@@ -1208,8 +1306,10 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * clocks divides stops that clock, behind its gate.
     *
     * Fields are packed as the bundle declares them, most significant first:
-    * UCIe main clock select, TX division, then the PLL8, PLL12, and X2
-    * multiplier enables.
+    * UCIe main clock select, TX division, then the PLL8 and PLL12 enables
+    * (`pll_en` bit 1 PLL8, bit 0 PLL12). The entry's phase fields, above them,
+    * are left at zero; they apply only with `clkPhaseFromTable` (see
+    * `set_rate_cfg_with_phase`).
     */
   def formatSetRateCfgFn(): String = {
     val body = new StringBuilder
@@ -1232,6 +1332,85 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         Arg("main_sel", Datatype.Long),
         Arg("tx_div", Datatype.Long),
         Arg("pll_en", Datatype.Long)
+      )
+    )
+  }
+
+  /** Like `set_rate_cfg`, with the forwarded clock's phase for that rate, which
+    * training finds per rate (the bring-up guide's table): `tx_phase` is the TX
+    * quadrature coarse phase, `delay_taps` the global delay line's taps (0 to
+    * 64, as `set_global_delay` takes them) and `edge_sel` the TX gate's edge
+    * select.
+    *
+    * The phase applies only with `clkPhaseFromTable` set. An apply from the
+    * table then moves it with the rate, and the direct registers (`txClkPhase`,
+    * `clkPhaseSel`, `clkGateEdgeSel`) read what was applied. With it clear, out
+    * of reset, the table moves only the rate and these three are ignored.
+    *
+    * Packed most significant first: coarse phase, delay taps, edge select, then
+    * the fields `set_rate_cfg` writes.
+    */
+  def formatSetRateCfgWithPhaseFn(): String = {
+    val body = new StringBuilder
+    val packed =
+      s"((tx_phase << ${f.formatConstantRef("rateCfgTxClkPhaseLsb")}) | " +
+        s"(delay_taps << ${f.formatConstantRef("rateCfgDelayTapsLsb")}) | " +
+        s"(edge_sel << ${f.formatConstantRef("rateCfgClkGateEdgeSelLsb")}) | " +
+        s"(main_sel << ${f.formatConstantRef("rateCfgMainClkSelLsb")}) | " +
+        s"(tx_div << ${f.formatConstantRef("rateCfgTxClkDivLsb")}) | " +
+        s"pll_en)"
+    body.append(
+      f.formatWriteReg(
+        "regDrv",
+        s"${f.formatConstantRef("rateCfg")} + rate * ${f.formatConstantRef("rateCfgWidth")}",
+        packed
+      )
+    )
+    f.formatFn(
+      "set_rate_cfg_with_phase",
+      body.toString,
+      args = Seq(
+        Arg("rate", Datatype.Long),
+        Arg("main_sel", Datatype.Long),
+        Arg("tx_div", Datatype.Long),
+        Arg("pll_en", Datatype.Long),
+        Arg("tx_phase", Datatype.Long),
+        Arg("delay_taps", Datatype.Long),
+        Arg("edge_sel", Datatype.Long)
+      )
+    )
+  }
+
+  /** Sets the forwarded clock's phase for MBINIT.REPAIRCLK's clock check.
+    *
+    * In REPAIRCLK the UCIe controller's RX samples the partner's clock repair
+    * pattern on this die's own TX quadrature clock, so where those samples land
+    * depends on the two dies' clock offset, which nothing controls. With `en`
+    * set, the clock-detect switch moves the TX quadrature clock to this phase
+    * (`tx_phase` coarse, `delay_taps` of the global delay line as
+    * `set_global_delay` takes them, `edge_sel` the TX gate's edge select) while
+    * it holds, under the TX gate, and back to the data phase before REPAIRVAL.
+    * The TX quadrature clock is also the forwarded clock, so this moves the
+    * partner's samples of this die's pattern the other way: only the difference
+    * between the two dies' phases moves anything. Write it with the controller
+    * in reset.
+    */
+  def formatSetRepairClkPhaseFn(): String = {
+    val body = new StringBuilder
+    val packed =
+      s"((en << ${f.formatConstantRef("repairClkPhaseEnLsb")}) | " +
+        s"(tx_phase << ${f.formatConstantRef("repairClkPhaseTxClkPhaseLsb")}) | " +
+        s"(delay_taps << ${f.formatConstantRef("repairClkPhaseDelayTapsLsb")}) | " +
+        s"edge_sel)"
+    body.append(formatWriteNamedReg("repairClkPhase", packed))
+    f.formatFn(
+      "set_repair_clk_phase",
+      body.toString,
+      args = Seq(
+        Arg("en", Datatype.Long),
+        Arg("tx_phase", Datatype.Long),
+        Arg("delay_taps", Datatype.Long),
+        Arg("edge_sel", Datatype.Long)
       )
     )
   }
@@ -1259,11 +1438,10 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * In manual mode each clock control is its own register and takes effect
     * when written. There is no apply, no rate table, no PLL kept on for a
     * divider, and no UCIe reset on the dividers. The UCIe controller's clock
-    * handshake comes from `manualClksReady`, `manualClksReadyFreqSel` and
-    * `manualClksUngated`. Software sequences each change: gate the clock,
-    * switch, wait for PLL lock, ungate. Entering or leaving manual mode changes
-    * no clock: the registers take what is already driven, and the FSM resumes
-    * from what software left.
+    * handshake comes from `manualClksReady` and `manualClksReadyFreqSel`.
+    * Software sequences each change: gate the clock, switch, wait for PLL lock,
+    * ungate. Entering or leaving manual mode changes no clock: the registers
+    * take what is already driven, and the FSM resumes from what software left.
     */
   def formatSetClkManualFn(): String = {
     val body = new StringBuilder
@@ -1290,7 +1468,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     body.append(
       formatWaitClkCfg(
         "apply_clk_cfg: the apply never finished; a PLL it waits on may " +
-          "not be locking (see clkMeter* and pllLockObserved)"
+          "not be running (see clkMeter*)"
       )
     )
     f.formatFn("apply_clk_cfg", body.toString)
@@ -1975,8 +2153,20 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * Returns only after DVSEC `LinkStatus` reports link-up, so the caller can
     * use the link at once. `setup_ucie` gives PhyTest callers the same
     * guarantee by leaving the PHY ready.
+    *
+    * With `atRate`, `setup_ucie_digital_at_rate(rate)`: the same, with DVSEC
+    * Max Link Speed and Target Link Speed set to `rate` (a speed code, 3 for 16
+    * GT/s, 5 for 32 GT/s) and the hardware tuner allowed above 4 GT/s
+    * (`train_hw_full_rate`), so training runs MBINIT at 4 GT/s and moves to the
+    * rate negotiated with the partner in SPEEDIDLE. For a caller that has
+    * filled the rate table for every rate up to `rate`, phase included, and
+    * handed it the clocking (`set_freq_sel_auto`).
     */
-  def formatSetupUcieDigitalFn(): String = {
+  def formatSetupUcieDigitalFn(
+      atRate: Boolean = false,
+      swTrained: Boolean = false
+  ): String = {
+    require(!swTrained || atRate, "software training sets a rate")
     val sb = new StringBuilder
     val body = new StringBuilder
 
@@ -2030,7 +2220,10 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
 
     {
       // RX: data+valid+track (Phy.numRxDataLanes), the lanes whose words the
-      // controller reads. The clock lanes keep what the caller set.
+      // controller reads, for the PhyTest steps below. Once the controller
+      // owns the lanes its per-rate table (`rx_term_at_rate`) sets every
+      // lane's termination, the clock lanes' too, unless
+      // `ucieRxTermFromPhyTest` keeps these.
       val rxLoopBody = new StringBuilder
       for (
         case (ofs, value) <- Seq(
@@ -2057,8 +2250,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     // so line that up with its TX's first, while PhyTest still has the lanes.
     body.append(f.formatFnCall("align_rx_words"))
 
-    // In strobe mode the controller gates the forwarded clock in ACTIVE, with
-    // the postamble it shares with PhyTest.
+    // PhyTest's postamble, for PhyTest runs after the hand-over. The
+    // controller makes its own forwarded clock, free running in ACTIVE, since
+    // this receiver asks its partner for that (`UcieTL`'s PHY capability).
     body.append(
       formatWriteNamedReg(
         "txClkPostamble",
@@ -2085,6 +2279,66 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     // lanes, not on traffic from before it was selected.
     body.append(formatWriteNamedReg("ucieControllerRst", f.formatLong(0)))
 
+    // The controller's registers were held in reset until now, and the LTSM
+    // reads TRAIN_MODE and the target rate only in RESET, where it stays
+    // until the start below. TRAIN_MODE is the lower half of its pair. The
+    // upper half, RECAL_CTRL, goes back as zeros: its reset value, and
+    // nothing for its write-1-to-set bits.
+    //
+    // With software training, `train_sw_jobs_en` instead, and the forwarded
+    // clock's phase is the trainer's: the direct registers hold it
+    // (`clkPhaseFromTable` clear, so the rate table moves the rate alone),
+    // and a write to the global delay applies by itself (`clkPhaseAutoApply`),
+    // shutting only the TX gate, so the trainer can move it mid-training.
+    if (atRate) {
+      val mode = new StringBuilder
+      mode.append(
+        f.formatReadReg(
+          "regDrv",
+          "trainMode",
+          f.formatConstantRef("trainSwJobsEn")
+        )
+      )
+      val bit =
+        if (swTrained) Codegen.trainSwJobsEnBit else Codegen.trainHwFullRateBit
+      mode.append(
+        f.formatWriteReg(
+          "regDrv",
+          f.formatConstantRef("trainSwJobsEn"),
+          s"(trainMode & ${f.formatLong(0xffffffffL)}) | " +
+            f.formatLong(1L << bit)
+        )
+      )
+      body.append(f.formatBlock(mode.toString))
+    }
+    if (swTrained) {
+      body.append(formatWriteNamedReg("clkPhaseFromTable", f.formatLong(0)))
+      body.append(formatWriteNamedReg("clkPhaseAutoApply", f.formatLong(1)))
+    }
+
+    // Link Capability's Max Link Speed caps Target Link Speed. It is HWInit,
+    // for firmware to say what the part reaches, and resets to the
+    // controller's parameter, so the caller's clocking decides it: `rate`,
+    // the highest rate its table carries. The lower half of the pair, the
+    // DVSEC header, is read only.
+    if (atRate) {
+      val cap = new StringBuilder
+      cap.append(
+        f.formatReadReg("regDrv", "linkCap", f.formatConstantRef("dvsecId"))
+      )
+      val mask =
+        Codegen.linkControlTargetSpeedMask << Codegen.linkCapMaxSpeedLsb
+      cap.append(
+        f.formatWriteReg(
+          "regDrv",
+          f.formatConstantRef("dvsecId"),
+          s"(linkCap & ~${f.formatLong(mask)}) | " +
+            s"(rate << ${f.formatLong(Codegen.linkCapMaxSpeedLsb.toLong)})"
+        )
+      )
+      body.append(f.formatBlock(cap.toString))
+    }
+
     // Read-modify-write DVSEC LinkControl, which also holds
     // target_link_width/target_link_speed (see
     // Codegen.linkControlBringupMask). In its own block because the read
@@ -2098,51 +2352,81 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
           f.formatConstantRef("rawFormatEnable")
         )
       )
+      // The upper half of the pair is LinkStatus, whose write-1-to-clear
+      // bits a write-back of what was read would clear, so it goes back as
+      // zeros.
+      val speedMask =
+        Codegen.linkControlTargetSpeedMask << Codegen.linkControlTargetSpeedLsb
+      val kept = 0xffffffffL & ~(if (atRate) speedMask else 0L)
+      val speed =
+        if (atRate)
+          s" | (rate << ${f.formatLong(Codegen.linkControlTargetSpeedLsb.toLong)})"
+        else ""
       rmw.append(
         f.formatWriteReg(
           "regDrv",
           f.formatConstantRef("rawFormatEnable"),
-          s"linkControl | ${f.formatLong(Codegen.linkControlBringupMask.toLong)}"
+          s"(linkControl & ${f.formatLong(kept)}) | " +
+            s"${f.formatLong(Codegen.linkControlBringupMask.toLong)}$speed"
         )
       )
       body.append(f.formatBlock(rmw.toString))
     }
 
     // Both error masks reset to "all masked"; unmask so real link errors
-    // surface in LinkStatus/IRQs instead of only latching silently.
-    body.append(formatWriteNamedReg("uncorrErrMask", f.formatLong(0)))
+    // surface in LinkStatus/IRQs instead of only latching silently. The
+    // spec registers are 32 bits at 4-byte spacing and every access here is
+    // 64 bits wide, so each goes to an 8-byte-aligned pair: the
+    // uncorrectable mask is the upper half of the pair that starts at the
+    // uncorrectable status, whose write-1-to-clear bits a zero leaves alone.
+    body.append(
+      f.formatWriteReg(
+        "regDrv",
+        f.formatConstantRef("uncorrErrStatus"),
+        f.formatLong(0)
+      )
+    )
     body.append(formatWriteNamedReg("corrErrMask", f.formatLong(0)))
 
-    // Block until training completes. LinkStatus is named after its first
-    // packed field, raw_format_enabled (see Codegen.linkStatusLinkUpBit for
-    // link_status's bit position within that same word).
-    {
+    // Block until training completes. LinkStatus is the upper half of the
+    // pair that starts at LinkControl (`rawFormatEnable`, 8-byte aligned),
+    // and link_status is bit `Codegen.linkStatusLinkUpBit` of it (named
+    // after its first packed field, raw_format_enabled).
+    val linkUpBit: Int =
+      Codegen.linkStatusWordShift + Codegen.linkStatusLinkUpBit
+    locally {
       val whileBody = new StringBuilder
       whileBody.append(
         f.formatReadReg(
           "regDrv",
           "linkStatus",
-          f.formatConstantRef("rawFormatEnabled"),
+          f.formatConstantRef("rawFormatEnable"),
           declareVar = false
         )
       )
       whileBody.append(
         f.formatIfStmt(
-          s"(linkStatus >> ${f.formatLong(
-              Codegen.linkStatusLinkUpBit.toLong
-            )}) & ${f.formatLong(1)}",
+          s"(linkStatus >> ${f.formatLong(linkUpBit.toLong)}) & ${f.formatLong(1)}",
           f.breakStmt()
         )
       )
+      if (swTrained) whileBody.append(formatTrainSwService())
       val wait = new StringBuilder
       wait.append(f.formatDeclare("linkStatus"))
+      if (swTrained)
+        for (v <- Seq("sts", "cal", "sub", "lastSub", "handled"))
+          wait.append(f.formatDeclare(v))
       wait.append(f.formatAssign("linkStatus", f.formatLong(0)))
+      if (swTrained) {
+        wait.append(f.formatAssign("lastSub", f.formatLong(0xff)))
+        wait.append(f.formatAssign("handled", f.formatLong(0xff)))
+      }
       wait.append(
         f.formatForLoop("w", Codegen.linkUpPollTries, whileBody.toString)
       )
       wait.append(
         f.formatIfStmt(
-          s"((linkStatus >> ${f.formatLong(Codegen.linkStatusLinkUpBit.toLong)}) & ${f
+          s"((linkStatus >> ${f.formatLong(linkUpBit.toLong)}) & ${f
               .formatLong(1)}) == 0",
           f.formatPrintStmt(
             "setup_ucie_digital: link training never brought the link up"
@@ -2152,8 +2436,257 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       body.append(f.formatBlock(wait.toString))
     }
 
-    sb.append(f.formatFn("setup_ucie_digital", body.toString))
+    if (atRate)
+      sb.append(
+        f.formatFn(
+          if (swTrained) "setup_ucie_digital_sw_trained"
+          else "setup_ucie_digital_at_rate",
+          body.toString,
+          args = Seq(Arg("rate", Datatype.Long))
+        )
+      )
+    else sb.append(f.formatFn("setup_ucie_digital", body.toString))
     sb.toString
+  }
+
+  /** One pass of the software trainer, inside `setup_ucie_digital_sw_trained`'s
+    * wait for link-up (its `sts`, `cal`, `sub`, `lastSub` and `handled`).
+    *
+    * A basic trainer. It completes every calibration at once, sets no clock
+    * phase the partner's Receiver-initiated point test asks for (the tile has
+    * no per-phase setting, so the one it runs is the answer), and finishes the
+    * partner's Receiver eye sweeps. In a sub-state with an operation it skips
+    * the operation, which the spec allows, except in
+    * `Codegen.trainSwCenterState`, where `train_sw_center_tx` centres the
+    * forwarded clock on the data at the trained rate. Each visit to a sub-state
+    * is handled once.
+    */
+  private def formatTrainSwService(): String = {
+    val sb = new StringBuilder
+    def bit(v: String, b: Int): String =
+      s"(($v >> ${f.formatLong(b.toLong)}) & ${f.formatLong(1)})"
+    def ctrl(b: Int): String =
+      f.formatWriteReg(
+        "regDrv",
+        f.formatConstantRef("trainCtrlFinish"),
+        f.formatLong(1L << b)
+      )
+    sb.append(
+      f.formatReadReg(
+        "regDrv",
+        "sts",
+        f.formatConstantRef("trainCtrlFinish"),
+        declareVar = false
+      )
+    )
+    sb.append(
+      f.formatReadReg(
+        "regDrv",
+        "cal",
+        f.formatConstantRef("calSwDone"),
+        declareVar = false
+      )
+    )
+    sb.append(
+      f.formatIfStmt(
+        s"${bit("cal", Codegen.calPendingBit)} != 0",
+        formatWriteNamedReg("calSwDone", f.formatLong(1))
+      )
+    )
+    sb.append(
+      f.formatIfStmt(
+        s"${bit("sts", Codegen.trainStsPhaseReqBit)} != 0",
+        ctrl(Codegen.trainCtrlPhaseDoneBit)
+      )
+    )
+    sb.append(
+      f.formatIfStmt(
+        s"${bit("sts", Codegen.trainStsSweepWaitingBit)} != 0",
+        ctrl(Codegen.trainCtrlFinishBit)
+      )
+    )
+    sb.append(
+      f.formatAssign(
+        "sub",
+        s"(sts >> ${f.formatLong(Codegen.trainStsSubstateLsb.toLong)}) & " +
+          f.formatLong(Codegen.trainStsSubstateMask)
+      )
+    )
+    // A new sub-state is handled afresh, the same one again only after
+    // the LTSM has left it
+    val fresh = new StringBuilder
+    fresh.append(f.formatAssign("handled", f.formatLong(0xff)))
+    fresh.append(f.formatAssign("lastSub", "sub"))
+    sb.append(f.formatIfStmt("sub != lastSub", fresh.toString))
+    val turn = new StringBuilder
+    turn.append(
+      f.formatIfStmt(
+        s"sub == ${f.formatLong(Codegen.trainSwCenterState.toLong)}",
+        f.formatFnCall("train_sw_center_tx", args = Seq("sub"))
+      )
+    )
+    turn.append(ctrl(Codegen.trainCtrlFinishBit))
+    turn.append(f.formatAssign("handled", "sub"))
+    sb.append(
+      f.formatIfStmt(
+        s"${bit("sts", Codegen.trainStsWaitingBit)} != 0 && sub != handled",
+        turn.toString
+      )
+    )
+    sb.toString
+  }
+
+  /** Centres this die's forwarded clock on its data at the partner's receivers,
+    * for the software trainer in a Transmitter-initiated sub-state (`substate`,
+    * its sec 9.5.3.34 code).
+    *
+    * Steps the global delay line through `Codegen.trainSwDelayPoints` points
+    * `Codegen.trainSwDelayStep` taps apart, running a point test at each (the
+    * partner compares every data lane and Valid and reports back), and leaves
+    * the line in the middle of the widest run of passing points. With none
+    * passing it puts the line back where it was. Each move is a phase-only
+    * apply (`clkPhaseAutoApply`), which shuts the TX gate briefly between tests
+    * and keeps the lanes' word boundary, so the partner stays aligned. Works at
+    * any rate: the line spans more than a UI from 16 GT/s up, and below that
+    * the eye is wider than the line and the middle of the line's passing run is
+    * inside it.
+    */
+  def formatTrainSwCenterTxFn(): String = {
+    val body = new StringBuilder
+    for (
+      v <- Seq(
+        "orig",
+        "taps",
+        "pass",
+        "r",
+        "runLen",
+        "runStart",
+        "bestLen",
+        "bestStart",
+        "mid"
+      )
+    )
+      body.append(f.formatDeclare(v))
+    def thermo(t: String): String =
+      s"(($t >= 64) ? ~${f.formatLong(0)} : ((${f.formatLong(1)} << $t) - ${f.formatLong(1)}))"
+    def moveTo(sel: String): String = {
+      val m = new StringBuilder
+      m.append(formatWriteNamedReg("clkPhaseSel", sel))
+      m.append(
+        formatWaitClkCfg(
+          "train_sw_center_tx: the global delay move never finished"
+        )
+      )
+      m.toString
+    }
+    def bit(v: String, b: Int): String =
+      s"(($v >> ${f.formatLong(b.toLong)}) & ${f.formatLong(1)})"
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "orig",
+        f.formatConstantRef("clkPhaseSel"),
+        declareVar = false
+      )
+    )
+    body.append(f.formatAssign("runLen", f.formatLong(0)))
+    body.append(f.formatAssign("runStart", f.formatLong(0)))
+    body.append(f.formatAssign("bestLen", f.formatLong(0)))
+    body.append(f.formatAssign("bestStart", f.formatLong(0)))
+
+    val point = new StringBuilder
+    point.append(
+      f.formatAssign(
+        "taps",
+        s"i * ${f.formatLong(Codegen.trainSwDelayStep.toLong)}"
+      )
+    )
+    point.append(moveTo(thermo("taps")))
+    // The job: a point test (kind 0) at the Center phase (0) in `substate`,
+    // in the upper half of RECAL_STATUS's pair, which is read only
+    point.append(
+      f.formatWriteReg(
+        "regDrv",
+        f.formatConstantRef("recalRxBusy"),
+        s"(substate << ${f.formatLong(Codegen.trainJobSubstateLsb.toLong)}) | " +
+          f.formatLong(1L << Codegen.trainJobGoBit)
+      )
+    )
+    point.append(f.formatAssign("pass", f.formatLong(0)))
+    // Our result, popping any the partner sent about our Transmitter
+    val poll = new StringBuilder
+    poll.append(
+      f.formatReadReg(
+        "regDrv",
+        "r",
+        f.formatConstantRef("trainResultPassVec"),
+        declareVar = false
+      )
+    )
+    val got = new StringBuilder
+    got.append(
+      f.formatWriteReg(
+        "regDrv",
+        f.formatConstantRef("trainCtrlFinish"),
+        f.formatLong(1L << Codegen.trainCtrlPopBit)
+      )
+    )
+    val ours = new StringBuilder
+    ours.append(
+      f.formatAssign("pass", bit("r", Codegen.trainResultAggregateBit))
+    )
+    ours.append(f.breakStmt())
+    got.append(
+      f.formatIfStmt(
+        s"${bit("r", Codegen.trainResultIsRemoteBit)} == 0",
+        ours.toString
+      )
+    )
+    poll.append(
+      f.formatIfStmt(
+        s"${bit("r", Codegen.trainResultValidBit)} != 0",
+        got.toString
+      )
+    )
+    point.append(
+      f.formatForLoop("w", Codegen.trainSwResultPolls, poll.toString)
+    )
+    // The widest run of passing points
+    val passed = new StringBuilder
+    passed.append(
+      f.formatIfStmt("runLen == 0", f.formatAssign("runStart", "taps"))
+    )
+    passed.append(
+      f.formatAssign("runLen", s"runLen + ${f.formatLong(1)}")
+    )
+    val better = new StringBuilder
+    better.append(f.formatAssign("bestLen", "runLen"))
+    better.append(f.formatAssign("bestStart", "runStart"))
+    passed.append(f.formatIfStmt("runLen > bestLen", better.toString))
+    point.append(f.formatIfStmt("pass != 0", passed.toString))
+    point.append(
+      f.formatIfStmt("pass == 0", f.formatAssign("runLen", f.formatLong(0)))
+    )
+    body.append(
+      f.formatForLoop("i", Codegen.trainSwDelayPoints, point.toString)
+    )
+
+    body.append(f.formatIfStmt("bestLen == 0", moveTo("orig")))
+    val centre = new StringBuilder
+    centre.append(
+      f.formatAssign(
+        "mid",
+        s"bestStart + ((bestLen - ${f.formatLong(1)}) * " +
+          s"${f.formatLong(Codegen.trainSwDelayStep.toLong)}) / ${f.formatLong(2)}"
+      )
+    )
+    centre.append(moveTo(thermo("mid")))
+    body.append(f.formatIfStmt("bestLen != 0", centre.toString))
+    f.formatFn(
+      "train_sw_center_tx",
+      body.toString,
+      args = Seq(Arg("substate", Datatype.Long))
+    )
   }
 
   def formatWriteTxDataChunkFn(): String = {
@@ -2648,6 +3181,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatSetClkEnFn())
     sb.append(formatWaitTxGateFn())
     sb.append(formatSetRateCfgFn())
+    sb.append(formatSetRateCfgWithPhaseFn())
+    sb.append(formatSetRepairClkPhaseFn())
     sb.append(formatSetFreqSelAutoFn())
     sb.append(formatSetClkManualFn())
     sb.append(formatApplyClkCfgFn())
@@ -2666,6 +3201,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatEnableDebugDriversFn())
     sb.append(formatSetupUcieFn())
     sb.append(formatSetupUcieDigitalFn())
+    sb.append(formatSetupUcieDigitalFn(atRate = true))
+    sb.append(formatTrainSwCenterTxFn())
+    sb.append(formatSetupUcieDigitalFn(atRate = true, swTrained = true))
     sb.append(formatSeedLfsrsFn())
     sb.append(formatRunLfsrFn())
     sb.append(formatAlignRxWordsFn())
@@ -2697,7 +3235,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
   * as `TrainMainbandTestDriver` does in simulation.
   *
   * Run with one argument, the destination path: ./mill ucie.runMain
-  * edu.berkeley.cs.uciedigital.tilelink.GenUcieHeader \ software/ucie.h
+  * edu.berkeley.cs.uciedigital.tilelink.GenUcieHeader <path>
   */
 object GenUcieHeader {
 
@@ -2745,6 +3283,8 @@ object GenUcieHeader {
     sb.append(cg.formatSetClkEnFn())
     sb.append(cg.formatWaitTxGateFn())
     sb.append(cg.formatSetRateCfgFn())
+    sb.append(cg.formatSetRateCfgWithPhaseFn())
+    sb.append(cg.formatSetRepairClkPhaseFn())
     sb.append(cg.formatSetFreqSelAutoFn())
     sb.append(cg.formatSetClkManualFn())
     sb.append(cg.formatApplyClkCfgFn())
@@ -2774,6 +3314,13 @@ object GenUcieHeader {
     sb.append(cg.formatAlignRxWordsFn())
     sb.append("\n")
     sb.append(cg.formatSetupUcieDigitalFn())
+    sb.append("\n")
+    sb.append(cg.formatSetupUcieDigitalFn(atRate = true))
+    sb.append("\n")
+    // `setup_ucie_digital_sw_trained` calls it
+    sb.append(cg.formatTrainSwCenterTxFn())
+    sb.append("\n")
+    sb.append(cg.formatSetupUcieDigitalFn(atRate = true, swTrained = true))
     sb.append("\n#endif\n")
     sb.toString
   }

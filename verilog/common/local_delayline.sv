@@ -13,7 +13,7 @@ module local_delayline #(
     output logic clk_out
 );
 
-    // A transport delay, as in the delivered tiles' models: an inertial one
+    // A transport delay, as in the tile models: an inertial one
     // as long as a clock's half period would swallow any pulse a little
     // narrower than that.
     always @(clk_in) clk_out <= #(DELAY_OFS + $countones(dl_ctrl) * DELAY_STEP) clk_in;

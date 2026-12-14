@@ -8,9 +8,9 @@ class ClkRxIO extends Bundle {
   val Vout = Output(Clock())
 }
 
-/** Which delivered clock receiver a single-ended clock bump lands on. Both
-  * kinds are `clock_receiver_v2`: an ESD clamp, an AC-coupled terminated
-  * receiver and four inverter stages, so it does not invert.
+/** Which clock receiver a single-ended clock bump lands on. Both kinds are
+  * `clock_receiver_v2`: an ESD clamp, an AC-coupled terminated receiver and
+  * four inverter stages, so it does not invert.
   */
 sealed abstract class ClkRxKind(val cellName: String)
 
@@ -23,7 +23,7 @@ object ClkRxKind {
   case object LowSpeed extends ClkRxKind("clock_receiver_v2")
 }
 
-// Port and module names match the analog IP top cell; the VDD/VSS pins are
+// Port and module names match the analog cell; the VDD/VSS pins are
 // connected by the physical flow.
 class ClkRx(kind: ClkRxKind)(implicit includeDefaultModels: Boolean = false)
     extends BlackBox

@@ -18,6 +18,9 @@ import edu.berkeley.cs.uciedigital.logphy.{
 class VendorToPhy(slots: PhySlots = PhySlots(16)) extends Bundle {
   val tsOverrideEnable = Bool()
   val remoteRxTerminated = Bool()
+  // Rx termination per rate, bit i for SpeedMode code i; see
+  // `PhyVendorRegBlock.linkRows`
+  val rxTermAtRate = UInt(SpeedMode.all.length.W)
   val trainer = new VendorTrainerCtrl(AfeParams(mbLanes = slots.numDataLanes))
   val rxRecal = new RxRecalCtrl
 }

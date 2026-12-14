@@ -11,6 +11,8 @@ import edu.berkeley.cs.uciedigital.common._
 // TRAIN_MODE's ts_override_en travels in another bundle
 class VendorTrainerCtrl(afeParams: AfeParams) extends Bundle {
   val swJobsEn = Bool()
+  // The hardware side advertises Target Link Speed, not 4 GT/s
+  val hwFullRate = Bool()
   val autoFinishEn = Bool()
   val finishWatermark = UInt(LogPhyTrainerParams.residencyWidth.W)
 
@@ -63,6 +65,7 @@ object VendorTrainerCtrl {
   // One tie-off for every harness. With it the hardware side tunes.
   def tieOff(c: VendorTrainerCtrl): Unit = {
     c.swJobsEn := false.B
+    c.hwFullRate := false.B
     c.autoFinishEn := false.B
     c.finishWatermark := 0.U
 

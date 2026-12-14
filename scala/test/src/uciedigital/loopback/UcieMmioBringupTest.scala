@@ -1,10 +1,10 @@
-/*
 package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
-import edu.berkeley.cs.uciedigital.interfaces._
-import edu.berkeley.cs.uciedigital.logphy._
+import edu.berkeley.cs.uciedigital.common._
+import edu.berkeley.cs.uciedigital.fdi._
+import edu.berkeley.cs.uciedigital.rdi._
 import edu.berkeley.cs.uciedigital.regs.{
   D2DAdapterOffsets,
   DvsecOffsets,
@@ -17,15 +17,15 @@ import org.scalatest.funspec.AnyFunSpec
 import scala.collection.mutable.ArrayBuffer
 
 /** Brings two UcieDigitalTop instances up through their register blocks only,
- * one stage per test.
- *
- * UcieDigitalStagedBringupTest drives the same stack from testbench pins. This
- * one drives one TileLink master per die and nothing else, so a stage that
- * passes here is a stage software can reach with register writes.
- *
- * Every test is a cold start, so the stages are independent and the first
- * failing test names the first thing software cannot do.
- */
+  * one stage per test.
+  *
+  * UcieDigitalStagedBringupTest drives the same stack from testbench pins. This
+  * one drives one TileLink master per die and nothing else, so a stage that
+  * passes here is a stage software can reach with register writes.
+  *
+  * Every test is a cold start, so the stages are independent and the first
+  * failing test names the first thing software cannot do.
+  */
 class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
   private type H = UcieMmioBringupHarnessImp
   private implicit val p: Parameters = Parameters.empty
@@ -33,10 +33,18 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
   // The LTSM asserts on substates the link passes through on its way up.
   private val firtoolOpts = Array[String]()
 
+  // Both dies come out of a reset several cycles long, as a chip's is. With
+  // ChiselSim's single cycle, a sideband serializer's state from before reset
+  // can put one forwarded clock edge on the partner's bump after the
+  // partner's receiver has left reset, which strands it mid-word until its
+  // deserializer timeout latches.
+  private val chipResetCycles = 8
+
   private val resetWait = 3200000
   private val trainCycles = 3000000
   private val handshakeCycles = 400000
   private val flagCycles = 4096
+  private val protocolVldCycles = 2
   private val dataCycles = 200000
   private val busCycles = 64
   private val pollReads = 256
@@ -115,8 +123,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     tlAccess(h, die, off, isWrite = false, 0)
 
   /** Read a register until the condition holds, then give up. Returns the last
- * word so a failure can print it.
- */
+    * word so a failure can print it.
+    */
   private def readUntil(h: H, die: Int, off: Int)(
       cond: BigInt => Boolean
   ): (Boolean, BigInt) = {
@@ -129,12 +137,24 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     (cond(w), w)
   }
 
+  // Raw Format resets to 0, and software sets it before training on each
+  // die, as `ctrl_config` does, or the Adapters' {AdvCap.Adapter} exchange
+  // resolves to no protocol
+  private def configureRawFormat(h: H, die: Int): Unit =
+    regWrite(
+      h,
+      die,
+      Off.LinkControl,
+      linkCtrlReset | (BigInt(1) << rawFormatEnableBit)
+    )
+
   private def startTraining(h: H, die: Int): Unit =
     regWrite(
       h,
       die,
       Off.LinkControl,
-      linkCtrlReset | (BigInt(1) << startTrainBit)
+      linkCtrlReset | (BigInt(1) << rawFormatEnableBit) |
+        (BigInt(1) << startTrainBit)
     )
 
   // ---------------------------------------------------------------------------
@@ -169,10 +189,17 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     h.clock.step(resetWait + 128)
   }
 
-  /** Reset, then bring the whole link up from one register write on die 0. */
+  /** Software on die 1 only configures Raw Format. Die 0 starts training. */
+  private def startLink(h: H): Unit = {
+    configureRawFormat(h, 1)
+    startTraining(h, 0)
+  }
+
+  /** Reset, then bring the whole link up from a Start Link Training on die 0.
+    */
   private def bringUpToActive(h: H): Unit = {
     coldStart(h)
-    startTraining(h, 0)
+    startLink(h)
     stepUntil(h, trainCycles, "RDI active")(
       bothDies(die =>
         h.io.rdiState(die).peek().litValue == RDIState.active.litValue
@@ -199,7 +226,6 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
   private def exchange(h: H, words: Seq[Seq[BigInt]]): Seq[Seq[BigInt]] = {
     val pending = words.map(_.to(ArrayBuffer))
     val got = Seq.fill(2)(ArrayBuffer.empty[BigInt])
-    for (die <- 0 until 2) h.io.rxReady.get(die).poke(true.B)
 
     var quiet = 0
     var left = dataCycles
@@ -229,10 +255,7 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
       if (pending.forall(_.isEmpty)) quiet += 1
     }
 
-    for (die <- 0 until 2) {
-      h.io.txValid.get(die).poke(false.B)
-      h.io.rxReady.get(die).poke(false.B)
-    }
+    for (die <- 0 until 2) h.io.txValid.get(die).poke(false.B)
     assert(
       pending.forall(_.isEmpty),
       s"the chip-facing TX never accepted every beat: ${states(h)}"
@@ -259,7 +282,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 1: acknowledges the RDI wake request") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         for (die <- 0 until 2) idleBus(h, die)
         stepUntil(h, flagCycles, "RDI wake ack")(
@@ -276,7 +300,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 2: reads the register block") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         for (die <- 0 until 2) idleBus(h, die)
         h.clock.step(64)
@@ -308,10 +333,11 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 3: trains both dies from one register write") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         coldStart(h)
-        startTraining(h, 0)
+        startLink(h)
         stepUntil(h, trainCycles, "RDI active")(
           bothDies(die =>
             h.io.rdiState(die).peek().litValue == RDIState.active.litValue
@@ -330,6 +356,10 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
             !flag(h, die, MmioFlag.phyRecenter),
             "recentering must be done"
           )
+          assert(
+            flag(h, die, MmioFlag.repairClkSwitched),
+            "REPAIRCLK passed without the clock-detect switch"
+          )
         }
       }
     }
@@ -339,26 +369,30 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 4: exchanges ADV_CAP") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         coldStart(h)
-        startTraining(h, 0)
+        startLink(h)
         stepUntil(h, trainCycles, "FDI inband presence")(
           bothDies(flag(h, _, MmioFlag.fdiInbandPres))
         )
-        for (die <- 0 until 2) {
-          assert(flag(h, die, MmioFlag.fdiProtocolVld))
-        }
+        // The Adapter registers pl_protocol_vld from its presence, so it
+        // follows a cycle later
+        stepUntil(h, protocolVldCycles, "pl_protocol_vld")(
+          bothDies(flag(h, _, MmioFlag.fdiProtocolVld))
+        )
       }
     }
 
     it("Stage 5: latches the negotiated protocol") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         coldStart(h)
-        startTraining(h, 0)
+        startLink(h)
         stepUntil(h, trainCycles, "negotiated protocol")(
           bothDies(flag(h, _, MmioFlag.negotiatedProto))
         )
@@ -368,14 +402,15 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
       }
     }
 
-    it("Stage 6: brings the FDI up on the die that was never written") {
+    it("Stage 6: brings the FDI up on the die that never started training") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
-        // Only die 0 took a register write. Die 1 woke on the sideband pattern
-        // and opened its own FDI, so one write brings the whole link up.
+        // Only die 0 wrote Start Link Training. Die 1 woke on the sideband
+        // pattern and opened its own FDI, so one start brings the link up.
         for (die <- 0 until 2) {
           h.io.fdiState(die).expect(FDIState.active)
         }
@@ -385,13 +420,14 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 7: reports the receiver alive") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
         for (die <- 0 until 2) {
           assert(flag(h, die, MmioFlag.fdiRxActiveReq))
           assert(flag(h, die, MmioFlag.fdiRxActiveSts))
-          assert(!flag(h, die, MmioFlag.rxOverflow))
+          assert(!flag(h, die, MmioFlag.protoRxError))
         }
       }
     }
@@ -399,14 +435,15 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 8: reads the link up from software") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
         for (die <- 0 until 2) {
           h.io.fdiState(die).expect(FDIState.active)
-          // The protocol layer drops its request once the FDI leaves reset,
-          // which re-arms the edge the adapter needs for the next bring-up.
-          assert(!flag(h, die, MmioFlag.fdiLpReqActive))
+          // The protocol layer holds Active while the status is Active, so a
+          // PM request from the partner is answered with PMNAK
+          assert(flag(h, die, MmioFlag.fdiLpReqActive))
           val (up, w) = readUntil(h, die, Off.LinkStatus)(bit(_, stsLinkStatus))
           assert(
             up,
@@ -423,11 +460,14 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 9: opens the chip interface") {
       simulate(
         LazyModule(new UcieMmioBringupHarness(exposeDataPath = true)).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
-        stepUntil(h, flagCycles, "chip TX ready")(
-          bothDies(flag(h, _, MmioFlag.chipTxReady))
+        // The chip's TX has no buffer, so its ready waits for a beat. With
+        // none offered, the interface is open once the Adapter's pl_trdy is.
+        stepUntil(h, flagCycles, "FDI pl_trdy")(
+          bothDies(flag(h, _, MmioFlag.fdiPlTrdy))
         )
         // Touching the state for one cycle is not the same as holding the link.
         h.clock.step(dwellCycles)
@@ -442,7 +482,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 10: carries one protocol beat each way") {
       simulate(
         LazyModule(new UcieMmioBringupHarness(exposeDataPath = true)).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
         val sent = Seq(
@@ -464,7 +505,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 11: carries simultaneous bursts") {
       simulate(
         LazyModule(new UcieMmioBringupHarness(exposeDataPath = true)).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
         val sent = Seq(
@@ -476,7 +518,7 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
         checkDelivery(from = 1, sent = sent(1), received = got(0))
         for (die <- 0 until 2) {
           h.io.fdiState(die).expect(FDIState.active, "the link did not hold")
-          assert(!flag(h, die, MmioFlag.rxOverflow))
+          assert(!flag(h, die, MmioFlag.protoRxError))
         }
       }
     }
@@ -484,7 +526,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 12: carries adapter sideband traffic") {
       simulate(
         LazyModule(new UcieMmioBringupHarness()).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
         for (die <- 0 until 2) {
@@ -495,6 +538,10 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
             )
           }
           assert(!flag(h, die, MmioFlag.phyTimedout))
+          assert(
+            !flag(h, die, MmioFlag.cfgWithoutClock),
+            s"die $die presented pl_cfg without lp_clk_ack"
+          )
           // Software must not be told about errors that did not happen.
           assert(
             regRead(h, die, Off.D2dUncorrStatus) == 0,
@@ -517,7 +564,7 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
   private val substateTimeout = 2 * resetWait
 
   /** Step in chunks until `done` holds, for waits too long to poll every cycle.
- */
+    */
   private def stepThrough(h: H, limit: Int, milestone: String)(
       done: => Boolean
   ): Unit = {
@@ -538,7 +585,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     it("lets software start training again after it fails") {
       simulate(
         LazyModule(new UcieMmioBringupHarness(peerConnected = false)).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         coldStart(h)
         startTraining(h, 0)
@@ -563,7 +611,8 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
           bit(regRead(h, 0, Off.LinkControl), startTrainBit),
           "a second Start Link Training was ignored"
         )
-        stepThrough(h, resetWait + 65536, "training again")(
+        // RDI holds LinkError at least 16 ms before RESET's 4 ms minimum
+        stepThrough(h, 4 * substateTimeout + resetWait, "training again")(
           h.io.ltState(0).peek().litValue == LTState.sSBINIT.litValue
         )
       }
@@ -572,17 +621,17 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
     // A die held in RESET still hears its partner over the sideband. When die
     // 0's training fails, its RDI sends die 1 a LinkError request, die 1's RDI
     // answers it, and die 1's adapter then asks for Active, which goes back to
-    // die 0. Sideband traffic between the RDI and the adapter has to happen
-    // with the RDI clock requested, which `RDIController` asserts.
+    // die 0. pl_cfg to the Adapter goes only under the RDI clock handshake,
+    // so neither die may present it without lp_clk_ack.
     //
-    // Fails today at that assertion. In RESET the only thing holding the clock
-    // request up is the traffic itself, so the request trails the traffic, and
-    // the Active request goes out while the request before it is still being
-    // released.
+    // In RESET the only thing holding the clock request up is the traffic
+    // itself. RDIController's own check of that rule went away in #241, so
+    // the harness latches any pl_cfg without the acknowledge.
     it("keeps the RDI clock requested while a die in RESET answers its peer") {
       simulate(
         LazyModule(new UcieMmioBringupHarness(peerPowered = false)).module,
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         coldStart(h)
         startTraining(h, 0)
@@ -593,8 +642,13 @@ class UcieMmioBringupTest extends AnyFunSpec with ChiselSim {
           h.io.ltState(1).peek().litValue == LTState.sRESET.litValue,
           s"die 1 left RESET with its power good low: ${states(h)}"
         )
+        for (die <- 0 until 2) {
+          assert(
+            !flag(h, die, MmioFlag.cfgWithoutClock),
+            s"die $die presented pl_cfg without lp_clk_ack"
+          )
+        }
       }
     }
   }
 }
- */

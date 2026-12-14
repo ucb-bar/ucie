@@ -186,11 +186,11 @@ class TxLane(implicit includeDefaultModels: Boolean = false) extends RawModule {
   io.cmpQ := bb.cmp_q
 }
 
-/** The delivered TX tile, `TX_EDIT4_DCC`, with port names matching its pins.
-  * Left off are the supplies (VDDQ, VDD, VSS), which the physical flow
-  * connects, and the internal nodes the tile brings out for probing. `CLK16`,
-  * its divided clock, isn't used: the PHY hands words over on the global
-  * divided clock, whose divider leaves reset with the tile's.
+/** The TX tile, `TX_EDIT4_DCC`, with port names matching its pins. Left off are
+  * the supplies (VDDQ, VDD, VSS), which the physical flow connects, and the
+  * internal nodes the tile brings out for probing. `CLK16`, its divided clock,
+  * isn't used: the PHY hands words over on the global divided clock, whose
+  * divider leaves reset with the tile's.
   */
 class VerilogTxLane(implicit includeDefaultModels: Boolean = false)
     extends BlackBox

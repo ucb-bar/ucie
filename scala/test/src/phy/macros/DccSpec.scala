@@ -8,7 +8,7 @@ import org.scalatest.funspec.AnyFunSpec
 
 import edu.berkeley.cs.uciedigital.Utils
 
-// The delivered `dcc.v`, with one lane's input duty cycle,
+// The corrector's model, `dcc.v`, with one lane's input duty cycle,
 // actuator step and comparator offset.
 class DccModel(dutyIn: Double, step: Double, offset: Double)
     extends BlackBox(
@@ -357,7 +357,7 @@ class DccBenchHarness extends RawModule {
 class DccSpec extends AnyFunSpec {
   describe("DccController") {
     it(
-      "should lock every lane to 50%, track drift, and ride through clock stops against the delivered dcc model using Xcelium"
+      "should lock every lane to 50%, track drift, and ride through clock stops against the dcc model using Xcelium"
     ) {
       implicit val p = Parameters.empty
       val workDir =

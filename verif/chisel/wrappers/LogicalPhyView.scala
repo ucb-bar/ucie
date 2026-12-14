@@ -254,6 +254,7 @@ class LogicalPhyView(afe: AfeParams) extends RawModule {
       "trn_sw_in",
       Seq(
         trn.swJobsEn,
+        trn.hwFullRate,
         trn.autoFinishEn,
         trn.finishWatermark,
         sw.job.valid,
@@ -269,6 +270,7 @@ class LogicalPhyView(afe: AfeParams) extends RawModule {
       ),
       Seq(
         tc.swJobsEn,
+        tc.hwFullRate,
         tc.autoFinishEn,
         tc.finishWatermark,
         tc.job.valid,

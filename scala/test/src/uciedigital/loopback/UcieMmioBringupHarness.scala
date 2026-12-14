@@ -1,22 +1,22 @@
-/*
 package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
-import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
 import chisel3.util.experimental.BoringUtils
 import edu.berkeley.cs.chippy.{TLTester, TLTesterIO, TLTesterParams}
+import edu.berkeley.cs.uciedigital.common.{LTSMState, LTState}
 import edu.berkeley.cs.uciedigital.d2dadapter.LinkInitState
-import edu.berkeley.cs.uciedigital.interfaces._
-import edu.berkeley.cs.uciedigital.logphy.{LTSMState, LTState}
+import edu.berkeley.cs.uciedigital.fdi._
+import edu.berkeley.cs.uciedigital.logphy.DefaultTuner
+import edu.berkeley.cs.uciedigital.rdi._
 import edu.berkeley.cs.uciedigital.top.{UcieDigitalTop, UcieDigitalTopParams}
 import org.chipsalliance.cde.config.Parameters
 import org.chipsalliance.diplomacy.lazymodule._
 
 /** Bit positions in the packed observation word.
- *
- * One wide UInt rather than one port per signal, because registering many
- * scopes makes the generated Verilator model fault at time zero.
- */
+  *
+  * One wide UInt rather than one port per signal, because registering many
+  * scopes makes the generated Verilator model fault at time zero.
+  */
 object MmioFlag {
   val rdiPlWakeAck = 0
   val rdiInbandPres = 1
@@ -32,7 +32,9 @@ object MmioFlag {
   val phyTimedout = 11
   val phyRecenter = 12
   val rdiPlError = 13
-  val rxOverflow = 14
+  // FDI has no receive buffer, so a received beat is lost only to pl_error,
+  // which the protocol layer logs
+  val protoRxError = 14
   // What the register holds, as the protocol layer sees it.
   val protoReqActive = 15
   val chipRxValid = 16
@@ -48,6 +50,11 @@ object MmioFlag {
   val sbBadRouteCurr = 26
   val sbBadRouteLower = 27
   val sbUnhandledMsg = 28
+  // REPAIRCLK asked for the clock-detect switch and the PHY answered
+  val repairClkSwitched = 29
+  // Latched: the PHY presented pl_cfg to the Adapter without lp_clk_ack, so
+  // its sideband traffic was not covered by the RDI clock handshake
+  val cfgWithoutClock = 30
 
   val width = 64
 
@@ -75,34 +82,36 @@ object UcieMmioBringupHarness {
         baseAddress = 0,
         includeRegNode = true,
         includeInterruptNode = false
-      ),
-      logPhy = d.logPhy.copy(sim = true)
+      )
     )
   }
 }
 
 /** Two UcieDigitalTop instances cross-wired at the analog boundary, driven only
- * through their register blocks.
- *
- * The sibling harness, UcieDigitalLoopbackHarness, builds the three layers by
- * hand and drives their control ports from testbench pins. This one drives one
- * TileLink master per die and nothing else, so a stage that passes here is a
- * stage software can reach.
- *
- * Observation is by BoringUtils tap rather than by new ports, so the shipping
- * top gains nothing for the sake of the test.
- *
- * @param exposeDataPath
- *   exposes the chip-facing data ports. With them tied off the simulator folds
- *   away the beat packing, which every stage pays for across the reset wait.
- * @param peerConnected
- *   false leaves both dies' receivers with nothing on the far side, so die 0's
- *   training fails the way it would with no partner, for the tests of what
- *   software sees after that.
- * @param peerPowered
- *   false holds die 1's power good low, so its training stays in RESET while
- *   its sideband and RDI still hear die 0.
- */
+  * through their register blocks.
+  *
+  * The sibling harness, UcieDigitalLoopbackHarness, builds the three layers by
+  * hand and drives their control ports from testbench pins. This one drives one
+  * TileLink master per die and nothing else, so a stage that passes here is a
+  * stage software can reach.
+  *
+  * The analog side is [[LoopbackPhy]], and the hardware tuner is DefaultTuner,
+  * as UcieTL ties it for a PHY that trains on its reset codes.
+  *
+  * Observation is by BoringUtils tap rather than by new ports, so the shipping
+  * top gains nothing for the sake of the test.
+  *
+  * @param exposeDataPath
+  *   exposes the chip-facing data ports. With them tied off the simulator folds
+  *   away the beat packing, which every stage pays for across the reset wait.
+  * @param peerConnected
+  *   false leaves both dies' receivers with nothing on the far side, so die 0's
+  *   training fails the way it would with no partner, for the tests of what
+  *   software sees after that.
+  * @param peerPowered
+  *   false holds die 1's power good low, so its training stays in RESET while
+  *   its sideband and RDI still hear die 0.
+  */
 class UcieMmioBringupHarness(
     val exposeDataPath: Boolean = false,
     val peerConnected: Boolean = true,
@@ -158,66 +167,39 @@ class UcieMmioBringupHarnessImp(outer: UcieMmioBringupHarness)
 
     val txValid = Option.when(exposeDataPath)(Input(Vec(2, Bool())))
     val txData = Option.when(exposeDataPath)(Input(Vec(2, UInt(beatBits.W))))
-    val rxReady = Option.when(exposeDataPath)(Input(Vec(2, Bool())))
     val rxData = Option.when(exposeDataPath)(Output(Vec(2, UInt(beatBits.W))))
   })
 
   for (i <- 0 until 2) {
     val me = outer.tops(i).module
     val peer = outer.tops(1 - i).module
+    val phyIo = me.io.phyFacingIo
 
     io.reg(i) <> outer.testers(i).module.io
 
-    if (outer.peerConnected) {
-      // The peer's half rate pair becomes a serial stream at its bump driver.
-      val peerSb = peer.io.phyFacingIo.sidebandLink.out
-      me.io.phyFacingIo.sidebandLink.in.bits :=
-        SbDriver.bump(
-          peerSb.clk,
-          peerSb.d0.asBool,
-          peerSb.d1.asBool,
-          includeDefaultModels = true
-        )
-      me.io.phyFacingIo.sidebandLink.in.fwClock :=
-        SbDriver.bump(
-          peerSb.clk,
-          peerSb.fwClockD0.asBool,
-          peerSb.fwClockD1.asBool,
-          includeDefaultModels = true
-        )
-      me.io.phyFacingIo.mainbandLink.rx.bits :=
-        peer.io.phyFacingIo.mainbandLink.tx.bits
-      me.io.phyFacingIo.mainbandLink.rx.valid :=
-        peer.io.phyFacingIo.mainbandLink.tx.valid
-      me.io.phyFacingIo.mainbandLink.tx.ready :=
-        peer.io.phyFacingIo.mainbandLink.rx.ready
-    } else {
-      // Nothing on the far side: no sideband edges and no mainband words, and
-      // whatever this die sends goes nowhere.
-      me.io.phyFacingIo.sidebandLink.in.bits := 0.U
-      me.io.phyFacingIo.sidebandLink.in.fwClock := 0.U
-      me.io.phyFacingIo.mainbandLink.rx.bits :=
-        0.U.asTypeOf(me.io.phyFacingIo.mainbandLink.rx.bits)
-      me.io.phyFacingIo.mainbandLink.rx.valid := false.B
-      me.io.phyFacingIo.mainbandLink.tx.ready := true.B
-    }
-    // No clocking here to report on: the PLL is always locked at whatever rate
-    // training asks for, and the clocks always ungated. Nor any TX
-    // self-calibration, so that is always done.
-    me.io.phyFacingIo.status.pllLock := true.B
-    me.io.phyFacingIo.status.clocksUngatedAndStable := true.B
-    me.io.phyFacingIo.status.txSelfCalDone := true.B
+    val repairClkSwitched = Wire(Bool())
+    LoopbackPhy.connect(
+      phyIo.mainbandLink,
+      phyIo.sidebandLink,
+      phyIo.phy,
+      Option.when(outer.peerConnected)(
+        (peer.io.phyFacingIo.mainbandLink, peer.io.phyFacingIo.sidebandLink)
+      ),
+      repairClkSwitched
+    )
+    val tuner = Module(new DefaultTuner(tp.logPhy.afe))
+    phyIo.tuner <> tuner.io
 
     me.io.ctrl.linkReset := false.B
     me.io.ctrl.pwrGood := (i == 0 || outer.peerPowered).B
     me.io.ctrl.retryTrainingAmt := 0.U
+    me.io.ctrl.repairClkBypass := false.B
 
+    me.io.chipFacingIo.rxOverflow := false.B
     me.io.chipFacingIo.mainbandTx.valid :=
       io.txValid.map(_(i)).getOrElse(false.B)
     me.io.chipFacingIo.mainbandTx.bits.data :=
       io.txData.map(_(i)).getOrElse(0.U)
-    me.io.chipFacingIo.mainbandRx.ready :=
-      io.rxReady.map(_(i)).getOrElse(false.B)
     io.rxData.foreach(_(i) := me.io.chipFacingIo.mainbandRx.bits.data)
 
     io.ltState(i) := BoringUtils.tapAndRead(me.logicalPhy.io.status.ltState)
@@ -226,7 +208,7 @@ class UcieMmioBringupHarnessImp(outer: UcieMmioBringupHarness)
     io.rdiState(i) := BoringUtils.tapAndRead(me.logicalPhy.io.rdi.plStateSts)
     io.fdiState(i) := BoringUtils.tapAndRead(me.d2dAdapter.io.fdi.plStateSts)
     io.adapterLinkInit(i) :=
-      BoringUtils.tapAndRead(me.d2dAdapter.linkManager.linkInitStateReg)
+      BoringUtils.tapAndRead(me.d2dAdapter.linkManager.initSM.stateReg)
 
     val f = Wire(Vec(MmioFlag.width, Bool()))
     f.foreach(_ := false.B)
@@ -260,8 +242,12 @@ class UcieMmioBringupHarnessImp(outer: UcieMmioBringupHarness)
       BoringUtils.tapAndRead(me.logicalPhy.io.rdi.plPhyInRecenter)
     f(MmioFlag.rdiPlError) :=
       BoringUtils.tapAndRead(me.logicalPhy.io.rdi.plError)
-    f(MmioFlag.rxOverflow) :=
-      BoringUtils.tapAndRead(me.protocolLayer.io.status.rxOverflow)
+    // A level, because a dropped beat is a one-cycle event
+    val rxErrorSeen = RegInit(false.B)
+    when(BoringUtils.tapAndRead(me.protocolLayer.io.status.errUncorrectable)) {
+      rxErrorSeen := true.B
+    }
+    f(MmioFlag.protoRxError) := rxErrorSeen
     f(MmioFlag.protoReqActive) :=
       BoringUtils.tapAndRead(me.protocolLayer.io.ctrl.requestActive)
     f(MmioFlag.chipRxValid) := me.io.chipFacingIo.mainbandRx.valid
@@ -289,8 +275,16 @@ class UcieMmioBringupHarnessImp(outer: UcieMmioBringupHarness)
       BoringUtils.tapAndRead(sb.sbInvalidRouteLowerSeen)
     f(MmioFlag.sbUnhandledMsg) :=
       BoringUtils.tapAndRead(sb.sbUnhandledCurrentLayerMsgSeen)
+    f(MmioFlag.repairClkSwitched) := repairClkSwitched
+    val cfgWithoutClock = RegInit(false.B)
+    when(
+      BoringUtils.tapAndRead(me.logicalPhy.io.rdi.plCfgVld) &&
+        !BoringUtils.tapAndRead(me.d2dAdapter.io.rdi.lpClkAck)
+    ) {
+      cfgWithoutClock := true.B
+    }
+    f(MmioFlag.cfgWithoutClock) := cfgWithoutClock
 
     io.flags(i) := f.asUInt
   }
 }
- */

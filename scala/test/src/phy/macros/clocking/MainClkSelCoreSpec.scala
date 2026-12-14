@@ -7,8 +7,7 @@ import org.scalatest.funspec.AnyFunSpec
 
 import edu.berkeley.cs.uciedigital.Utils
 
-// Drives `main_clk_sel_core` and checks, against the delivered cell (Iris
-// doc):
+// Drives `main_clk_sel_core` and checks, against the cell's behaviour:
 //   - every source (`mainClkSel` 0 12 GHz, 1 8 GHz, 2 X2 of 8 GHz, 3 a 16 GHz
 //     bypass) at every ratio of both outputs: /2, /1, static 0, /4;
 //   - the X2 clock's residual distortion: periods alternating about 63.2 /
@@ -290,7 +289,7 @@ class MainClkSelCoreSpec extends AnyFunSpec {
 
   describe("main_clk_sel_core") {
     it(
-      "should select, divide and rotate as the delivered cell using Verilator"
+      "should select, divide and rotate as the cell does using Verilator"
     ) {
       Utils.simulate(
         new MainClkSelCoreHarness,

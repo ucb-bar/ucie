@@ -90,7 +90,8 @@ class PhyTestRegLoopback(
   gater.io.fill := 0.U.asTypeOf(gater.io.fill)
   gater.io.fill.track := Mux(
     io.regs.txTrackClk &&
-      io.regs.txValidLaneSel =/= Phy.trackValidLaneSel(numLanes).U,
+      !(io.regs.txTestMode === TxTestMode.lfsr &&
+        io.regs.txValidLaneSel === Phy.trackValidLaneSel(numLanes).U),
     io.regs.txTrackWord,
     0.U
   )

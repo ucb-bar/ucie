@@ -65,8 +65,8 @@ object Utils {
       .withDisableFatalExitOnWarnings(true)
       .withTiming(Some(CompilationSettings.Timing.TimingEnabled))
 
-  /** For a design with a delivered lane tile, whose model has delays: Verilator
-    * 5 rejects them unless timing is on.
+  /** For a design with a lane tile, whose model has delays: Verilator 5 rejects
+    * them unless timing is on.
     */
   val timedVerilatorSettings =
     quietVerilatorSettings.withTiming(
@@ -230,9 +230,9 @@ fi
 
   /** [[writeXrunSimScript]] with `input` as the Tcl the simulator runs.
     * `probe.tcl` dumps every signal and stops at 200 us; a longer test passes
-    * its own.
+    * its own. `defines` are passed to the compile as `-define`s.
     */
-  def writeXrunSimScriptWith(input: Path)(
+  def writeXrunSimScriptWith(input: Path, defines: Seq[String] = Seq.empty)(
       path: Path,
       topModule: String,
       sourceFilesList: Path,
@@ -269,9 +269,9 @@ xrun \\
   -define layer$$Verification$$Assume$$Temporal \\
   -define layer$$Verification$$Cover$$Temporal \\
   -define RANDOMIZE_MEM_INIT -define RANDOMIZE_REG_INIT -define RANDOMIZE_GARBAGE_ASSIGN -define RANDOMIZE_INVALID_ASSIGN \\
-${
-          if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""
-        }  -f ${sourceFilesList.toString} \\
+${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
+          .map(d => s"  -define $d \\\n")
+          .mkString}  -f ${sourceFilesList.toString} \\
   > >(tee -a xrun.out | printable) 2> >(tee -a xrun.err | printable >&2)
 """
     )
@@ -352,7 +352,7 @@ ${
             "sb_receiver.v",
             "ucie_rst_sync.v",
             // The lane tiles' duty-cycle corrector, which the shims in
-            // `verilog/common` instantiate as the delivered models do.
+            // `verilog/common` instantiate as the tile models do.
             "dcc.v"
           )
           // A renamed file leaves a dangling entry here that shows up only as

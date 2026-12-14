@@ -37,7 +37,7 @@ object Dcc {
   val BandWidth = 2
 
   /** The actuator's pins for a code and band: `en_n`, `en_p_b` and `cap_sel`,
-    * as the designers' decoder builds them.
+    * as the cell's decoder builds them.
     */
   def decode(code: SInt, band: UInt): (UInt, UInt, UInt) = {
     val lower = code < 0.S
@@ -105,8 +105,7 @@ object DccMode {
   val Continuous = 2
 }
 
-/** The calibration's search. Defaults follow the designers' controller model.
-  * Counts are in comparator periods.
+/** The calibration's search. Counts are in comparator periods.
   */
 class DccSearchParams extends Bundle {
 
@@ -219,8 +218,8 @@ class DccControllerIO(numLanes: Int, numGroups: Int) extends Bundle {
   val lane = Output(UInt(log2Ceil(numLanes max 2).W))
 }
 
-/** Calibrates the DCCs of `numLanes` lanes, one lane at a time, with the
-  * algorithm of the designers' controller model. It runs on the PHY test clock.
+/** Calibrates the DCCs of `numLanes` lanes, one lane at a time. It runs on the
+  * PHY test clock.
   *
   * A full calibration of a lane runs five searches, each a bang-bang loop on
   * the comparator's decision: steps of `coarse` every `coarseEvery` periods

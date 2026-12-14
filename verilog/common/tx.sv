@@ -5,14 +5,14 @@
 // The port widths are fixed here rather than taken from `constants.vams`
 // because they have to track `TxLane` on the Chisel side.
 //
-// The delivered tile sends `O_ST5[0]`, `E_ST5[0]`, `O_ST5[1]`, ... in that
+// The real tile sends `O_ST5[0]`, `E_ST5[0]`, `O_ST5[1]`, ... in that
 // order, bit 0 of the word first. `txdata_tile` sends its `DataIN` through a
 // bit-reversing tree, so the shim hands it the word through `shuffle`, which
 // undoes the tree. `CLK16` is the tree's slowest clock: the tree takes its word
 // on the rising edge, as the tile does.
 //
-// The duty-cycle corrector is the delivered `dcc` model, on the clock ahead
-// of the tile as in the delivered tile model. It passes the clock unchanged and gives
+// The duty-cycle corrector is the `dcc` model, on the clock ahead of the
+// tile as in the tile model. It passes the clock unchanged and gives
 // `cmp_q` for the calibration controller.
 //
 // VDDQ, VDD, and VSS are pins on the tile; this shim ties them off so the
@@ -307,7 +307,7 @@ endmodule
 //   D1 D17 D9 D25 D5 D21 D13 D29 D3 D19 D11 D27 D7 D23 D15 D31
 //
 // rather than D0 D1 D2 D3. `tree_des` reverses the same way, so a tree at each
-// end of a link cancels once the word boundaries line up. The delivered tile
+// end of a link cancels once the word boundaries line up. The real tile
 // sends in plain order, so the `TX_EDIT4_DCC` shim undoes the tree with
 // `shuffle`.
 module tree_ser #(

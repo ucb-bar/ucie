@@ -17,6 +17,9 @@ class UcieRegBridgeCtrlIO(retryW: Int) extends Bundle {
   val linkReset = Input(Bool())
   val pwrGood = Input(Bool())
   val retryTrainingAmt = Input(UInt(retryW.W))
+  // MBINIT.REPAIRCLK passes without checking the clock lanes; see
+  // `LogicalPhyCtrlIO`
+  val repairClkBypass = Input(Bool())
 }
 
 class UcieRegBridgeChipIO extends Bundle {
@@ -301,10 +304,18 @@ class UcieRegBridge(
   val phyStatusOut = phyToRegs.phyStatus
 
   // PHY Status bit 3 is the local status, and the decision is implementation-
-  // specific, so use the per-rate table at freqSel
+  // specific, so use the per-rate table at freqSel: the vendor block's, which
+  // software can rewrite for its channel, else the parameter it resets to
+  val terminatedAtRate: UInt = io.regs.vendorToPhy
+    .map(_.rxTermAtRate)
+    .getOrElse(
+      UcieRegParams
+        .rxTermAtRateBits(params.phyCapability)
+        .U(SpeedMode.all.length.W)
+    )
   val terminatedAtOperatingRate = MuxLookup(io.phyStatus.freqSel, false.B)(
-    SpeedMode.all.zip(SpeedMode.gtsPerCode).map { case (mode, gts) =>
-      mode -> params.phyCapability.terminatedAtRate.getOrElse(gts, false).B
+    SpeedMode.all.zipWithIndex.map { case (mode, i) =>
+      mode -> terminatedAtRate(i)
     }
   )
 
@@ -444,6 +455,7 @@ class UcieRegBridge(
 
   io.phyCtrl.pwrGood := io.ctrl.pwrGood
   io.phyCtrl.retryTrainingAmt := io.ctrl.retryTrainingAmt
+  io.phyCtrl.repairClkBypass := io.ctrl.repairClkBypass
   io.phyCtrl.remoteLinkErrorLogged := regsToPhy.remoteLinkErrorLogged
 
   io.phyCtrl.txEqEnable := regsToPhy.phyControl.txEqEnable

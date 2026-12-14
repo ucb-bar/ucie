@@ -173,12 +173,14 @@ class PhyTestRegsIO(
   val txClkN = Input(UInt(32.W))
   // Valid word in LFSR mode. Manual mode takes valid from the pattern SRAM.
   val txValid = Input(UInt(32.W))
-  // Physical lane that sends valid, so a broken dedicated valid lane does not
-  // stop a test: `0` to `numLanes - 1` for a data lane,
-  // `Phy.defaultValidLaneSel` (reset value) for the dedicated valid lane,
-  // `Phy.trackValidLaneSel` for track. That lane's own data is then not sent,
-  // so its error count means nothing. The dedicated valid lane always sends
-  // valid.
+  // Physical lane that sends valid in LFSR mode: `0` to `numLanes - 1` for a
+  // data lane, `Phy.defaultValidLaneSel` (reset value) for the valid lane,
+  // `Phy.trackValidLaneSel` for track; codes past track name the valid lane.
+  // That lane sends `txValid` in place of its own pattern. Every other lane,
+  // the valid lane included, sends its own LFSR, so a broken valid lane can be
+  // worked around and scored like a data lane. Manual mode sends every lane
+  // its own pattern SRAM slot, so valid's waveform goes in the slot of the
+  // lane carrying it.
   val txValidLaneSel = Input(UInt(Phy.validLaneSelWidth(numLanes).W))
   // Lane group of the data chunk in the input buffer: 4 adjacent lanes (e.g.
   // 0, 1, 2, 3). Lane numLanes is valid, numLanes + 1 is track, numLanes + 2
@@ -247,7 +249,8 @@ class PhyTestRegsIO(
   val txClkParkAlternate = Input(Bool())
   // Sends `txTrackWord` on track every packet, in any test mode, instead of
   // track's pattern: a clock, as the UCIe controller sends, or any fixed
-  // waveform. Valid moved onto track by `txValidLaneSel` still wins.
+  // waveform. In LFSR mode, valid moved onto track by `txValidLaneSel` still
+  // wins.
   val txTrackClk = Input(Bool())
   val txTrackWord = Input(UInt(32.W))
   // Flips bit 0 of the next packet sent on lane `txInjectLane` (per-lane
@@ -260,7 +263,8 @@ class PhyTestRegsIO(
   // `TxTestMode.lfsr` only. Bit `i` of `txLaneFixed` sends `txFixedWord` on
   // lane `i` instead of its LFSR stream (all zeros or all ones gives a static
   // level). Bit `i` of `txLaneInvert` inverts lane `i`'s stream. Fixed wins.
-  // Valid's bits are ignored. Every LFSR keeps advancing, so a lane rejoins
+  // The lane carrying valid ignores its bits. Every LFSR keeps advancing, so a
+  // lane rejoins
   // its stream in step when its bit clears. `txTrackClk`, `txValidLaneSel`
   // and error injection still apply. Set the partner's `rxLaneFixed`,
   // `rxLaneInvert` and `rxFixedWord` to match.
@@ -391,8 +395,8 @@ class PhyTestRegsIO(
   // `rxLfsrSeed`: each bit must equal the XOR of the earlier bits at the LFSR
   // taps. No seed is needed, and the count does not depend on the valid edge
   // or other lanes, so any lane-to-lane skew reads clean. Replaces the
-  // nominal count of every lane carrying an LFSR pattern; valid and the early
-  // and late counts are unchanged. A `TxTestMode.manual` pattern reads as
+  // nominal count of every lane carrying an LFSR pattern; the lane carrying
+  // valid and the early and late counts are unchanged. A `TxTestMode.manual` pattern reads as
   // errors. The first two packets fill the history and are not scored. One
   // bit error counts `1 + PhyTest.LfsrTaps.size` times.
   val rxSelfSync = Input(Bool())
@@ -405,8 +409,8 @@ class PhyTestRegsIO(
   // seed packets spoils the lane's run: it reads about half its bits wrong.
   // A seed of all zeros (a dead lane) is not loaded, so the LFSR runs on from
   // `rxLfsrSeed` and the lane reads about half wrong. Applies at all three
-  // framings, and to inverted lanes; not to fixed lanes, valid, or a lane
-  // carrying valid. `rxSelfSync` takes over the nominal count if both are set.
+  // framings, and to inverted lanes; not to fixed lanes or the lane carrying
+  // valid. `rxSelfSync` takes over the nominal count if both are set.
   val rxAutoSeed = Input(Bool())
   // Scores against a `TxTestMode.manual` pattern instead of the RX LFSRs.
   // Load the partner's pattern into this die's TX pattern SRAM
@@ -426,7 +430,7 @@ class PhyTestRegsIO(
   // `rxLaneFixed` scores lane `i` against `rxFixedWord`; bit `i` of
   // `rxLaneInvert`, against its reference inverted. Both apply at all three
   // framings (a slipped fixed word is a rotation) and under `rxSelfSync`.
-  // Ignored for valid, a lane carrying valid, and under `rxManualCheck`.
+  // Ignored for the lane carrying valid, and under `rxManualCheck`.
   val rxLaneFixed = Input(UInt(PhyTest.numTestLanes(numLanes).W))
   val rxLaneInvert = Input(UInt(PhyTest.numTestLanes(numLanes).W))
   val rxFixedWord = Input(UInt(Phy.SerdesRatio.W))
@@ -1379,6 +1383,9 @@ class PhyTest(
   }
   txWord.valid := 0.U
   txWord.track := 0.U
+  // Set for a data packet in LFSR mode on the mainband, when the framing
+  // waveform goes out on the lane `txValidLaneSel` names (below).
+  val txFramingOn = WireDefault(false.B)
   // A data packet runs the clock all through; `TxClkGater` makes the
   // words around it, gated or not.
   txWord.clkp := io.regs.txClkP
@@ -1538,16 +1545,17 @@ class PhyTest(
           is(TxTestMode.lfsr) {
             switch(io.regs.testTarget) {
               is(TestTarget.mainband) {
-                // Every pattern lane takes its own LFSR, or a fixed word or
-                // its stream inverted; valid takes the framing waveform
-                // instead.
+                // Every pattern lane, valid included, takes its own LFSR, or
+                // a fixed word or its stream inverted. The framing waveform
+                // replaces one of them below.
                 def lfsrWord(lane: Int): UInt =
                   txLaneWord(lane, Reverse(txLfsrs(lane).io.out.asUInt)(31, 0))
                 for (lane <- 0 until numLanes) {
                   txWord.data(lane) := lfsrWord(lane)
                 }
-                txWord.valid := io.regs.txValid
+                txWord.valid := lfsrWord(PhyTest.validLane(numLanes))
                 txWord.track := lfsrWord(PhyTest.trackLane(numLanes))
+                txFramingOn := true.B
               }
               is(TestTarget.loopback) {
                 val lane = PhyTest.loopbackLane(numLanes)
@@ -1572,9 +1580,7 @@ class PhyTest(
         inputBufferAddrReg := (inputBufferAddrReg + 1.U) % txManualRepeatPeriod
         when(io.regs.txTestMode === TxTestMode.lfsr) {
           for (lane <- 0 until PhyTest.numTestLanes(numLanes)) {
-            if (lane != PhyTest.validLane(numLanes)) {
-              txLfsrs(lane).io.increment := true.B
-            }
+            txLfsrs(lane).io.increment := true.B
           }
         }
       }
@@ -1598,16 +1604,26 @@ class PhyTest(
     txWord.track := io.regs.txTrackWord
   }
 
-  // Valid also goes out on the lane `txValidLaneSel` names, in place of its
-  // own pattern. The displaced data is not sent anywhere (see
-  // `txValidLaneSel`).
-  for (lane <- 0 until numLanes) {
-    when(io.regs.txValidLaneSel === lane.U) {
-      txWord.data(lane) := txWord.valid
+  // The framing waveform goes out on the lane `txValidLaneSel` names, in
+  // place of that lane's own pattern. Codes past track name the valid lane,
+  // as on the RX.
+  val txValidSel = Mux(
+    io.regs.txValidLaneSel > Phy.trackValidLaneSel(numLanes).U,
+    Phy.defaultValidLaneSel(numLanes).U,
+    io.regs.txValidLaneSel
+  )
+  when(txFramingOn) {
+    for (lane <- 0 until numLanes) {
+      when(txValidSel === lane.U) {
+        txWord.data(lane) := io.regs.txValid
+      }
     }
-  }
-  when(io.regs.txValidLaneSel === Phy.trackValidLaneSel(numLanes).U) {
-    txWord.track := txWord.valid
+    when(txValidSel === Phy.defaultValidLaneSel(numLanes).U) {
+      txWord.valid := io.regs.txValid
+    }
+    when(txValidSel === Phy.trackValidLaneSel(numLanes).U) {
+      txWord.track := io.regs.txValid
+    }
   }
 
   // ERROR INJECTION
@@ -2090,90 +2106,84 @@ class PhyTest(
           rxErrorMask(PhyTest.LateFraming)(errIdx) :=
             word ^ validRefDelayed(io.regs.rxValid)
         }
-        if (lane == PhyTest.validLane(numLanes)) {
-          // The dedicated valid lane always carries the framing waveform,
-          // whether or not the partner also moved it onto another lane.
+        // Data, valid, track and loopback are scored against the LFSR at
+        // their own index, or against the framing waveform on the lane
+        // `rxValidLaneSel` names. The LFSR advances either way, so references
+        // stay in step across lanes and across a select change.
+        rxLfsrs(lane).io.increment := true.B
+        val state = rxLfsrs(lane).io.out.asUInt
+        val carriesValid =
+          if (lane <= PhyTest.trackLane(numLanes)) {
+            rxValidSel === lane.U
+          } else {
+            false.B
+          }
+        // What the partner's `txLaneFixed`/`txLaneInvert` made of this
+        // lane's stream, at each framing. A fixed word repeats every
+        // packet, so a UI's slip is a rotation of it, as for valid.
+        val fixed = io.regs.rxLaneFixed(lane)
+        val inverted = io.regs.rxLaneInvert(lane)
+        def expected(ref: UInt, fixedRef: UInt): UInt =
+          Mux(fixed, fixedRef, Mux(inverted, ~ref, ref))
+        // `rxAutoSeed`: the third packet loads the LFSR from the second
+        // and third, oldest UI in its top bit, advanced two packets to
+        // the next one. Instead of the step, so it can't move the state
+        // on.
+        val autoSeeding = io.regs.rxAutoSeed && !fixed && !carriesValid
+        val seedWindow = Cat(
+          word,
+          rxHistory(lane)(PhyTest.LfsrWidth - 1, Phy.SerdesRatio)
+        )
+        val seedStream = Mux(inverted, ~seedWindow, seedWindow)
+        when(
+          autoSeeding && rxHistoryFill === 2.U && seedStream =/= 0.U &&
+            !rxReset
+        ) {
+          rxLfsrs(lane).io.seed.valid := true.B
+          rxLfsrs(lane).io.seed.bits := PhyTest
+            .lfsrAdvance(Reverse(seedStream), 2 * Phy.SerdesRatio)
+            .asTypeOf(rxLfsrs(lane).io.seed.bits)
+          rxLfsrs(lane).io.increment := false.B
+        }
+        // Nothing to score against until then.
+        val unseeded = autoSeeding && rxHistoryFill =/= 3.U
+        when(carriesValid) {
           scoreAgainstValid(lane)
-        } else {
-          // Data, track, and loopback are scored against the LFSR at their
-          // own index, or against the framing waveform if the partner moved
-          // it onto this lane. The LFSR advances either way, so references
-          // stay in step across lanes and across a select change.
-          rxLfsrs(lane).io.increment := true.B
-          val state = rxLfsrs(lane).io.out.asUInt
-          val carriesValid =
-            if (lane <= PhyTest.trackLane(numLanes)) {
-              rxValidSel === lane.U
-            } else {
-              false.B
-            }
-          // What the partner's `txLaneFixed`/`txLaneInvert` made of this
-          // lane's stream, at each framing. A fixed word repeats every
-          // packet, so a UI's slip is a rotation of it, as for valid.
-          val fixed = io.regs.rxLaneFixed(lane)
-          val inverted = io.regs.rxLaneInvert(lane)
-          def expected(ref: UInt, fixedRef: UInt): UInt =
-            Mux(fixed, fixedRef, Mux(inverted, ~ref, ref))
-          // `rxAutoSeed`: the third packet loads the LFSR from the second
-          // and third, oldest UI in its top bit, advanced two packets to
-          // the next one. Instead of the step, so it can't move the state
-          // on.
-          val autoSeeding = io.regs.rxAutoSeed && !fixed && !carriesValid
-          val seedWindow = Cat(
-            word,
-            rxHistory(lane)(PhyTest.LfsrWidth - 1, Phy.SerdesRatio)
-          )
-          val seedStream = Mux(inverted, ~seedWindow, seedWindow)
-          when(
-            autoSeeding && rxHistoryFill === 2.U && seedStream =/= 0.U &&
-              !rxReset
-          ) {
-            rxLfsrs(lane).io.seed.valid := true.B
-            rxLfsrs(lane).io.seed.bits := PhyTest
-              .lfsrAdvance(Reverse(seedStream), 2 * Phy.SerdesRatio)
-              .asTypeOf(rxLfsrs(lane).io.seed.bits)
-            rxLfsrs(lane).io.increment := false.B
-          }
-          // Nothing to score against until then.
-          val unseeded = autoSeeding && rxHistoryFill =/= 3.U
-          when(carriesValid) {
-            scoreAgainstValid(lane)
-          }.otherwise {
-            rxErrorMask(PhyTest.NominalFraming)(lane) := Mux(
-              io.regs.rxSelfSync && !fixed,
-              Mux(
-                rxHistoryFull,
-                PhyTest.selfSyncErrors(
-                  word,
-                  rxHistory(lane),
-                  inverted
-                ),
-                0.U
+        }.otherwise {
+          rxErrorMask(PhyTest.NominalFraming)(lane) := Mux(
+            io.regs.rxSelfSync && !fixed,
+            Mux(
+              rxHistoryFull,
+              PhyTest.selfSyncErrors(
+                word,
+                rxHistory(lane),
+                inverted
               ),
-              Mux(
-                unseeded,
-                0.U,
-                word ^
-                  expected(refWord(state), io.regs.rxFixedWord)
-              )
-            )
-            rxErrorMask(PhyTest.EarlyFraming)(lane) := Mux(
+              0.U
+            ),
+            Mux(
               unseeded,
               0.U,
-              word ^ expected(
-                refWordAdvanced(state),
-                validRefAdvanced(io.regs.rxFixedWord)
-              )
+              word ^
+                expected(refWord(state), io.regs.rxFixedWord)
             )
-            rxErrorMask(PhyTest.LateFraming)(lane) := Mux(
-              unseeded,
-              0.U,
-              word ^ expected(
-                refWordDelayed(state),
-                validRefDelayed(io.regs.rxFixedWord)
-              )
+          )
+          rxErrorMask(PhyTest.EarlyFraming)(lane) := Mux(
+            unseeded,
+            0.U,
+            word ^ expected(
+              refWordAdvanced(state),
+              validRefAdvanced(io.regs.rxFixedWord)
             )
-          }
+          )
+          rxErrorMask(PhyTest.LateFraming)(lane) := Mux(
+            unseeded,
+            0.U,
+            word ^ expected(
+              refWordDelayed(state),
+              validRefDelayed(io.regs.rxFixedWord)
+            )
+          )
         }
       }
     }

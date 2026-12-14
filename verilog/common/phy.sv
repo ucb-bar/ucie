@@ -129,7 +129,7 @@ rxdata_tile rxtrk_tile(.intf(intf.rxtrk), .din(rxtrk_bump));
 endmodule
 
 module phy_tb;
-    // The delivered tiles send and receive in plain order, bit 0 first, so the
+    // The real tiles send and receive in plain order, bit 0 first, so the
     // digital PHY's shufflers reset to identity and the shims in `tx.sv` and
     // `rx.sv` cancel the model's serdes trees with `shuffle`.
     //

@@ -220,8 +220,6 @@ class PhyClkRstIO extends Bundle {
   val mainClkSel = Input(UInt(ClockingTile.mainClkSelWidth.W))
   val pll8En = Input(Bool())
   val pll12En = Input(Bool())
-  // The X2 multiplier, which makes the 16 GHz PLL8 X2 clock from PLL8.
-  val x2En = Input(Bool())
   // Each PLL's loop settings and RDAC code, and PLL8's coarse frequency code.
   val pll8Cfg = Input(new PllCfgIO)
   val pll12Cfg = Input(new PllCfgIO)
@@ -406,7 +404,7 @@ class Phy(
     extends RawModule {
   val io = IO(new PhyIO(numLanes))
 
-  // Single-ended clock bumps, each into a delivered clock receiver (ESD clamp
+  // Single-ended clock bumps, each into a clock receiver (ESD clamp
   // and receiver in one macro, not inverting). All four are the same cell; the
   // analog bypass clock is the high-speed one, and the other three run at
   // 1 GHz or less.
@@ -426,7 +424,6 @@ class Phy(
   clkTile.io.MainClkSel := io.clkRst.mainClkSel
   clkTile.io.Pll8En := io.clkRst.pll8En
   clkTile.io.Pll12En := io.clkRst.pll12En
-  clkTile.io.X2En := io.clkRst.x2En
   clkTile.io.Pll8Cfg := io.clkRst.pll8Cfg
   clkTile.io.Pll12Cfg := io.clkRst.pll12Cfg
   clkTile.io.Pll8Dcoarse := io.clkRst.pll8Dcoarse
@@ -434,7 +431,7 @@ class Phy(
   clkTile.io.TxClkPhase := io.clkRst.txClkPhase
   clkTile.io.PhyTestClkDiv := io.clkRst.phyTestClkDiv
   clkTile.io.PhyTestClkSrcSel := io.clkRst.phyTestClkSrcSel
-  // The tile pin keeps the IP's name; `clkEn` is the same enable.
+  // The tile pin keeps the cell's name; `clkEn` is the same enable.
   clkTile.io.ClkGateEn := io.clkRst.clkEn
   clkTile.io.ClkGateEdgeSel := io.clkRst.clkGateEdgeSel
   clkTile.io.TxClkGenRstb := io.clkRst.txClkGenRstb

@@ -1,4 +1,4 @@
-// Functional model of UCIE_RX_CJ/RX_CKP (forwarded-clock RX tile), for digital integration.
+// Functional model of RX_CKP (forwarded-clock RX tile), for digital integration.
 //
 // RX_CKP is the RX data tile RX_EDIT_DCC with one addition: the front end's single-ended output
 // (OUT, the same node that feeds the comparators through OUTN/OUTP) is buffered by two INV16
@@ -15,10 +15,10 @@
 // RES_ON bit is high (termination to VSS), else x, as in RX_EDIT_DCC.v.
 //
 // T_CKOUT default 19 ps: D2D_RX to the front end's output, measured on the post-layout RX lane
-// (TT 0.75 V 27C, 24 Gb/s PRBS31 from the TX through the channel). The path to
+// (typical corner, 24 Gb/s PRBS31 from the TX through the channel). The path to
 // CLK_OUT has the same number of stages after OUT as the path to OUTP. The CLK_OUT buffer itself
-// was not simulated, and its delay depends on the load on CLK_OUT. Other corners: SS 0.675 V
-// 125C 26 ps, SS -40C 29 ps, FF 0.825 V -40C 16 ps, FF 125C 17 ps.
+// was not simulated, and its delay depends on the load on CLK_OUT. Across corners it
+// ranges from about 16 to 29 ps.
 //
 // Needs RX_EDIT_DCC.v and, unless +define+RX_NO_DCC or +define+TRX_NO_DCC, dcc.v in the
 // compile list.
