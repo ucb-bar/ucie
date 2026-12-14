@@ -83,8 +83,8 @@ case class TwoDieBringup(
     // those samples; only the difference between the dies' phases moves them,
     // so one die's is enough. With none, REPAIRCLK runs on the 4 GT/s
     // entry's phase. The harness checks the margin either way.
-    repairPhaseA: Option[(Int, Int, Int)] = None,
-    repairPhaseB: Option[(Int, Int, Int)] = None,
+    repairClkPhaseA: Option[(Int, Int, Int)] = None,
+    repairClkPhaseB: Option[(Int, Int, Int)] = None,
     // Words of TileLink traffic each way per round, and rounds.
     trafficWords: Int = 8,
     trafficRounds: Int = 2,
@@ -490,12 +490,12 @@ always @(posedge TwoDieSimTop.harness.channelBtoA.sbRxClk) sb_clk_edges_ba++;
 `define PR_B TwoDieSimTop.harness.dieB_ucieTL.controller.ucieDigital_logicalPhy.mainbandRx.patternReader
 `define RESP_A `LTSM_A.mbInitSM.responder
 `define RESP_B `LTSM_B.mbInitSM.responder
-always @(`CLKREGS_A.repairPhase)
-  $display("  %0.3f us: A clock-detect phase %0d (req %0d, gating %0d, on TX clock %0d, ack %0d)", $realtime / 1e6,
-           `CLKREGS_A.repairPhase, `CLKREGS_A.repairReqSync, `CLKREGS_A.repairGating, `CLKREGS_A.repairApplied, `CLKREGS_A.repairAck);
-always @(`CLKREGS_B.repairPhase)
-  $display("  %0.3f us: B clock-detect phase %0d (req %0d, gating %0d, on TX clock %0d, ack %0d)", $realtime / 1e6,
-           `CLKREGS_B.repairPhase, `CLKREGS_B.repairReqSync, `CLKREGS_B.repairGating, `CLKREGS_B.repairApplied, `CLKREGS_B.repairAck);
+always @(`CLKREGS_A.repairState)
+  $display("  %0.3f us: A clock-detect state %0d (req %0d, gating %0d, on TX clock %0d, ack %0d)", $realtime / 1e6,
+           `CLKREGS_A.repairState, `CLKREGS_A.repairReqSync, `CLKREGS_A.repairGating, `CLKREGS_A.repairApplied, `CLKREGS_A.repairAck);
+always @(`CLKREGS_B.repairState)
+  $display("  %0.3f us: B clock-detect state %0d (req %0d, gating %0d, on TX clock %0d, ack %0d)", $realtime / 1e6,
+           `CLKREGS_B.repairState, `CLKREGS_B.repairReqSync, `CLKREGS_B.repairGating, `CLKREGS_B.repairApplied, `CLKREGS_B.repairAck);
 int pr_words_a = 0, pr_words_b = 0;
 always @(posedge `PR_A.clock) begin
   if (`PR_A.io_interfaceIo_req_valid) pr_words_a = 0;
@@ -792,7 +792,10 @@ begin : controller_two_die
   dieB.ctrl_full_rate = $fullRate;
 """)
     for (
-      (die, phase) <- Seq("A" -> cfg.repairPhaseA, "B" -> cfg.repairPhaseB);
+      (die, phase) <- Seq(
+        "A" -> cfg.repairClkPhaseA,
+        "B" -> cfg.repairClkPhaseB
+      );
       (coarse, taps, edge) <- phase
     )
       sb.append(s"""
@@ -1081,7 +1084,7 @@ object ControllerTwoDieSpec {
     TwoDieBringup(
       "train_with_die_B_clocks_on_die_A_s_REPAIRCLK_sampling_edges",
       dieBPhasePs = 50.0,
-      repairPhaseA = Some((0, 59, 1))
+      repairClkPhaseA = Some((0, 59, 1))
     ),
     // A quarter UI puts both dies' P clock samples 7.5 ps from an edge and
     // their track samples 17.5 ps from one. A's track samples move with A's
@@ -1091,8 +1094,8 @@ object ControllerTwoDieSpec {
     TwoDieBringup(
       "train_with_die_B_clocks_a_quarter_UI_behind",
       dieBPhasePs = 62.5,
-      repairPhaseA = Some((0, 56, 1)),
-      repairPhaseB = Some((0, 17, 1))
+      repairClkPhaseA = Some((0, 56, 1)),
+      repairClkPhaseB = Some((0, 17, 1))
     ),
     TwoDieBringup(
       "train_at_4_GT_s_with_the_hardware_tuner_capped",

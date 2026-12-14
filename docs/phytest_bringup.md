@@ -114,7 +114,7 @@ UCIe port has its own seven, PLLs included.
     TX period against the data. With a lag over half a period, 0 starts TxClkQ a lag behind TxClk
     and 1 a period minus the lag ahead of it. A gated clock's first edge has to sample a burst's
     first UI (section 8.2), which can take the setting the rule doesn't pick. The behavioral gate
-    has no races, so the tests and `test_gated_bursts` set it to 1 with the centred delay (step 5).
+    has no races, so the tests set it to 1 with the centred delay (step 5).
     On silicon, pick a delay code where the rule and the first edge agree.
 - **PHY test and sideband gates (`phyTestClkEn`, `sbClkEn`).** Safe to write at any time. A change
   takes effect 3–4 periods of that clock later, and only while it runs.
@@ -342,8 +342,10 @@ reset, because only they can corrupt state that outlives one word:
 
 | Registers | When to change them |
 |---|---|
-| `controllerSel`, `mainbandMode`, `sidebandMode` | Only with TileLink idle on both dies: no request outstanding and nothing in flight either way. Then run `reset_datapath` and turn `creditFlowEnable` off and on again, on both. They steer which queue the PHY end reads, and on the chip clock the TileLink handshake, credit return and buffer enqueue, with no synchronizer. A change on a packet-clock edge can leave a queue pointer half-updated, which `reset_datapath` repairs, or the credit counts off, which the `creditFlowEnable` cycle restarts from a full partner buffer. A change with traffic in flight can also lose a TileLink request or response, which only a chip reset clears: TileLink has no abort. |
+| `controllerSel`, `mainbandMode`, `sidebandMode` | Only with TileLink idle on both dies: no request outstanding and nothing in flight either way. Then run `reset_datapath` and turn `creditFlowEnable` off and on again, on both. They steer which queue the PHY end reads, and on the chip clock the TileLink handshake, credit return and buffer enqueue, with no synchronizer. A change on a packet-clock edge can leave a queue pointer half-updated, which `reset_datapath` repairs, or the credit counts off, which the `creditFlowEnable` cycle restarts from a full partner buffer. A change with traffic in flight can also lose a TileLink request or response, which only a chip reset clears: TileLink has no abort. Change `sidebandMode` only with the partner's sideband quiet too (its sideband tester idle, its UCIe controller in reset): entering `tl` releases the sideband TileLink receiver's reset, which must not happen while forwarded sideband clock edges arrive, and the receiver has to start at the partner's first bit. |
 | `TxClkGater` settings: `txClkPreamble`, `txClkPostamble`, `txIdlePackets`, `txClkParkAlternate` | Between runs (TX queue empty, no gap running), or reset the TX datapath after. They are read every packet, so a change mid-gap can give one wrong gap. |
+| `txTestMode`, `txValidLaneSel`, `txTrackClk`, `txTrackWord` | Between runs. Besides PhyTest's own words, they set what the track lane carries between words (the track clock word, or 0 while LFSR mode frames valid on track), which the TX divided clock reads with no synchronizer. A change mid-gap can give one wrong track word. |
+| `testTarget` | Between runs, then reset the TX datapath. With `mainbandMode` it arms the loopback lane's underflow flag, so a change mid-run can set that flag; the TX datapath reset clears it. |
 | `txClkP`, `txClkN`, `txClkDirect` | With the partner's `rxClkEn` = 0, or realign the partner's RX dividers after. A forwarded-clock word that changes mid-word can send the partner a runt. |
 | TX `Dctrl` (in `txctl_N_tile`) | Only with `clkEn` = 0. It moves the TX clock path, and a tile divider can lose a count. |
 | `txUiDelay_*`, `rxUiDelay_*`, shufflers, `sampleNegedge` | Any time. At most one word is wrong. Reset the FSMs before the next scored run. |
@@ -355,7 +357,12 @@ reset, because only they can corrupt state that outlives one word:
 | `UCIE_CLK_PHASE_FROM_TABLE` | Any time. Set under the table, the entry's phase is applied under the gate. |
 
 PhyTest's own settings (modes, seeds, thresholds, counts) are on the PHY test clock with PhyTest,
-so they need no crossing. They take effect on the next run or frame.
+so they need no crossing, except the four in the track row above. They take effect on the next run
+or frame.
+
+`UCIE_LAST_SEEN_TL_REQ`, a debug register, samples the chip clock's last TileLink request address
+every PHY test clock cycle with no synchronizer. Read it with TileLink traffic stopped: while
+requests flow, a read can mix two addresses.
 
 ### 1.6 Clock meters
 
@@ -1226,7 +1233,7 @@ On an error, the controller logs the training state. State codes are `LTSMState`
 
 Offsets are in the generated C header; section 4.0 gives widths and reset values for the registers
 the plan uses. Each register is documented at its declaration in `PhyTestRegsIO`
-(`scala/src/phytest/PhyTest.scala`) or `UcieTLRegsIO` (`scala/src/tilelink/TileLink.scala`).
+(`scala/src/phytest/PhyTest.scala`) or `UcieTLRegsIO` (`scala/src/tilelink/UcieTLRegs.scala`).
 
 ### 6.1 Lane numbering
 

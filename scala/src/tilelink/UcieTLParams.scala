@@ -1,0 +1,106 @@
+package edu.berkeley.cs.uciedigital.tilelink
+
+import chisel3._
+import edu.berkeley.cs.uciedigital.sideband.SidebandParams
+import chisel3.util._
+import freechips.rocketchip.subsystem.{PBUS, TLBusWrapperLocation}
+import org.chipsalliance.cde.config.{Parameters, Field}
+import org.chipsalliance.diplomacy.lazymodule._
+import freechips.rocketchip.util.AsyncQueueParams
+import freechips.rocketchip.diplomacy.BufferParams
+import testchipip.soc.{
+  ChipletLinkParams,
+  ChipletLinkWrapperInstantiationLike,
+  ChipletLinkWrapper,
+  OffchipSubsystemParams
+}
+
+case class UcieTLParams(
+    address: BigInt = 0x200000,
+    bufferDepthPerLane: Int = 11,
+    numLanes: Int = 16,
+    bitCounterWidth: Int = 64,
+    creditCounterSize: Int = 128,
+    creditRetThreshhold: Int = 31,
+    creditRetTimerWidth: Int = 7,
+    tlBufferDepth: Int = 63,
+    managerWhere: TLBusWrapperLocation = PBUS,
+    queueParams: AsyncQueueParams = AsyncQueueParams(depth = 32),
+    maxInflight: Int = 1,
+    clientIdBits: Int = 8,
+    includeDefaultModels: Boolean = false,
+    // Shortens the RESET and LinkError hold times, which every bring-up waits
+    // out in full. The 8 ms training timeout stays, as it only fires on a hang.
+    sim: Boolean = false,
+    // Keep Adapter and Logical PHY sideband timing identical. The defaults
+    // retain production timing.
+    sidebandParams: SidebandParams = SidebandParams(),
+    ucieRegsBaseAddress: BigInt = 0x40000,
+    // Frames the sideband TL receiver can hold before the digital domain has
+    // to drain them. Must be a power of two.
+    sbRxQueueDepth: Int = 4,
+    // UCIe interrupts out of UcieTL, in UcieRegTop's source order. Off by
+    // default. An SoC that turns it on connects `UcieTL.intNode`.
+    includeInterrupts: Boolean = false,
+    // Names the emitted module (see `moduleSuffix`). Instances with the same id
+    // share a SystemVerilog module. Give an instance its own id to harden it
+    // separately in physical design.
+    moduleId: Int = 0,
+    // Netlist for the PHY's lane clock distribution network: the behavioral
+    // model, or a physical network from physical design (see `ClkDistLayout`).
+    // A physical network is laid out for one instance, so give that instance
+    // its own `moduleId`.
+    clkDistLayout: edu.berkeley.cs.uciedigital.phy.macros.clocking.ClkDistLayout =
+      edu.berkeley.cs.uciedigital.phy.macros.clocking.ClkDistLayout.Behavioral,
+    // Queues between the manager port and the link logic: A channel in, D
+    // channel out. None by default. With them, every manager port signal is a
+    // queue register or feeds only one. Then an outside bus whose `ready`
+    // depends on `valid` in the same cycle (such as an arbiter in front of
+    // several links) cannot form a combinational loop through the link. A link
+    // hardened as its own block needs this at its boundary. Costs one cycle
+    // each way.
+    managerBuffer: BufferParams = BufferParams.none,
+    // Whether this link's tester has the TX data debug lane and its `txData`
+    // bump, which a chip with several links can keep to one of them. Without
+    // it the lane's registers stay in the map but read 0 and drop writes, so
+    // every link keeps one register layout.
+    hasTxDebugLane: Boolean = true
+) extends ChipletLinkParams
+    with ChipletLinkWrapperInstantiationLike {
+  def managerBusWhere = managerWhere
+  // `UcieChipletLink` hands the router no control node to attach; see there.
+  def controlManagerBusWhere = None
+
+  /** Suffix appended to the module names of this instance.
+    *
+    * Instances with the same parameters elaborate to the same hardware, so
+    * Chisel puts them in one dedup group (the proposed module name) and firtool
+    * emits one SystemVerilog module. That is right when they are hardened
+    * together. When physical design needs one module per instance (e.g.
+    * different orientations, hardened separately), different `moduleId`s split
+    * the groups and keep the hierarchies apart. Id 0 keeps the unsuffixed name.
+    */
+  def moduleSuffix: String = if (moduleId == 0) "" else s"_$moduleId"
+
+  // The sideband timing the controller is built with. 20 cycles matches the
+  // RESET hold main used for `sim`.
+  def controllerSidebandParams: SidebandParams =
+    if (sim)
+      sidebandParams.copy(
+        resetMinResidencyCycles = 20,
+        linkErrorMinResidencyCycles = 20
+      )
+    else sidebandParams
+  // Width of the credit fields carried alongside every framed TL packet.
+  def creditBits: Int = log2Up(tlBufferDepth + 1)
+  def instantiate(params: OffchipSubsystemParams, id: Int)(implicit
+      p: Parameters
+  ): ChipletLinkWrapper = LazyModule(new UcieChipletLink(this, params, id))
+  assert(isPow2(creditCounterSize), s"Credit counter size must be a power of 2")
+  assert(
+    tlBufferDepth < creditCounterSize / 2,
+    s"TL buffer depth must be less than half of max credits"
+  )
+}
+
+case object UcieTLKey extends Field[Option[Seq[UcieTLParams]]](None)
