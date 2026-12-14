@@ -403,10 +403,11 @@ object Codegen {
     * Chisel packs a bundle's first field into the most significant bits, so
     * these follow `ClkRateCfgIO`'s declaration order from the top: the TX
     * quadrature coarse phase, the global delay tap count, the TX gate edge
-    * select, the UCIe main clock select, TX division, then the PLL8, PLL12, and
-    * X2 multiplier enables in the three low bits.
+    * select, the UCIe main clock select, TX division, then the PLL8 and PLL12
+    * enables in the two low bits. The X2 multiplier has no enable: it runs
+    * whenever PLL8 does.
     */
-  val rateCfgTxClkDivLsb: Int = 3
+  val rateCfgTxClkDivLsb: Int = 2
   val rateCfgMainClkSelLsb: Int =
     rateCfgTxClkDivLsb + ClockingTile.txClkDivWidth
   val rateCfgClkGateEdgeSelLsb: Int =
@@ -1305,9 +1306,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * clocks divides stops that clock, behind its gate.
     *
     * Fields are packed as the bundle declares them, most significant first:
-    * UCIe main clock select, TX division, then the PLL8, PLL12, and X2
-    * multiplier enables. The entry's phase fields, above them, are left at
-    * zero; they apply only with `clkPhaseFromTable` (see
+    * UCIe main clock select, TX division, then the PLL8 and PLL12 enables
+    * (`pll_en` bit 1 PLL8, bit 0 PLL12). The entry's phase fields, above them,
+    * are left at zero; they apply only with `clkPhaseFromTable` (see
     * `set_rate_cfg_with_phase`).
     */
   def formatSetRateCfgFn(): String = {
@@ -1437,11 +1438,10 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * In manual mode each clock control is its own register and takes effect
     * when written. There is no apply, no rate table, no PLL kept on for a
     * divider, and no UCIe reset on the dividers. The UCIe controller's clock
-    * handshake comes from `manualClksReady`, `manualClksReadyFreqSel` and
-    * `manualClksUngated`. Software sequences each change: gate the clock,
-    * switch, wait for PLL lock, ungate. Entering or leaving manual mode changes
-    * no clock: the registers take what is already driven, and the FSM resumes
-    * from what software left.
+    * handshake comes from `manualClksReady` and `manualClksReadyFreqSel`.
+    * Software sequences each change: gate the clock, switch, wait for PLL lock,
+    * ungate. Entering or leaving manual mode changes no clock: the registers
+    * take what is already driven, and the FSM resumes from what software left.
     */
   def formatSetClkManualFn(): String = {
     val body = new StringBuilder
@@ -1468,7 +1468,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     body.append(
       formatWaitClkCfg(
         "apply_clk_cfg: the apply never finished; a PLL it waits on may " +
-          "not be locking (see clkMeter* and pllLockObserved)"
+          "not be running (see clkMeter*)"
       )
     )
     f.formatFn("apply_clk_cfg", body.toString)

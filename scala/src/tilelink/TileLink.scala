@@ -246,11 +246,6 @@ class UcieTLRegsIO(
   // TX or RX datapath reset.
   val txTestFifoUnderflow = Input(Bool())
   val rxTestFifoOverflow = Input(Bool())
-  // Sticky, on the RX divided clock: the UCIe controller's RX queue got a
-  // word it had no room for while the controller owned the lanes. The cause
-  // is a packet clock faster than the sideband clock that drains the queue.
-  // Cleared by the RX datapath reset.
-  val controllerRxFifoOverflow = Input(Bool())
   // The same for the TL path's RX queue, while `mainbandMode` is `tl`. The
   // cause is a packet clock faster than the chip clock that drains it.
   val tlRxFifoOverflow = Input(Bool())
@@ -340,7 +335,6 @@ class UcieClkRegs(
       val mainClkSel = Output(UInt(ClockingTile.mainClkSelWidth.W))
       val pll8En = Output(Bool())
       val pll12En = Output(Bool())
-      val x2En = Output(Bool())
       // Each PLL's loop settings and RDAC code, and PLL8's coarse frequency
       // code; see `pll8Cfg`. Each PLL's loop state comes back for reading.
       val pll8Cfg = Output(new PllCfgIO)
@@ -391,10 +385,9 @@ class UcieClkRegs(
       // `ucieRstReq`.
       val ucieRst = Output(Bool())
       // Clock status for the UCIe controller, on the chip clock: clocks up,
-      // the rate that status is for, and clocks ungated. See `clksReady`.
+      // and the rate that status is for. See `clksReady`.
       val clksReady = Output(Bool())
       val clksReadyFreqSel = Output(UInt(4.W))
-      val clksUngated = Output(Bool())
       // The clocks the meters below count, in `UcieClkRegs.meteredClocks`
       // order.
       val meterClocks =
@@ -418,7 +411,6 @@ class UcieClkRegs(
       mainClkSel,
       pll8En,
       pll12En,
-      x2En,
       txClkDiv,
       txClkPhase,
       phyTestClkDiv,
@@ -429,7 +421,6 @@ class UcieClkRegs(
     ) =
       (
         RegInit(3.U(ClockingTile.mainClkSelWidth.W)),
-        RegInit(false.B),
         RegInit(false.B),
         RegInit(false.B),
         RegInit(0.U(ClockingTile.txClkDivWidth.W)),
@@ -535,20 +526,6 @@ class UcieClkRegs(
         rate
       }
 
-    // Sticky per PLL, PLL8 in bit 0: the PLL lost lock while enabled, after
-    // having locked since it was last enabled. Written to zero to clear.
-    val pllLockLost = RegInit(VecInit(Seq.fill(2)(false.B)))
-    val pllLockedSinceEn = RegInit(VecInit(Seq.fill(2)(false.B)))
-    for ((en, i) <- Seq(io.pll8En, io.pll12En).zipWithIndex) {
-      when(!en) {
-        pllLockedSinceEn(i) := false.B
-      }.elsewhen(pllLockSync(i)) {
-        pllLockedSinceEn(i) := true.B
-      }
-      when(en && pllLockedSinceEn(i) && !pllLockSync(i)) {
-        pllLockLost(i) := true.B
-      }
-    }
     // Two more selects, held like the rest.
     val (sbClkDiv, sbClkBypassEn, rxClkFromTxQ) =
       (
@@ -624,8 +601,8 @@ class UcieClkRegs(
     val manualReq = RegInit(false.B)
     val manual = RegNext(manualReq, false.B)
     val enteringManual = manualReq && !manual
-    val (manualClksReady, manualClksReadyFreqSel, manualClksUngated) =
-      (RegInit(false.B), RegInit(0.U(4.W)), RegInit(false.B))
+    val (manualClksReady, manualClksReadyFreqSel) =
+      (RegInit(false.B), RegInit(0.U(4.W)))
 
     // The copy the tile runs on. The registers above hold what software
     // wrote. Nothing reaches the tile until an apply moves it here, which
@@ -642,8 +619,7 @@ class UcieClkRegs(
         _.mainClkSel -> 3.U,
         _.txClkDiv -> 0.U,
         _.pll8En -> false.B,
-        _.pll12En -> false.B,
-        _.x2En -> false.B
+        _.pll12En -> false.B
       )
     )
     // The PHY test and TX sideband divisions are not in the rate table, so they
@@ -680,7 +656,6 @@ class UcieClkRegs(
     pending.txClkDiv := Mux(freqSelAutoEn, applyEntry.txClkDiv, txClkDiv)
     pending.pll8En := Mux(freqSelAutoEn, applyEntry.pll8En, pll8En)
     pending.pll12En := Mux(freqSelAutoEn, applyEntry.pll12En, pll12En)
-    pending.x2En := Mux(freqSelAutoEn, applyEntry.x2En, x2En)
     // The phase too: the entry's with the table in charge of it, else the
     // direct registers (the delay line as a tap count, as the table keeps it)
     pending.txClkPhase := Mux(phaseFromTable, applyEntry.txClkPhase, txClkPhase)
@@ -901,8 +876,7 @@ class UcieClkRegs(
         _.mainClkSel,
         _.txClkDiv,
         _.pll8En,
-        _.pll12En,
-        _.x2En
+        _.pll12En
       )
       val phase = Seq[ClkRateCfgIO => Data](
         _.txClkPhase,
@@ -1113,18 +1087,14 @@ class UcieClkRegs(
     // one about the previous rate.
     //
     // A phase-only apply leaves it set: rate and lock do not change, and the
-    // TX gate shuts briefly, as when software drops `clkEn`. Only the ungated
-    // flag drops.
+    // TX gate shuts briefly, as when software drops `clkEn`.
     val clksStable = !(applyBusy && applyFull) &&
       (ungateSrc =/= ClkUngateSrc.pllLock || mainClkLocked)
     val rateLive = !freqSelAutoEn || liveIsSelected
-    val (fsmClksReady, fsmClksReadyFreqSel, fsmClksUngated) =
+    val (fsmClksReady, fsmClksReadyFreqSel) =
       (
         RegNext(clksStable && rateLive, false.B),
-        RegNext(freqSelSync, 0.U),
-        // Ungated is the same, less the rate, with no apply of any kind under
-        // way and with software's `clkEn` on.
-        RegNext(clksStable && !applyBusy && clkEn, false.B)
+        RegNext(freqSelSync, 0.U)
       )
 
     // Each output's FSM-mode value. The gates are software's enable, shut
@@ -1152,7 +1122,6 @@ class UcieClkRegs(
       txClkPhase := liveTxClkPhase
       clkPhaseSel := liveClkPhaseSel
       clkGateEdgeSel := liveClkGateEdgeSel
-      x2En := live.x2En
       pll8En := live.pll8En
       pll12En := live.pll12En
       pll8Cfg := livePll8Cfg
@@ -1169,7 +1138,6 @@ class UcieClkRegs(
       sbClkEn := fsmSbClkEn
       manualClksReady := fsmClksReady
       manualClksReadyFreqSel := fsmClksReadyFreqSel
-      manualClksUngated := fsmClksUngated
     }
     // In manual mode: the live copies follow the registers, so the FSM picks
     // up from them when it is handed back the outputs.
@@ -1182,7 +1150,6 @@ class UcieClkRegs(
       liveTxClkPhase := txClkPhase
       liveClkPhaseSel := clkPhaseSel
       liveClkGateEdgeSel := clkGateEdgeSel
-      live.x2En := x2En
       live.pll8En := pll8En
       live.pll12En := pll12En
       livePll8Cfg := pll8Cfg
@@ -1204,7 +1171,6 @@ class UcieClkRegs(
     io.mainClkSel := flop(Mux(manual, mainClkSel, live.mainClkSel), 3.U)
     io.pll8En := flop(Mux(manual, pll8En, live.pll8En), false.B)
     io.pll12En := flop(Mux(manual, pll12En, live.pll12En), false.B)
-    io.x2En := flop(Mux(manual, x2En, live.x2En), false.B)
     io.pll8Cfg := flop(
       Mux(manual, pll8Cfg, livePll8Cfg),
       ClockingTile.pllCfgReset(ClockingTile.pll8Settings)
@@ -1387,10 +1353,6 @@ class UcieClkRegs(
       Mux(manual, manualClksReadyFreqSel, fsmClksReadyFreqSel),
       0.U
     )
-    io.clksUngated := flop(
-      Mux(manual, manualClksUngated, fsmClksUngated),
-      false.B
-    )
 
     // Each PLL's loop state, through two flops per bit. The codes move while
     // the PLL runs, so a read can mix two consecutive values.
@@ -1413,7 +1375,6 @@ class UcieClkRegs(
         toRegFieldRw(mainClkSel, "mainClkSel"),
         toRegFieldRw(pll8En, "pll8En"),
         toRegFieldRw(pll12En, "pll12En"),
-        toRegFieldRw(x2En, "x2En"),
         toRegFieldRw(txClkDiv, "txClkDiv"),
         toRegFieldRw(txClkPhase, "txClkPhase"),
         toRegFieldRw(phyTestClkDiv, "phyTestClkDiv"),
@@ -1431,7 +1392,6 @@ class UcieClkRegs(
         toRegFieldRw(ungateSrc, "clkCfgUngateSrc"),
         toRegFieldRw(ungateDelay, "clkCfgUngateDelay"),
         toRegFieldRw(ungateReq, "clkCfgUngateReq"),
-        toRegFieldR(pllLockSync, "pllLockObserved"),
         toRegFieldRw(ucieRstReq, "ucieRst"),
         // Later additions, after the rest so that no earlier address moves.
         toRegFieldRw(phyTestClkSrcSel, "phyTestClkSrcSel"),
@@ -1444,12 +1404,10 @@ class UcieClkRegs(
         toRegFieldRw(gateSbOnApply, "clkCfgGateSb"),
         toRegFieldRw(manualReq, "clkManualEn"),
         toRegFieldRw(manualClksReady, "manualClksReady"),
-        toRegFieldRw(manualClksReadyFreqSel, "manualClksReadyFreqSel"),
-        toRegFieldRw(manualClksUngated, "manualClksUngated")
+        toRegFieldRw(manualClksReadyFreqSel, "manualClksReadyFreqSel")
       ) ++ UcieClkRegs.meteredClocks.zip(clkMeters).map { case (name, rate) =>
         toRegFieldR(rate, s"clkMeter$name")
       } ++ Seq(
-        toRegFieldRw(pllLockLost, "pllLockLost"),
         toRegFieldRw(clkGateEdgeSel, "clkGateEdgeSel"),
         toRegFieldRw(phaseAutoApply, "clkPhaseAutoApply")
       ) ++ Seq((pll8Cfg, "pll8"), (pll12Cfg, "pll12")).flatMap {
@@ -1577,7 +1535,6 @@ class ClkRateCfgIO extends Bundle {
   val txClkDiv = UInt(ClockingTile.txClkDivWidth.W)
   val pll8En = Bool()
   val pll12En = Bool()
-  val x2En = Bool()
 }
 
 object UcieClkRegs {
@@ -1694,6 +1651,12 @@ class UcieTLRegs(
   def toRegFieldR[T <: Data](r: T, name: String): RegField = {
     RegField.r(r.getWidth, r.asUInt, RegFieldDesc(name, ""))
   }
+
+  /** A slot kept so a per-lane array keeps one stride, for a field that lane
+    * does not have: it reads 0 and ignores writes, and nothing backs it.
+    */
+  def inertField(width: Int, name: String, why: String): RegField =
+    RegField(width, RegFieldDesc(name, why))
   val device = new SimpleDevice("ucie_control", Seq("ucbbar,ucie"))
   val node = TLRegisterNode(
     AddressSet.misaligned(params.address, UcieTLRegs.regionSize),
@@ -1996,8 +1959,6 @@ class UcieTLRegs(
         RegNext(RegNext(io.txTestFifoUnderflow, false.B), false.B)
       val rxTestFifoOverflow =
         RegNext(RegNext(io.rxTestFifoOverflow, false.B), false.B)
-      val controllerRxFifoOverflow =
-        RegNext(RegNext(io.controllerRxFifoOverflow, false.B), false.B)
       val tlRxFifoOverflow =
         RegNext(RegNext(io.tlRxFifoOverflow, false.B), false.B)
       val txLaneFixed = RegInit(0.U(io.test.txLaneFixed.getWidth.W))
@@ -2287,16 +2248,22 @@ class UcieTLRegs(
           toRegFieldRw(txctl(i).sample_negedge, s"txctl_${i}_sampleNegedge")
         )
       }) ++ (0 until params.numLanes + 5).flatMap((i: Int) => {
+        // The N clock bump has only its termination, no receiver, so of its
+        // entry only `resOn` does anything
+        val noRx = i == Phy.clkNLane(params.numLanes)
+        def rw[D <: Data](r: D, name: String): RegField =
+          if (noRx) inertField(r.getWidth, name, "N clock bump: no receiver")
+          else toRegFieldRw(r, name)
         Seq(
           toRegFieldRw(rxctl(i).tile.RES_ON, s"rxctl_${i}_resOn"),
-          toRegFieldRw(rxctl(i).tile.VREF, s"rxctl_${i}_vref")
+          rw(rxctl(i).tile.VREF, s"rxctl_${i}_vref")
         ) ++ (0 until 32).map((j: Int) =>
-          toRegFieldRw(rxctl(i).shuffler(j), s"rxctl_${i}_shuffler_$j")
+          rw(rxctl(i).shuffler(j), s"rxctl_${i}_shuffler_$j")
         ) ++ Seq(
-          toRegFieldRw(rxctl(i).sample_negedge, s"rxctl_${i}_sampleNegedge"),
+          rw(rxctl(i).sample_negedge, s"rxctl_${i}_sampleNegedge"),
           // Where `rxDelay` was, a field nothing read, so no RX address
           // moves.
-          toRegFieldRw(rxctl(i).tile.Dctrl, s"rxctl_${i}_dctrl")
+          rw(rxctl(i).tile.Dctrl, s"rxctl_${i}_dctrl")
         )
       }) ++ Seq(
         toRegFieldRw(debugTxTestMode, "debugTxTestMode"),
@@ -2407,7 +2374,6 @@ class UcieTLRegs(
         toRegFieldR(applyShift(io.test.rxErrRiseZero), "rxErrRiseZero"),
         toRegFieldR(applyShift(io.test.rxErrFallOne), "rxErrFallOne"),
         toRegFieldR(applyShift(io.test.rxErrFallZero), "rxErrFallZero"),
-        toRegFieldR(controllerRxFifoOverflow, "controllerRxFifoOverflow"),
         toRegFieldRw(txQueueLimit, "txQueueLimit"),
         // At the end, out of place, so that no register before them moves.
         toRegFieldRw(txClkParkAlternate, "txClkParkAlternate"),
@@ -2437,7 +2403,8 @@ class UcieTLRegs(
       ) ++ txDcc.zipWithIndex.map { case (d, i) =>
         toRegFieldRw(d, s"txDcc_$i")
       } ++ rxDcc.zipWithIndex.map { case (d, i) =>
-        toRegFieldRw(d, s"rxDcc_$i")
+        if (rxDccLanes.contains(i)) toRegFieldRw(d, s"rxDcc_$i")
+        else inertField(d.getWidth, s"rxDcc_$i", "no RX tile, so no corrector")
       } ++ (0 until numTxDcc).map(i =>
         toRegFieldR(dccResult(i), s"txDccResult_$i")
       ) ++ (0 until numRxctl).map(i =>
@@ -2921,7 +2888,6 @@ class UcieTL(
       phy.io.clkRst.rxDivClk
     )
     phy.io.clkRst.pll12En := clkRegs.module.io.pll12En
-    phy.io.clkRst.x2En := clkRegs.module.io.x2En
     phy.io.clkRst.pll8Cfg := clkRegs.module.io.pll8Cfg
     phy.io.clkRst.pll12Cfg := clkRegs.module.io.pll12Cfg
     phy.io.clkRst.pll8Dcoarse := clkRegs.module.io.pll8Dcoarse
@@ -3082,9 +3048,6 @@ class UcieTL(
     ) {
       PhyTest.overflowFlag(rxTestFifo.io.enq.ready)
     }
-
-    // The controller has no RX queue on rxDivClk, so this flag always reads 0.
-    regs.module.io.controllerRxFifoOverflow := false.B
 
     // The UCIe controller, on the TX sideband clock with its register block.
     val ucieDigital = controller.module
@@ -3638,15 +3601,17 @@ class UcieTL(
       txGater.io.clkP := testRegs.txClkP
       txGater.io.clkN := testRegs.txClkN
       // Between words: valid low, data lanes at zero, track as the path runs it.
+      // Valid is on track only in LFSR mode (`txValidLaneSel`).
       txGater.io.fill := 0.U.asTypeOf(txGater.io.fill)
       txGater.io.fill.track := Mux(
         txSelMbTl,
         "h55555555".U,
         Mux(
           testRegs.txTrackClk &&
-            testRegs.txValidLaneSel =/= Phy
-              .trackValidLaneSel(params.numLanes)
-              .U,
+            !(testRegs.txTestMode === TxTestMode.lfsr &&
+              testRegs.txValidLaneSel === Phy
+                .trackValidLaneSel(params.numLanes)
+                .U),
           testRegs.txTrackWord,
           0.U
         )

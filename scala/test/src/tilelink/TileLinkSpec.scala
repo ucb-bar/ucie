@@ -1470,7 +1470,7 @@ begin : clk_src_sel
   // The table has no PhyTest division, so PhyTest stays at PLL8 /8.
   `READ_UCIE(regDrv, `FREQ_SEL_OBSERVED, rate);
   rate = rate & 64'h7;
-  set_rate_cfg(rate, 64'h2, 64'h2, 64'h7);
+  set_rate_cfg(rate, 64'h2, 64'h2, 64'h3);
   set_freq_sel_auto(64'h1);
   clear_gaps();
   apply_clk_cfg();
@@ -1481,7 +1481,7 @@ begin : clk_src_sel
   // 6. An entry that switches off PLL12, under the sideband. The apply
   // finishes and PLL12 turns off, as the entry says, so the sideband stops.
   // Nothing touches the controller window meanwhile.
-  set_rate_cfg(rate, 64'h2, 64'h2, 64'h5);
+  set_rate_cfg(rate, 64'h2, 64'h2, 64'h2);
   clear_gaps();
   apply_clk_cfg();
   `EXPECT_UCIE_MSG(regDrv, `CLK_CFG_BUSY, 64'h0, "apply that switched off the sideband's PLL did not finish");
@@ -1491,7 +1491,7 @@ begin : clk_src_sel
     $fatal(1, "PLL12 stayed on against the rate table");
 
   // 7. PLL12 back on in the entry, which restarts the sideband.
-  set_rate_cfg(rate, 64'h2, 64'h2, 64'h7);
+  set_rate_cfg(rate, 64'h2, 64'h2, 64'h3);
   clear_gaps();
   apply_clk_cfg();
   wait_pll_lock();
@@ -1533,23 +1533,21 @@ end
 // division and the PLL under the main clock must not change. Each is checked
 // 1 ps after the change, so signals that change with it have settled.
 bit watch = 0;
-bit pll8_was = 0, pll12_was = 0, x2_was = 0;
+bit pll8_was = 0, pll12_was = 0;
 always @(`CLK_TILE.MainClkSel or `CLK_TILE.TxClkDiv) begin
   #1;
   if (watch && `CLK_TILE.ClkGateEn)
     $fatal(1, "the main clock select or TX division moved with the clock gate open");
 end
-always @(`CLK_TILE.Pll8En or `CLK_TILE.Pll12En or `CLK_TILE.X2En) begin
+always @(`CLK_TILE.Pll8En or `CLK_TILE.Pll12En) begin
   #1;
   if (watch && `CLK_TILE.ClkGateEn &&
       (`CLK_TILE.MainClkSel == 2'd0 && pll8_was != `CLK_TILE.Pll8En ||
        `CLK_TILE.MainClkSel == 2'd1 && pll12_was != `CLK_TILE.Pll12En ||
-       `CLK_TILE.MainClkSel == 2'd2 &&
-         (pll8_was != `CLK_TILE.Pll8En || x2_was != `CLK_TILE.X2En)))
+       `CLK_TILE.MainClkSel == 2'd2 && pll8_was != `CLK_TILE.Pll8En))
     $fatal(1, "the PLL under the main clock moved with the clock gate open");
   pll8_was = `CLK_TILE.Pll8En;
   pll12_was = `CLK_TILE.Pll12En;
-  x2_was = `CLK_TILE.X2En;
 end
 
 task clear_gaps;
@@ -1616,14 +1614,10 @@ task expect_tx_rate(input int src, input int mult, input int div, input string w
   end
 endtask
 
-// Both PLLs locked, as the clocking registers see it, then settled: the tile
-// ties lock high, so the register alone says nothing.
+// Both PLLs settled. The PLL cells have no lock output, so this waits out
+// the loops instead.
 task wait_pll_lock;
-  reg [63:0] lock;
   begin
-    lock = 0;
-    while (lock != 64'h3)
-      `READ_UCIE(regDrv, `PLL_LOCK_OBSERVED, lock);
     wait_pll_settle();
   end
 endtask
@@ -1770,7 +1764,6 @@ begin : phytest_latency
   check_meter("sideband", `CLK_METER_SB, 1638);
   check_meter("TX divided", `CLK_METER_TX_DIV, 1024);
   check_meter("RX divided", `CLK_METER_RX_DIV, 1024);
-  `EXPECT_UCIE(regDrv, `CONTROLLER_RX_FIFO_OVERFLOW, 64'h0);
 end
 """.trim,
     """
@@ -2997,7 +2990,6 @@ begin : pll_clocking
   `WRITE_UCIE(regDrv, `PLL12_EN, 64'h1);
   apply_clk_cfg();
   check_gate_shuts("Turning both PLL enables back on", 0, 0, fails);
-  `EXPECT_UCIE(regDrv, `PLL_LOCK_OBSERVED, 64'h3);
   `READ_UCIE(regDrv, `PCIE_EXT_CAP_ID, cap);
   `EXPECT_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
   wait_pll_settle();
@@ -3021,7 +3013,6 @@ begin : pll_clocking
     $display("FAIL: the PHY test gate opened less than a dwell after the retune");
     fails = fails + 1;
   end
-  `EXPECT_UCIE(regDrv, `PLL_LOCK_OBSERVED, 64'h3);
   `EXPECT_UCIE(regDrv, `TX_DATA_CHUNK_IN0, 64'hdeadbeef);
 
   // TX sideband clock onto PLL8 / 10. Changing the PLL is a change under the
@@ -3115,7 +3106,6 @@ class ClkEnTestDriver extends SVTestDriver {
     """
 begin : clk_en
   reg [63:0] cap;
-  reg [63:0] lock;
   real p;
   real t;
   integer e0;
@@ -3170,13 +3160,6 @@ begin : clk_en
   apply_clk_cfg();
   if (`CLOCKING_TILE.PhyTestClkEn !== 1'b0) begin
     $display("FAIL: the apply opened a gate software had shut");
-    fails = fails + 1;
-  end
-  lock = 0;
-  for (int i = 0; i < 1024 && !lock[0]; i++)
-    `READ_UCIE(regDrv, `PLL_LOCK_OBSERVED, lock);
-  if (!lock[0]) begin
-    $display("FAIL: PLL8 never reported lock");
     fails = fails + 1;
   end
   // Lock is tied high, so software waits out the loop itself.
@@ -3730,11 +3713,9 @@ begin : clk_manual
 
   // FSM mode: the PHY test clock onto PLL8 / 8, then PLL8's enable off. The
   // FSM passes the enable through, even with the divider on PLL8, and then
-  // back on. PLL12 and X2 on too, so the steps below have something to turn
-  // off.
+  // back on. PLL12 on too, so the steps below have something to turn off.
   `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
   `WRITE_UCIE(regDrv, `PLL12_EN, 64'h1);
-  `WRITE_UCIE(regDrv, `X2_EN, 64'h1);
   use_internal_clk(0, 4);
   `WRITE_UCIE(regDrv, `PLL8_EN, 64'h0);
   apply_clk_cfg();
@@ -3776,7 +3757,6 @@ begin : clk_manual
   want = clk_outs(); want.mainClkSel = 2'd1; step(`MAIN_CLK_SEL, 1, want, "mainClkSel", fails);
   want = clk_outs(); want.txClkDiv = 2'd2; step(`TX_CLK_DIV, 2, want, "txClkDiv", fails);
   want = clk_outs(); want.txClkPhase = 3'd3; step(`TX_CLK_PHASE, 3, want, "txClkPhase", fails);
-  want = clk_outs(); want.x2En = 1'b0; step(`X2_EN, 0, want, "x2En", fails);
   want = clk_outs(); want.pll12En = 1'b0; step(`PLL12_EN, 0, want, "pll12En", fails);
   want = clk_outs(); want.phyTestClkEn = 1'b0;
   step(`PHY_TEST_CLK_EN, 0, want, "phyTestClkEn", fails);
@@ -3875,7 +3855,6 @@ typedef struct packed {
   logic [1:0] mainClkSel;
   logic pll8En;
   logic pll12En;
-  logic x2En;
   logic [1:0] txClkDiv;
   logic [2:0] txClkPhase;
   logic [2:0] phyTestClkDiv;
@@ -3903,7 +3882,6 @@ function automatic clk_outs_t clk_outs();
   o.mainClkSel = `UCIE_CLK_REGS.io_mainClkSel;
   o.pll8En = `UCIE_CLK_REGS.io_pll8En;
   o.pll12En = `UCIE_CLK_REGS.io_pll12En;
-  o.x2En = `UCIE_CLK_REGS.io_x2En;
   o.txClkDiv = `UCIE_CLK_REGS.io_txClkDiv;
   o.txClkPhase = `UCIE_CLK_REGS.io_txClkPhase;
   o.phyTestClkDiv = `UCIE_CLK_REGS.io_phyTestClkDiv;
@@ -4031,7 +4009,8 @@ end
   * This checks the wiring: each lane's thermometer code reaches only that
   * lane's tile pins, reads back, and resets to zero. Each lane gets a different
   * tap count, so a code on the wrong lane shows. The P clock lane is an RX tile
-  * like the rest, delay line included; the N clock bump has none.
+  * like the rest, delay line included; the N clock bump has none, and its trim
+  * reads 0.
   */
 class RxDelayTestDriver extends SVTestDriver {
   setStimulus(
@@ -4053,7 +4032,7 @@ begin : rx_delay
   #10000;
   for (int l = 0; l < `RX_LANES; l++) begin
     `READ_UCIE(regDrv, `RXCTL + l * `RXCTL_WIDTH + `RXCTL_DCTRL_OFS, v);
-    if (v !== (64'h1 << lane_taps(l)) - 64'h1) begin
+    if (v !== (has_delay_line(l) ? (64'h1 << lane_taps(l)) - 64'h1 : 64'h0)) begin
       $display("FAIL: lane %0d's trim reads back %h", l, v);
       fails = fails + 1;
     end

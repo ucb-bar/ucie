@@ -220,8 +220,6 @@ class PhyClkRstIO extends Bundle {
   val mainClkSel = Input(UInt(ClockingTile.mainClkSelWidth.W))
   val pll8En = Input(Bool())
   val pll12En = Input(Bool())
-  // The X2 multiplier, which makes the 16 GHz PLL8 X2 clock from PLL8.
-  val x2En = Input(Bool())
   // Each PLL's loop settings and RDAC code, and PLL8's coarse frequency code.
   val pll8Cfg = Input(new PllCfgIO)
   val pll12Cfg = Input(new PllCfgIO)
@@ -426,7 +424,6 @@ class Phy(
   clkTile.io.MainClkSel := io.clkRst.mainClkSel
   clkTile.io.Pll8En := io.clkRst.pll8En
   clkTile.io.Pll12En := io.clkRst.pll12En
-  clkTile.io.X2En := io.clkRst.x2En
   clkTile.io.Pll8Cfg := io.clkRst.pll8Cfg
   clkTile.io.Pll12Cfg := io.clkRst.pll12Cfg
   clkTile.io.Pll8Dcoarse := io.clkRst.pll8Dcoarse

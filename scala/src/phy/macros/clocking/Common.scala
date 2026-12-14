@@ -144,15 +144,12 @@ class ClockingTileIO extends Bundle {
 
   /** Per-PLL enables. Either PLL can also feed the PHY test and TX sideband
     * dividers. Low sets the RDAC (`Dbias`) to zero, which turns the PLL off,
-    * and holds its digital loop in reset.
+    * and holds its digital loop in reset. The X2 multiplier in
+    * `main_clk_sel_core` has no enable and runs whenever PLL8 does, so turning
+    * PLL8 off is the only way to stop it.
     */
   val Pll8En = Input(Bool())
   val Pll12En = Input(Bool())
-
-  /** Drives nothing; kept for the register map. The X2 multiplier in
-    * `main_clk_sel_core` has no enable and runs whenever PLL8 does.
-    */
-  val X2En = Input(Bool())
 
   /** Per-PLL lock, tied high: the PLL cells have no lock output. So an apply
     * that waits on lock (`clkCfgUngateSrc` 0) opens the clock gate as soon as
@@ -286,9 +283,6 @@ class ClockingTileIO extends Bundle {
 class ClockingTile(implicit includeDefaultModels: Boolean = false)
     extends RawModule {
   val io = FlatIO(new ClockingTileIO)
-  // Drives no macro. Kept so the X2 enable is visible here, ready for a
-  // doubler that gets an enable.
-  dontTouch(io.X2En)
   // Drives nothing until `main_clk_sel_core` has a reset.
   dontTouch(io.TxClkGenRstb)
 
