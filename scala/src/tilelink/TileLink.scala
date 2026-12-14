@@ -34,18 +34,18 @@ import org.chipsalliance.diplomacy._
 import org.chipsalliance.diplomacy.lazymodule._
 import edu.berkeley.cs.uciedigital.phy.macros.{
   Dcc,
-  DccCalParams,
-  DccController,
-  DccMode,
-  DccPinsIO,
-  PadDriverCtlIO,
+  DccCalImpl,
+  DccCtlIO,
   RxDataLane,
   SbSerialIO,
   TxLaneCtlIO
 }
 import edu.berkeley.cs.uciedigital.phy.macros.clocking.{
   ClockingTile,
+  PhyPsijIO,
   PllCfgIO,
+  PsijPll,
+  PsijTracker,
   RstSync
 }
 import edu.berkeley.cs.uciedigital.utils.Sync3
@@ -113,7 +113,18 @@ case class UcieTLParams(
     // bump, which a chip with several links can keep to one of them. Without
     // it the lane's registers stay in the map but read 0 and drop writes, so
     // every link keeps one register layout.
-    hasTxDebugLane: Boolean = true
+    hasTxDebugLane: Boolean = true,
+    // The RX data lane whose delay line the PHY's PSIJ tracker drives, if it
+    // has one. A chip that wants one tracker builds it into a single link.
+    // Without it the tracker's registers read 0 and drop writes.
+    psijTrackerLane: Option[Int] = None,
+    // Whether the PHY has the PSIJ trainer PLL. Without it its registers read
+    // 0 and drop writes.
+    hasPsijPll: Boolean = false,
+    // Source of `dcc_cal`, the controller beside each lane tile: the public
+    // model, or the delivered controller from physical design (see
+    // `DccCalImpl`).
+    dccCalImpl: DccCalImpl = DccCalImpl.Model
 ) extends ChipletLinkParams
     with ChipletLinkWrapperInstantiationLike {
   def managerBusWhere = managerWhere
@@ -389,6 +400,8 @@ class UcieClkRegs(
       // order.
       val meterClocks =
         Input(Vec(UcieClkRegs.meteredClocks.length, Clock()))
+      // The PHY's PSIJ tracker and trainer PLL.
+      val psij = Flipped(new PhyPsijIO)
     })
 
     // Reset values describe a part that has been told nothing:
@@ -1171,6 +1184,69 @@ class UcieClkRegs(
       sync2(io.pll12CodeInt)
     )
 
+    // PSIJ TRACKER AND TRAINER PLL
+    //
+    // Settings and status of the PHY's PSIJ macros, in a block of their own
+    // after the rate table (`UcieClkRegs.psijBase`). Settings go to the macros
+    // straight from their registers. A link without a macro keeps its
+    // registers' slots and names, but they read 0 and drop writes, so every
+    // link has one register layout.
+    val hasTracker = params.psijTrackerLane.isDefined
+    val hasPll = params.hasPsijPll
+
+    // Tracker. It resets out of the loop, so its lane takes the lane's own
+    // delay register; `psijTrackerAutoEn` closes the loop. Its inputs have no
+    // synchronizers: change the gain, sign and delay code with the loop open
+    // or in reset. `psijTrackerRst` holds the code at 16; the UCIe reset holds
+    // it too. Both reach the cell through one flop, so its asynchronous reset
+    // never sees a glitch. Release it with the RX clock stopped.
+    val psijTrackerRst = RegInit(false.B)
+    val psijTrackerAutoEn = RegInit(false.B)
+    val psijTrackerGain =
+      RegInit(PsijTracker.defaultGain.U(PsijTracker.gainWidth.W))
+    val psijTrackerEarlyInvert = RegInit(false.B)
+    val psijTrackerDelay = RegInit(0.U(PsijTracker.delayTaps.W))
+    if (hasTracker) {
+      io.psij.tracker.rst := RegNext(ucieRstReq || psijTrackerRst, true.B)
+      io.psij.tracker.autoEn := psijTrackerAutoEn
+      io.psij.tracker.gain := psijTrackerGain
+      io.psij.tracker.earlyInvert := psijTrackerEarlyInvert
+      io.psij.tracker.delay := psijTrackerDelay
+    } else {
+      io.psij.tracker := 0.U.asTypeOf(io.psij.tracker)
+    }
+    val (psijTrackerCode, psijTrackerEarly) =
+      (sync2(io.psij.trackerStatus.code), sync2(io.psij.trackerStatus.early))
+
+    // Trainer PLL: an enable and loop settings as PLL8's, and the canceller's
+    // settings, all at the cell's preferred values out of reset. Change them
+    // with the PLL off, or as the canceller's settings allow. The status
+    // moves while the PLL runs, so a read can mix two values; `monHold`
+    // freezes the learned state for reading.
+    val psijPllEn = RegInit(false.B)
+    val psijPllCfg = RegInit(ClockingTile.pllCfgReset(ClockingTile.pll8Settings))
+    val psijPllDcoarse = RegInit(
+      ClockingTile.pll8Settings.dcoarse.U(ClockingTile.pllDcoarseWidth.W)
+    )
+    val psijPllCanceller = RegInit(PsijPll.cancellerReset)
+    // Clocks the TX data debug lane from the trainer PLL. Change it with the
+    // lane idle and reset the TX dividers after.
+    val txDebugClkFromPsijPll = RegInit(false.B)
+    if (hasPll) {
+      io.psij.pllEn := psijPllEn
+      io.psij.pllCfg := psijPllCfg
+      io.psij.pllDcoarse := psijPllDcoarse
+      io.psij.pllCanceller := psijPllCanceller
+      io.psij.txDebugClkFromPll := txDebugClkFromPsijPll
+    } else {
+      io.psij.pllEn := false.B
+      io.psij.pllCfg := 0.U.asTypeOf(io.psij.pllCfg)
+      io.psij.pllDcoarse := 0.U
+      io.psij.pllCanceller := 0.U.asTypeOf(io.psij.pllCanceller)
+      io.psij.txDebugClkFromPll := false.B
+    }
+    val psijPllStatus = io.psij.pllStatus
+
     val regmap: Seq[(Int, Seq[RegField])] = {
       val scalars = Seq(
         toRegFieldRw(mainClkSel, "mainClkSel"),
@@ -1243,11 +1319,66 @@ class UcieClkRegs(
           s"table starts at slot ${UcieClkRegs.rateCfgBase}; raise " +
           "`rateCfgBase` (and regenerate collateral) or drop a scalar."
       )
+      def tracker(f: RegField): RegField =
+        if (hasTracker) f else RegField.r(f.width, 0.U(f.width.W), f.desc.orNull)
+      def pll(f: RegField): RegField =
+        if (hasPll) f else RegField.r(f.width, 0.U(f.width.W), f.desc.orNull)
+      val (c, st) = (psijPllCanceller, psijPllStatus)
+      val psijFields = Seq(
+        toRegFieldRw(psijTrackerRst, "psijTrackerRst"),
+        toRegFieldRw(psijTrackerAutoEn, "psijTrackerAutoEn"),
+        toRegFieldRw(psijTrackerGain, "psijTrackerGain"),
+        toRegFieldRw(psijTrackerEarlyInvert, "psijTrackerEarlyInvert"),
+        toRegFieldRw(psijTrackerDelay, "psijTrackerDelay"),
+        toRegFieldR(psijTrackerCode, "psijTrackerCode"),
+        toRegFieldR(psijTrackerEarly, "psijTrackerEarly")
+      ).map(tracker) ++ (Seq(
+        toRegFieldRw(psijPllEn, "psijPllEn"),
+        toRegFieldRw(psijPllCfg.autoEn, "psijPllAutoEn"),
+        toRegFieldRw(psijPllCfg.kp, "psijPllKp"),
+        toRegFieldRw(psijPllCfg.ki, "psijPllKi"),
+        toRegFieldRw(psijPllCfg.codeInit, "psijPllCodeInit"),
+        toRegFieldRw(psijPllCfg.codeByp, "psijPllCodeByp"),
+        toRegFieldRw(psijPllCfg.dbias, "psijPllDbias"),
+        toRegFieldRw(psijPllDcoarse, "psijPllDcoarse"),
+        toRegFieldRw(txDebugClkFromPsijPll, "txDebugClkFromPsijPll")
+      ) ++ Seq(
+        toRegFieldRw(c.lmsEn, "psijPllLmsEn"),
+        toRegFieldRw(c.trnAuto, "psijPllTrnAuto"),
+        toRegFieldRw(c.w0Manual, "psijPllW0Manual"),
+        toRegFieldRw(c.trkEn, "psijPllTrkEn"),
+        toRegFieldRw(c.freeze, "psijPllFreeze"),
+        toRegFieldRw(c.phisSel, "psijPllPhisSel"),
+        toRegFieldRw(c.muSh0, "psijPllMuSh0"),
+        toRegFieldRw(c.muSh1, "psijPllMuSh1"),
+        toRegFieldRw(c.gearEn, "psijPllGearEn"),
+        toRegFieldRw(c.trkSel, "psijPllTrkSel"),
+        toRegFieldRw(c.listenSel, "psijPllListenSel"),
+        toRegFieldRw(c.thrK, "psijPllThrK"),
+        toRegFieldRw(c.monSel, "psijPllMonSel"),
+        toRegFieldRw(c.monHold, "psijPllMonHold"),
+        toRegFieldR(sync2(st.codeInt), "psijPllCodeInt"),
+        toRegFieldR(sync2(st.codeFrac), "psijPllCodeFrac"),
+        toRegFieldR(sync2(st.stage), "psijPllStage"),
+        toRegFieldR(sync2(st.u), "psijPllU"),
+        toRegFieldR(sync2(st.w0), "psijPllW0"),
+        toRegFieldR(sync2(st.a), "psijPllA"),
+        toRegFieldR(sync2(st.b), "psijPllB"),
+        toRegFieldR(sync2(st.mon), "psijPllMon")
+      )).map(pll)
+      require(
+        UcieClkRegs.psijBase >= UcieClkRegs.rateCfgBase + UcieClkRegs.rateCfgs &&
+          (UcieClkRegs.psijBase + psijFields.length) * 8 <= regionSize,
+        s"UcieClkRegs' ${psijFields.length} PSIJ registers at slot " +
+          s"${UcieClkRegs.psijBase} overlap the rate table or leave the block"
+      )
       scalars.zipWithIndex.map { case (f, i) => (i * 8) -> Seq(f) } ++
         (0 until UcieClkRegs.rateCfgs).map { r =>
           ((UcieClkRegs.rateCfgBase + r) * 8) -> Seq(
             toRegFieldRw(rateCfg(r), s"rateCfg_$r")
           )
+        } ++ psijFields.zipWithIndex.map { case (f, i) =>
+          ((UcieClkRegs.psijBase + i) * 8) -> Seq(f)
         }
     }
 
@@ -1359,6 +1490,11 @@ object UcieClkRegs {
     * Fixed, not counted, so adding a scalar does not move every table entry.
     */
   val rateCfgBase = 64
+
+  /** Which 8-byte slot the PSIJ tracker's and trainer PLL's registers start
+    * at, after the rate table.
+    */
+  val psijBase = 96
 
   /** Where this block sits above `UcieTLParams.address`, clear of the PhyTest
     * and controller register blocks below it.
@@ -1482,8 +1618,8 @@ class UcieTLRegs(
           w.shuffler(i) := i.U(5.W)
         }
         w.sample_negedge := false.B
-        // Driven by the DCC controller; see `dcc` below.
-        w.dcc := DccPinsIO.idle
+        // The corrector in bypass at code 0; see `dccTarget` below.
+        w.dcc := DccCtlIO.bypass
         w
       })))
       val rxctl = RegInit(VecInit(Seq.fill(params.numLanes + 5)({
@@ -1500,25 +1636,16 @@ class UcieTLRegs(
           w.shuffler(i) := i.U(5.W)
         }
         w.sample_negedge := false.B
-        // Driven by the DCC controller; see `dcc` below.
-        w.dcc := DccPinsIO.idle
+        w.dcc := DccCtlIO.bypass
         w
       })))
       // DEBUG CIRCUITRY
       // Everything below drives the tester's debug hardware rather than the
       // link: the observation bumps and the TX data debug lane.
       //
-      // Pad drivers for the observation bumps, `mux0` then `mux1`.
-      val debugDriverctl = RegInit(VecInit(Seq.fill(PhyTest.NumDebugDrivers)({
-        val w = Wire(new PadDriverCtlIO)
-        w.pu_ctl := 0.U
-        w.pd_ctl := 0.U
-        w.en := false.B
-        w.en_b := true.B
-        w
-      })))
       // What each observation bump watches, `mux0` then `mux1`: independent
-      // indices into `PhyTest.DebugMuxInputs`.
+      // indices into `PhyTest.DebugMuxInputs`. The bumps' drivers have no
+      // enable.
       val debugMuxSel = RegInit(
         VecInit(
           Seq.fill(PhyTest.NumDebugDrivers)(
@@ -1536,70 +1663,21 @@ class UcieTLRegs(
           w.shuffler(i) := i.U(5.W)
         }
         w.sample_negedge := false.B
-        w.dcc := DccPinsIO.idle
+        w.dcc := DccCtlIO.bypass
         w
       })
 
       // DUTY-CYCLE CORRECTORS
-      // Every TX and RX tile has one, the P forwarded-clock RX tile included.
-      // One `DccController` drives them all: open loop (each lane's
-      // `txDcc`/`rxDcc` register straight to its pins), or calibrating the
-      // lanes in the masks, once or continuously. `txDcc`, its results and
-      // `dccCalTxMask` are indexed like `txctl`, with the TX debug lane last;
-      // `rxDcc`, its results and `dccCalRxMask` like `rxctl` (the N clock
-      // bump's entries do nothing: it has no tile).
-      val numTxDcc = params.numLanes + 6
+      // Every TX and RX tile has one, the P forwarded-clock RX tile included,
+      // with its own controller beside it. Each lane's mode, band and code are
+      // the `dcc` field of its `txctl`/`rxctl` entry, the TX debug lane's of
+      // `debugTxctl`; they map as `txDcc_N` and `rxDcc_N`, indexed like
+      // `txctl` with the debug lane last, and like `rxctl`. The RDAC target is
+      // one register for every lane. The controllers run on this block's clock,
+      // so their status reads with no synchronizer, and their settings come
+      // straight from these flops.
+      val dccTarget = RegInit(Dcc.RdacMid.U(Dcc.RdacWidth.W))
       val numRxctl = params.numLanes + 5
-      val txDcc = RegInit(VecInit(Seq.fill(numTxDcc)(DccPinsIO.idle)))
-      val rxDcc = RegInit(VecInit(Seq.fill(numRxctl)(DccPinsIO.idle)))
-      val dccMode = RegInit(DccMode.OpenLoop.U(DccMode.Width.W))
-      // Load band for every corrector: 0 16 GHz, 1 12 GHz, 2 8 GHz, matching
-      // the main clock. Out of reset, PLL8.
-      val dccBand = RegInit(2.U(Dcc.BandWidth.W))
-      val dccCalParams = RegInit(DccCalParams.default)
-      val dccCalTxMask = RegInit(((BigInt(1) << numTxDcc) - 1).U(numTxDcc.W))
-      val dccCalRxMask = RegInit(((BigInt(1) << numRxctl) - 1).U(numRxctl.W))
-      val dccCalStart = Wire(DecoupledIO(UInt(1.W)))
-      dccCalStart.ready := true.B
-      // The controller's lanes: every TX tile in `txDcc` order, then the RX
-      // tiles in `rxctl` order. The PHY's RX lanes are clocked by the RX clock
-      // (group 1); the TX tiles, and the loopback receiver, which samples with
-      // a TX clock, by the TX clock (group 0).
-      val rxDccLanes =
-        (0 until Phy.numRxLanes(params.numLanes)) :+ (params.numLanes + 4)
-      val dcc = Module(
-        new DccController(
-          Seq.fill(numTxDcc)(0) ++ rxDccLanes.map(l =>
-            if (l == params.numLanes + 4) 0 else 1
-          )
-        )
-      )
-      dcc.io.mode := dccMode
-      dcc.io.start := dccCalStart.valid
-      dcc.io.laneMask := Cat(
-        VecInit(rxDccLanes.map(dccCalRxMask(_))).asUInt,
-        dccCalTxMask
-      )
-      dcc.io.params := dccCalParams
-      dcc.io.band := dccBand
-      dcc.io.openLoop := VecInit(txDcc ++ rxDccLanes.map(rxDcc(_)))
-      dcc.io.cmpQ := VecInit(
-        io.phy.txDccCmpQ ++
-          Seq(io.test.loopbackTxDccCmpQ, io.test.txDebugDccCmpQ) ++
-          io.phy.rxDccCmpQ :+ io.test.loopbackRxDccCmpQ
-      )
-      dcc.io.groupToggle := VecInit(io.phy.txDivToggle, io.phy.rxDivToggle)
-      def txDccPins(l: Int): DccPinsIO = dcc.io.pins(l)
-      def rxDccPins(l: Int): DccPinsIO =
-        dcc.io.pins(numTxDcc + rxDccLanes.indexOf(l))
-      // Each lane's result: code, RDAC, whether it has a calibration, and its
-      // comparator's live decision, synchronized.
-      def dccResult(i: Int): UInt = Cat(
-        dcc.io.resultCode(i).asUInt,
-        dcc.io.resultRdac(i),
-        dcc.io.calibrated(i),
-        dcc.io.cmpQSync(i)
-      )
 
       val debugTxTestMode = RegInit(TxTestMode.manual)
       val debugTxDataMode = RegInit(DataMode.finite)
@@ -1806,40 +1884,26 @@ class UcieTLRegs(
       // feature, so these go to PhyTest, not the PHY.
       io.test.txValidLaneSel := applyShift(txValidLaneSel)
       io.test.rxValidLaneSel := applyShift(rxValidLaneSel)
-      // Each lane's control, with its corrector's pins from the controller.
-      def withTxDcc(c: TxLaneDigitalCtlIO, l: Int): TxLaneDigitalCtlIO = {
-        val w = WireDefault(c)
-        w.dcc := txDccPins(l)
-        w
-      }
-      def withRxDcc(c: RxLaneDigitalCtlIO, l: Int): RxLaneDigitalCtlIO = {
-        val w = WireDefault(c)
-        w.dcc := (if (rxDccLanes.contains(l)) rxDccPins(l) else DccPinsIO.idle)
-        w
-      }
       io.phy.txctl := applyShift(
-        VecInit((0 until params.numLanes + 4).map(l => withTxDcc(txctl(l), l)))
+        VecInit((0 until params.numLanes + 4).map(txctl(_)))
       )
       io.phy.rxctl := applyShift(
-        VecInit((0 until params.numLanes + 4).map(l => withRxDcc(rxctl(l), l)))
+        VecInit((0 until params.numLanes + 4).map(rxctl(_)))
       )
+      io.phy.dccTarget := applyShift(dccTarget)
+      io.test.dccTarget := applyShift(dccTarget)
       io.phy.txUiDelay := applyShift(txUiDelay)
       io.phy.rxUiDelay := applyShift(rxUiDelay)
       io.test.rxUiDelay := applyShift(rxUiDelay)
       // The last lane control slot belongs to the tester's loopback pair, which
       // lives in PhyTest rather than in the PHY.
-      io.test.loopbackTxctl := applyShift(
-        withTxDcc(txctl(params.numLanes + 4), params.numLanes + 4)
-      )
-      io.test.loopbackRxctl := applyShift(
-        withRxDcc(rxctl(params.numLanes + 4), params.numLanes + 4)
-      )
+      io.test.loopbackTxctl := applyShift(txctl(params.numLanes + 4))
+      io.test.loopbackRxctl := applyShift(rxctl(params.numLanes + 4))
 
       // Debug circuitry: the observation bump drivers and the TX data debug
       // lane, all owned by PhyTest.
-      io.test.driverctl := applyShift(debugDriverctl)
       io.test.debugMuxSel := applyShift(debugMuxSel)
-      io.test.txctl := applyShift(withTxDcc(debugTxctl, params.numLanes + 5))
+      io.test.txctl := applyShift(debugTxctl)
       io.test.txDebugTestMode := applyShift(debugTxTestMode)
       io.test.txDebugDataMode := applyShift(debugTxDataMode)
       io.test.txDebugLfsrSeed := applyShift(debugTxLfsrSeed)
@@ -2005,8 +2069,6 @@ class UcieTLRegs(
         toRegFieldRw(debugTxPacketsToSend, "debugTxPacketsToSend")
       ).map(txDebugField) ++ (0 until 16).map((i: Int) => {
         txDebugField(toRegFieldRw(debugData(i), s"debugData_${i}"))
-      }) ++ (0 until debugDriverctl.length).map((i: Int) => {
-        toRegFieldRw(debugDriverctl(i), s"debugDriverctl_${i}")
       }) ++ (Seq(
         toRegFieldRw(debugTxctl.tile, s"debugTxctlTile")
       ) ++ (0 until 32).map((j: Int) =>
@@ -2120,29 +2182,37 @@ class UcieTLRegs(
         ),
         toRegFieldRw(rxAutoSeed, "rxAutoSeed"),
         toRegFieldR(tlRxFifoOverflow, "tlRxFifoOverflow"),
-        // The duty-cycle correctors.
-        toRegFieldRw(dccMode, "dccMode"),
-        toRegFieldRw(dccBand, "dccBand"),
-        toRegFieldRw(dccCalParams.search, "dccCalSearch"),
-        toRegFieldRw(dccCalParams.timing, "dccCalTiming"),
-        toRegFieldRw(dccCalTxMask, "dccCalTxMask"),
-        toRegFieldRw(dccCalRxMask, "dccCalRxMask"),
-        RegField.w(1, dccCalStart, RegFieldDesc("dccCalStart", "")),
-        toRegFieldR(dcc.io.busy, "dccCalBusy"),
-        toRegFieldR(dcc.io.lane, "dccCalLane"),
-        toRegFieldR(dcc.io.groupActive.asUInt, "dccClkActive")
-      ) ++ txDcc.zipWithIndex.map { case (d, i) =>
-        toRegFieldRw(d, s"txDcc_$i")
-      } ++ rxDcc.zipWithIndex.map { case (d, i) =>
-        toRegFieldRw(d, s"rxDcc_$i")
-      } ++ (0 until numTxDcc).map(i =>
-        toRegFieldR(dccResult(i), s"txDccResult_$i")
+        // The duty-cycle correctors: the target, each lane's settings, then
+        // each lane's status.
+        toRegFieldRw(dccTarget, "dccTarget")
+      ) ++ (0 until params.numLanes + 5).map(i =>
+        toRegFieldRw(txctl(i).dcc, s"txDcc_$i")
+      ) ++ Seq(
+        txDebugField(
+          toRegFieldRw(debugTxctl.dcc, s"txDcc_${params.numLanes + 5}")
+        )
+      ) ++ (0 until numRxctl).map(i =>
+        toRegFieldRw(rxctl(i).dcc, s"rxDcc_$i")
+      ) ++ (0 until params.numLanes + 4).map(i =>
+        toRegFieldR(applyShift(io.phy.txDcc(i)), s"txDccStatus_$i")
+      ) ++ Seq(
+        toRegFieldR(
+          applyShift(io.test.loopbackTxDcc),
+          s"txDccStatus_${params.numLanes + 4}"
+        ),
+        txDebugField(
+          toRegFieldR(
+            applyShift(io.test.txDebugDcc),
+            s"txDccStatus_${params.numLanes + 5}"
+          )
+        )
       ) ++ (0 until numRxctl).map(i =>
         toRegFieldR(
-          if (rxDccLanes.contains(i))
-            dccResult(numTxDcc + rxDccLanes.indexOf(i))
-          else 0.U(dccResult(0).getWidth.W),
-          s"rxDccResult_$i"
+          // The N clock bump has no tile, so its entry reads 0.
+          if (i < Phy.numRxLanes(params.numLanes)) applyShift(io.phy.rxDcc(i))
+          else if (i == params.numLanes + 4) applyShift(io.test.loopbackRxDcc)
+          else 0.U.asTypeOf(io.phy.rxDcc(0)),
+          s"rxDccStatus_$i"
         )
       ) ++ Seq(
         // The P clock lane's last two words and its pattern SRAM select;
@@ -2497,9 +2567,13 @@ class UcieTL(
 
     // PHY
     val phy = Module(
-      new Phy(params.numLanes, params.clkDistLayout)(
-        params.includeDefaultModels
-      )
+      new Phy(
+        params.numLanes,
+        params.clkDistLayout,
+        params.psijTrackerLane,
+        params.hasPsijPll,
+        params.dccCalImpl
+      )(params.includeDefaultModels)
     )
     io.phy <> phy.io.top
     // The UCIe reset, and only it: every UCIe clock domain resets on this,
@@ -2525,7 +2599,8 @@ class UcieTL(
           params.numLanes,
           params.bitCounterWidth,
           queueParams = params.queueParams,
-          hasTxDebugLane = params.hasTxDebugLane
+          hasTxDebugLane = params.hasTxDebugLane,
+          dccCalImpl = params.dccCalImpl
         )(params.includeDefaultModels)
       )
     }
@@ -2552,6 +2627,7 @@ class UcieTL(
     phy.io.clkRst.pll8Cfg := clkRegs.module.io.pll8Cfg
     phy.io.clkRst.pll12Cfg := clkRegs.module.io.pll12Cfg
     phy.io.clkRst.pll8Dcoarse := clkRegs.module.io.pll8Dcoarse
+    phy.io.clkRst.psij <> clkRegs.module.io.psij
     clkRegs.module.io.pll8CodeFull := phy.io.clkRst.pll8CodeFull
     clkRegs.module.io.pll8CodeInt := phy.io.clkRst.pll8CodeInt
     clkRegs.module.io.pll12CodeFull := phy.io.clkRst.pll12CodeFull

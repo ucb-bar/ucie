@@ -66,8 +66,9 @@ business.
 ### `models/circuit`
 
 The front end as it is built: the auto-zeroing switched-capacitor sampler out
-of switches, capacitors and inverters; the drivers as counts of unit segments,
-with the TX equalizer branch reaching the bump through its series capacitor;
+of switches, capacitors and inverters; the TX tile's driver as counts of unit
+segments, with its equalizer branch reaching the bump through its series
+capacitor, and the pad driver as its fixed impedance;
 the delay line and the distribution network with their white and flicker phase
 noise. Treat the current models as the floor of this level rather than the
 finished article -- `bbpll.vams` and `s2d.vams` are here too, and neither is
@@ -85,7 +86,7 @@ pins:
 | cell | pins |
 |---|---|
 | `tx_tile_driver` | `din`, `ENP`, `ENN`, `ENP_EQ`, `ENN_EQ`, `dout`, `vddq`, `vss` |
-| `pad_driver_cell` | `din`, `pu_ctl`, `pd_ctlb`, `en`, `enb`, `dout`, `vdd`, `vss` |
+| `pad_driver_cell` | `din`, `dout`, `vdd`, `vss` |
 | `termination` | `vin`, `en`, `zctl`, `vss` |
 | `rdac` | `out`, `sel`, `vdd`, `vss` |
 | `rx_afe` | `vref`, `din`, `a_en`, `a_pc`, `b_en`, `b_pc`, `sel_a`, `dout`, `vdd`, `vss` |
@@ -122,7 +123,7 @@ A bench wires two tiles together by handing the same `wire` to both, rather than
 by assigning one interface member to another.
 
 The blackbox shims (`TX_EDIT4_DCC`, `RX_EDIT_DCC`, `RX_CKP`,
-`sb_driver`) are
+`SIDEBAND_TX`, `High_Speed_Driver`) are
 the exception and cannot be fixed: their ports are `Bool()` on the Chisel side,
 so a design emitted from Chisel digitizes its bumps at the tile boundary no
 matter what. A full-stack AMS simulation therefore has an eye whose edge rate

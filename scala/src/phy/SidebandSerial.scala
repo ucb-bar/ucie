@@ -56,9 +56,10 @@ class SidebandSerialIO(packetBits: Int) extends Bundle {
   * Clocking matches
   * [[edu.berkeley.cs.uciedigital.sideband.SidebandLinkSerializer]] so that this
   * link and the real sideband are interchangeable on the wire: the serializer
-  * runs on the sideband TX clock, the forwarded clock is a gated copy of that
-  * clock produced through a 2:1 serializer, data is held for the full period,
-  * and the receiver samples on the falling edge, in the middle of the eye.
+  * runs on the sideband TX clock, the forwarded clock is a gated clock of the
+  * same rate produced through a 2:1 serializer, data is held for the full
+  * period, and the receiver samples on the falling edge, in the middle of the
+  * eye.
   * Packets cross into the TX clock through a queue, and received ones out of
   * the forwarded clock through another, so the rest of the link is on this
   * module's clock.
@@ -116,8 +117,8 @@ class SidebandSerial(packetBits: Int, rxQueueDepth: Int) extends Module {
       (clkEn, dataBit)
     }
 
-  // The `SbDriver` on each bump does the 2:1. The forwarded clock is a gated
-  // copy of the TX clock and data is held across the whole period, so the
+  // The `SbDriver` on each bump does the 2:1. The forwarded clock is high in
+  // the first half of each bit and data is held across the whole bit, so the
   // falling edge lands mid-bit at the receiver.
   io.sb.txData.clk := io.txClock
   io.sb.txData.d0 := txDataBit

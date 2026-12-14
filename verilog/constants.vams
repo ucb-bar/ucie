@@ -39,17 +39,8 @@
 `define DRIVER_R_OFF_SEGMENT 1000000
 
 // PAD DRIVER
-// Nominal pad driver output impedance (Ohms)
+// Pad driver output impedance (Ohms). The cell has no impedance control.
 `define PAD_DRIVER_R_OUT 50.0
-// Number of pad driver segments. Every one is code controlled, thermometer
-// coded on `pu_ctl` and `pd_ctlb`, so the reachable range is 0 to
-// `PAD_DRIVER_SEGMENTS` and an all-off code leaves the driver off.
-`define PAD_DRIVER_SEGMENTS 40
-// Segment count at which the driver hits `PAD_DRIVER_R_OUT`, picked near the
-// middle of that range so calibration has codes on both sides of nominal.
-`define PAD_DRIVER_NOMINAL_SEGMENTS 20
-// Resistance of a single pad driver segment (Ohms)
-`define PAD_DRIVER_R_SEGMENT (`PAD_DRIVER_NOMINAL_SEGMENTS * `PAD_DRIVER_R_OUT)
 
 // CLOCK_PATH
 // Clock period

@@ -343,17 +343,21 @@ ${
             "mux16to1.v",
             "pll8g_top.v",
             "pll12g_top.v",
+            "psij_tracker_top_split.v",
+            "psij_pll_top.v",
             "main_clk_sel_core.v",
             "global_delayline_gate.v",
             "global_delayline_v6.v",
             "phytest_div_core.v",
             "sb_div_core.v",
             "clock_receiver_v2.v",
-            "sb_receiver.v",
+            "sb_rx.v",
             "ucie_rst_sync.v",
             // The lane tiles' duty-cycle corrector, which the shims in
-            // `verilog/common` instantiate as the delivered models do.
-            "dcc.v"
+            // `verilog/common` instantiate as the delivered models do, and
+            // the controller beside each tile.
+            "dcc.v",
+            "dcc_cal.v"
           )
           // A renamed file leaves a dangling entry here that shows up only as
           // `*SE,FILEMIS` when a simulator runs, after compile, scalafmt and

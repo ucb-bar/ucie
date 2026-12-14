@@ -44,16 +44,14 @@ class RxDataLaneIO extends Bundle {
   val rst = Input(AsyncReset())
   val ctl = Input(new RxLaneCtlIO)
 
-  /** The tile's duty-cycle corrector. */
-  val dcc = Input(new DccPinsIO)
-
-  /** The corrector's comparator decision, asynchronous. */
-  val cmpQ = Output(Bool())
+  /** The controller of the tile's duty-cycle corrector. */
+  val dcc = new DccLaneIO
 }
 
 /** One UCIe RX data tile: termination, a front end with its own offset loop,
   * odd and even samplers on the two clock edges, and a 1:32 deserializer, on a
-  * clock through a local delay line and a duty-cycle corrector.
+  * clock through a local delay line and a duty-cycle corrector. The
+  * corrector's controller, `dccCal`, sits beside the tile.
   *
   * The tile hands over `O_ST5<k>`, the k-th rising-edge sample, and `E_ST5<k>`,
   * the k-th falling-edge one. Interleaving them gives the word in arrival
@@ -61,12 +59,13 @@ class RxDataLaneIO extends Bundle {
   * left reset and on the channel; the PHY's UI delays realign them. An odd
   * rotation swaps which edge carries the TX's even bits.
   */
-class RxDataLane(implicit includeDefaultModels: Boolean = false)
-    extends RawModule {
+class RxDataLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
+    includeDefaultModels: Boolean = false
+) extends RawModule {
   val io = IO(new RxDataLaneIO)
 
   val verilogBlackBox = Module(new VerilogRxDataLane)
-  RxDataLane.connect(io, verilogBlackBox.io)
+  RxDataLane.connect(io, verilogBlackBox.io, dccCalImpl)
 }
 
 object RxDataLane {
@@ -85,8 +84,12 @@ object RxDataLane {
   /** `VREF` out of reset: mid-scale. */
   val VrefMid = 1 << (VrefBits - 1)
 
-  /** Wires an RX tile's pins, data or clock lane, to the lane's bundle. */
-  def connect(io: RxDataLaneIO, bb: RxTilePins): Unit = {
+  /** Wires an RX tile's pins, data or clock lane, to the lane's bundle, and
+    * puts the corrector's controller beside the tile.
+    */
+  def connect(io: RxDataLaneIO, bb: RxTilePins, dccCalImpl: DccCalImpl)(
+      implicit includeDefaultModels: Boolean
+  ): Unit = {
     bb.D2D_RX := io.din
     bb.CLK_IN_RX := io.clk
     bb.RESET := io.rst
@@ -101,18 +104,7 @@ object RxDataLane {
     bb.RES_ON := io.ctl.RES_ON
     bb.VREF := io.ctl.VREF
 
-    val (enN, enPB, capSel) = Dcc.decode(io.dcc.code, io.dcc.band)
-    bb.en_n := enN
-    bb.en_p_b := enPB
-    bb.cap_sel := capSel
-    bb.cap_sel_b := ~capSel
-    bb.sense_en := io.dcc.senseEn
-    bb.sense_en_b := !io.dcc.senseEn
-    bb.rdac_code := io.dcc.rdac
-    bb.cmp_swap := io.dcc.swap
-    bb.cmp_swap_b := !io.dcc.swap
-    bb.cmp_clk := io.dcc.cmpClk
-    io.cmpQ := bb.cmp_q
+    DccCal.attach(io.dcc, bb, dccCalImpl)
   }
 }
 
@@ -173,12 +165,13 @@ class RxClkLaneIO extends RxDataLaneIO {
   * TX clock picked, the lane samples the forwarded clock as data, and software
   * can check from its words that a forwarded clock arrives at all.
   */
-class RxClkLane(implicit includeDefaultModels: Boolean = false)
-    extends RawModule {
+class RxClkLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
+    includeDefaultModels: Boolean = false
+) extends RawModule {
   val io = IO(new RxClkLaneIO)
 
   val verilogBlackBox = Module(new VerilogRxClkLane)
-  RxDataLane.connect(io, verilogBlackBox.io)
+  RxDataLane.connect(io, verilogBlackBox.io, dccCalImpl)
   io.clkout := verilogBlackBox.io.CLK_OUT
 }
 

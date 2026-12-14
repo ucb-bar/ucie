@@ -67,7 +67,8 @@ class SidebandLinkSerializer(val sbLinkW: Int, val msgW: Int) extends Module {
     numBeats := 2.U
   }
 
-  // One bit per cycle on d0 and d1. The forwarded clock is this clock, gated.
+  // One bit per cycle on d0 and d1. The forwarded clock is high in the first
+  // half of each enabled cycle and low in the second.
   val dataBit = Mux(outClkEn, packet(sbLinkW - 1, 0), 0.U)
 
   io.out.clk := clock

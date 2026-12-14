@@ -494,12 +494,9 @@ class PhyTestRegsIO(
 
   // DEBUG CIRCUITRY CONTROL
   // ===========================
-  // Pad driver control for the observation bumps, `mux0` then `mux1`. The TX
-  // data debug lane brings its own driver and takes its control from `txctl`
-  // instead.
-  val driverctl = Input(Vec(PhyTest.NumDebugDrivers, new PadDriverCtlIO))
   // What each observation bump watches, `mux0` then `mux1`: independent
-  // indices into `PhyTest.DebugMuxInputs`.
+  // indices into `PhyTest.DebugMuxInputs`. Their pad drivers have no enable,
+  // so a bump always drives what its mux picks.
   val debugMuxSel =
     Input(Vec(PhyTest.NumDebugDrivers, UInt(ClkMux.selWidth.W)))
   // The TX data debug lane and its pattern FSM. A tester built without the
@@ -522,12 +519,13 @@ class PhyTestRegsIO(
   // the same per-lane control as a mainband lane but never reaches a bump.
   val loopbackTxctl = Input(new TxLaneDigitalCtlIO)
   val loopbackRxctl = Input(new RxLaneDigitalCtlIO)
-  // The duty-cycle comparator decisions of the tester's three tiles, straight
-  // from the tiles: asynchronous. The TX debug lane's reads 0 on a link built
-  // without it.
-  val txDebugDccCmpQ = Output(Bool())
-  val loopbackTxDccCmpQ = Output(Bool())
-  val loopbackRxDccCmpQ = Output(Bool())
+  // The duty-cycle corrector controllers of the tester's three tiles: the RDAC
+  // code they calibrate to, and each one's status. The TX debug lane's status
+  // reads 0 on a link built without it.
+  val dccTarget = Input(UInt(Dcc.RdacWidth.W))
+  val txDebugDcc = Output(new DccStatusIO)
+  val loopbackTxDcc = Output(new DccStatusIO)
+  val loopbackRxDcc = Output(new DccStatusIO)
 
   // SIDEBAND CONTROL
   // ===========================
@@ -635,7 +633,7 @@ object PhyTest {
     "txDataLsb",
     "txClkDiv256",
     "rxClkDiv256",
-    "txClkQDiv256",
+    "psijPllDiv16",
     "phyTestClk"
   )
 
@@ -816,7 +814,9 @@ class PhyTest(
     queueParams: AsyncQueueParams = AsyncQueueParams(depth = 32),
     // Whether this tester has the TX data debug lane and its `txData` bump. A
     // chip that wants only one such lane builds it into a single link.
-    hasTxDebugLane: Boolean = true
+    hasTxDebugLane: Boolean = true,
+    // The source of `dcc_cal`, the controller beside each lane tile.
+    dccCalImpl: DccCalImpl = DccCalImpl.Model
 )(implicit includeDefaultModels: Boolean = false)
     extends Module
     with RequireAsyncReset {
@@ -826,7 +826,7 @@ class PhyTest(
 
   // Every register here resets asynchronously on its domain's reset, which
   // asserts with the UCIe reset and releases on the domain's clock. So the
-  // lanes, termination, AFE and pad controls behind this block hold their
+  // lanes, termination, AFE and corrector controls behind this block hold their
   // reset values from chip reset on, even before the PHY test clock starts.
   //
   // Software resets (FSM and counter strobes, and modes that hold an FSM) are
@@ -918,8 +918,20 @@ class PhyTest(
     val driver = Module(new PadDriver)
     driver.suggestName(s"mux${i}_driver")
     driver.io.din := muxOut.asBool
-    driver.io.ctl := io.regs.driverctl(i)
     debugBumps(i) := driver.io.dout
+  }
+
+  // The duty-cycle corrector controller of one of the tester's tiles, on this
+  // module's clock and reset, the PHY test clock's. Every tester lane runs on
+  // TxClk, so each takes the TX clock gate's flag. The TX data debug lane can
+  // run on the PSIJ trainer PLL instead, which no gate stops: the flag does
+  // not follow that clock, and mode 2 suits it.
+  def dccLane(dcc: DccLaneIO, ctl: DccCtlIO): Unit = {
+    dcc.clk := clock
+    dcc.rst := reset.asBool
+    dcc.ctl := ctl
+    dcc.target := io.regs.dccTarget
+    dcc.vinGated := io.debug.txDccVinGated
   }
 
   // A TX lane outside the PHY's lane clock distribution network: async queue
@@ -935,13 +947,13 @@ class PhyTest(
       clk: Clock,
       feeding: Bool
   ): (DecoupledIO[UInt], TxLane, Bool) = {
-    val lane = Module(new TxLane)
+    val lane = Module(new TxLane(dccCalImpl))
     lane.suggestName(name)
     // The tile's divider reset is active high, `txDividerRstb` active low.
     lane.io.rst := (!txDividerRstb.asBool).asAsyncReset
     lane.io.clk := clk
     lane.io.ctl := ctl.tile
-    lane.io.dcc := ctl.dcc
+    dccLane(lane.io.dcc, ctl.dcc)
 
     // Words are handed over on the TX divided clock, whose divider leaves
     // reset with the tile's, rather than on the tile's own divided clock.
@@ -989,6 +1001,11 @@ class PhyTest(
   // One TX lane on its own bump, fed by a cut-down copy of the mainband TX FSM
   // below. The pattern is the `txDebugData` registers or an LFSR. There is no
   // capture SRAM behind it, so the manual buffer is the registers themselves.
+  //
+  // On a PHY with the PSIJ trainer PLL, the lane can run on that PLL instead
+  // of TxClk (`txDebugClkFromPsijPll`). Its words still come on the TX divided
+  // clock, which is then unrelated to the lane's, so send one fixed word over
+  // and over (manual mode, repeat period 1).
   if (hasTxDebugLane) {
     val txDebugRst = io.regs.txDebugFsmRst || reset.asBool
     val txDebugState = softRegInit(txDebugRst)(TxTestState.idle)
@@ -1022,7 +1039,7 @@ class PhyTest(
       txTestLane("txdebug", io.regs.txctl, io.debug.testTxLaneClk(0), true.B)
     io.bumps.txData.get := txDebugLane.io.dout
     io.regs.txDebugUnderflow := txDebugUnderflow
-    io.regs.txDebugDccCmpQ := txDebugLane.io.cmpQ
+    io.regs.txDebugDcc := txDebugLane.io.dcc.status
     io.regs.txDebugState := txDebugState
     io.regs.txDebugPacketsEnqueued := txDebugPacketsEnqueued
 
@@ -1078,7 +1095,7 @@ class PhyTest(
     io.regs.txDebugState := TxTestState.idle
     io.regs.txDebugPacketsEnqueued := 0.U
     io.regs.txDebugUnderflow := false.B
-    io.regs.txDebugDccCmpQ := false.B
+    io.regs.txDebugDcc := 0.U.asTypeOf(io.regs.txDebugDcc)
   }
 
   // LOOPBACK LANE
@@ -1098,13 +1115,14 @@ class PhyTest(
       txLoopbackFeeding
     )
   io.regs.loopbackTxUnderflow := txLoopbackUnderflow
-  io.regs.loopbackTxDccCmpQ := txLoopbackLane.io.cmpQ
+  io.regs.loopbackTxDcc := txLoopbackLane.io.dcc.status
 
-  val rxLoopbackLane = Module(new RxDataLane)
+  val rxLoopbackLane = Module(new RxDataLane(dccCalImpl))
   rxLoopbackLane.suggestName("rxloopback")
   rxLoopbackLane.io.ctl := io.regs.loopbackRxctl.tile
-  rxLoopbackLane.io.dcc := io.regs.loopbackRxctl.dcc
-  io.regs.loopbackRxDccCmpQ := rxLoopbackLane.io.cmpQ
+  // On TxClk, like the tester's TX lanes, so it takes their flag.
+  dccLane(rxLoopbackLane.io.dcc, io.regs.loopbackRxctl.dcc)
+  io.regs.loopbackRxDcc := rxLoopbackLane.io.dcc.status
   rxLoopbackLane.io.din := txLoopbackLane.io.dout
   // Sampled with the clock that shifted the data out, the way a mainband RX
   // lane is sampled with the RX forwarded clock from the partner die's TX.
