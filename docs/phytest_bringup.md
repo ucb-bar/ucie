@@ -2,8 +2,7 @@
 
 This guide covers bringing up a UCIe link on silicon under PhyTest, the IP's built-in link tester.
 It is generic to the IP. Chip-specific details (base addresses, which bumps carry which clock, how
-software reaches the registers) live with the chip. For Iris, see `docs/ucie_bringup.md` in the
-Iris repository.
+software reaches the registers) live with the chip.
 
 **Conventions**
 - Register names follow the generated C header (`UCIE_...`). `GenUcieHeader` in
@@ -79,9 +78,9 @@ UCIe port has its own seven, PLLs included.
 - The PLLs have no lock output, so `ClockingTile` ties lock high: an apply waiting on lock ends
   at once. To wait for a PLL, see step 2.
 - Each PLL's loop settings (`kp`, `ki`, `code_init`, `code_byp`, `auto_en`), its RDAC code
-  (`Dbias`) and PLL8's `Dcoarse` have registers (section 4.0). They reset to placeholders until
-  the PLL designer gives nominal values: zero, with `Dbias` at mid-scale. `Dbias` = 0 leaves an
-  enabled PLL off.
+  (`Dbias`) and PLL8's `Dcoarse` have registers (section 4.0). They reset to the nominal
+  settings in `ClockingTile` (`pll8Settings`, `pll12Settings`). `Dbias` = 0 leaves an enabled PLL
+  off.
 - The RX gate cell must synchronize its enable, as its model does (below).
 - The PLL's digital loop reset comes from the chip clock. Check that the PLL synchronizes it to
   `refClk`.
@@ -92,7 +91,7 @@ UCIe port has its own seven, PLLs included.
   that matches TxClk's, at any lag. The main clock dividers keep running while the gate is shut, and every
   TX mux, divider and delay code is before it.
   - On silicon, a flop's clock-to-output plus the clock gate cell's setup must fit in one TX clock
-    period at the slowest corner. The cell designer's timing signs this off.
+    period at the slowest corner. The gate cell's timing signs this off.
 - **TX gate edge select (`clkGateEdgeSel`).** The TX gate's decision passes through flops on TxClk,
   and the TxClkQ side samples one of them. 0 picks the fourth flop, which changes as TxClk rises. 1
   picks the third flop through a latch open while TxClk is low, which has the same decision half a
@@ -546,8 +545,8 @@ The controller block hangs in the same cases, with the sideband clock.
 
 ### 4.0 The registers the plan uses
 
-Offsets are from the UCIe block's base (`UcieTLParams.address`; in Iris, `0x200000` for `c2c_ucie0`
-and `0x208000` for `c2c_ucie1`). Names are from `software/ucie.h`. Lane l of a per-lane register is
+Offsets are from the UCIe block's base (`UcieTLParams.address`). Names are from the generated header
+(Conventions). Lane l of a per-lane register is
 at its offset + l × its `_WIDTH`. **Reset** is the value after chip reset. **Strobe** means write 1
 for a one-cycle pulse. **RO** means read-only. **Bits** is the field width; a write keeps only the
 low bits, so a value too wide for its field wraps (64 in a 6-bit field is 0). Section 1.4 explains
@@ -581,9 +580,9 @@ reaches the clocking tile only at an apply (section 1.4).
 | `UCIE_CLK_METER_PHY_TEST`, `_SB`, `_TX_DIV`, `_RX_DIV` | `0x10100`–`0x10118` | 16 | RO | Cycles per `UCIE_CLK_METER_WINDOW_CYCLES` chip cycles (section 1.6). 0 means stopped. | 2, 3, 5 |
 | `UCIE_CLK_GATE_EDGE_SEL` | `0x10120` | 1 | 0 | Applied. TX gate edge select (section 1.2). | 5, 9 |
 | `UCIE_CLK_PHASE_AUTO_APPLY` | `0x10128` | 1 | 0 | 1: a phase or delay write applies itself (section 1.4). | 9 |
-| `UCIE_PLL8_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10130`–`0x10158` | 1, 16, 16, 8, 20, 9 | 0, 0, 0, 0, 0, `0x100` | Applied. PLL8's loop settings and RDAC code, to the cell's pins of the same names. Change them with the PLL off. | 2 |
-| `UCIE_PLL12_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10160`–`0x10188` | as PLL8 | as PLL8 | Applied. The same for PLL12. | 2 |
-| `UCIE_PLL8_DCOARSE` | `0x10190` | 6 | 0 | Applied. PLL8's coarse frequency code. | 2 |
+| `UCIE_PLL8_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10130`–`0x10158` | 1, 16, 16, 8, 20, 9 | 1, 8979, 1180, 72, `0x48000`, 374 | Applied. PLL8's loop settings and RDAC code, to the cell's pins of the same names. Change them with the PLL off. | 2 |
+| `UCIE_PLL12_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10160`–`0x10188` | as PLL8 | 1, 5734, 755, 72, `0x48000`, 374 | Applied. The same for PLL12. | 2 |
+| `UCIE_PLL8_DCOARSE` | `0x10190` | 6 | `0x3c` | Applied. PLL8's coarse frequency code. | 2 |
 | `UCIE_PLL8_CODE_FULL`, `_CODE_INT`, `UCIE_PLL12_CODE_FULL`, `_CODE_INT` | `0x10198`–`0x101B0` | 20, 8, 20, 8 | RO | Each PLL's loop state, from the cell. Sampled through two flops with no handshake, so a read can mix two consecutive values. | 2 |
 | `UCIE_CLK_CFG_GATE_DWELL` | `0x101B8` | 16 | 32 | Chip cycles an apply holds its gates shut before and after the switch (section 1.4). 0 acts as 1. | 2 |
 | `UCIE_RX_CLK_DETECT_STATUS` | `0x101C0` | 7 | RO | The controller's REPAIRCLK clock-detect switch: bit 0 its request, bit 1 the RX gate shut for it, bit 2 the RX clock on this die's TX clock for it, bit 3 the acknowledge, bit 4 the RX dividers held for it, bit 5 the TX gate shut for it, bit 6 the TX quadrature clock on REPAIRCLK's phase (section 8.5). | 12 |
@@ -680,8 +679,6 @@ forwarded clock. Step 12 hands the link to the controller.
   their field and then apply, which gates the TX clock. `set_global_delay(64)` sets every tap.
 - No helper changes `clkEn` or `rxClkEn` as a side effect, except `setup_ucie` and
   `setup_ucie_digital`, which leave both on.
-
-`software/phytest.h` in the Iris repository adds time-bounded waits and checks.
 
 ### Step 0: before power-on
 
@@ -811,7 +808,7 @@ set_global_delay(base, 0); // the same
 
 Two meter windows after the apply, check:
 - `UCIE_CLK_METER_TX_DIV` = f × `UCIE_CLK_METER_WINDOW_CYCLES` / f_chip, for packet clock f. That is
-  256 for 125 MHz at a 500 MHz chip clock (`pt_meter_mhz` in Iris's `phytest.h` computes it).
+  256 for 125 MHz at a 500 MHz chip clock.
 - In loopback, `UCIE_CLK_METER_RX_DIV` reads the same. 0 means no forwarded clock arrives (step 7's
   table).
 
@@ -935,8 +932,7 @@ lanes 0 to 17 (data, valid, track). Both FIFO flags are 0.
 
 **Prove the counters count** before trusting a clean result. In an infinite LFSR run, write
 `UCIE_TX_INJECT_LANE` = l and strobe `UCIE_TX_INJECT_ERROR`. Under `UCIE_RX_PAUSE_COUNTERS`, lane l
-must read exactly one nominal error and every other lane none. `phytest-loopback.c`'s error
-injection check does this on a data lane and on track. A lane index past the last lane uses up the
+must read exactly one nominal error and every other lane none. A lane index past the last lane uses up the
 strobe and flips nothing.
 
 **If the run isn't clean** (section 5 lists the indicators):
@@ -1032,8 +1028,7 @@ reg_write64(base + UCIE_SB_RX_POP, 1);
 ```
 
 With two dies, test both directions. The receiver holds four packets. A fifth before a pop is
-dropped and sets `UCIE_SB_RX_OVERFLOW`. `pt_sb_send` and `pt_sb_recv` in Iris's `phytest.h` do the
-same with time bounds.
+dropped and sets `UCIE_SB_RX_OVERFLOW`.
 
 | Symptom | Cause |
 |---|---|
@@ -1069,8 +1064,8 @@ Two packets of postamble deliver every burst at any RX word alignment of the beh
 three with the RX lanes on their backup handoff. The silicon tile may need more; on the bench, a
 postamble sweep finds the least it needs (section 8.2). One packet (the reset value) holds each
 burst's last word back until the next burst and loses the run's last, unless a 34 UI clock burst
-first lines the RX words up with the bursts (section 8.3). `test_gated_bursts` in
-`software/phytest-loopback.c` runs two at both park settings.
+first lines the RX words up with the bursts (section 8.3). TileLinkSpec's gated-burst
+program runs two at both park settings.
 
 | Symptom | Cause |
 |---|---|
@@ -1084,7 +1079,7 @@ first lines the RX words up with the bursts (section 8.3). `test_gated_bursts` i
 **This die's TX looped to its own RX:**
 
 ```c
-set_global_delay(base, trained_taps);   // the code step 9 found; 51 on the Iris harness
+set_global_delay(base, trained_taps);   // the code step 9 found
 setup_ucie_digital(base);   // prints, and gives up after 2^24 reads, if the link never comes up
 ```
 
@@ -1188,8 +1183,7 @@ words). To measure each direction on its own, by hand:
 Don't reset the RX dividers between 2 and 4 of this list. That moves the word boundary measured in 2.
 
 **Once it's up**, keep the packet clock at or below the chip clock (16 GT/s at 500 MHz): above it
-the chip-facing RX crossing loses words, and no register flags that (limitation 14). On Iris, `software/ucie-digital-loopback.c`
-then sends remote reads and writes through the router.
+the chip-facing RX crossing loses words, and no register flags that (limitation 14).
 
 On an error, the controller logs the training state. State codes are `LTSMState` in
 `scala/src/uciedigital/logphy/utils/Types.scala`.
@@ -1468,7 +1462,7 @@ it) has a duty-cycle corrector on its clock: an actuator, set by a signed code (
 duty cycle, negative lowers it), and a comparator that says whether the filtered clock is above or
 below an RDAC reference. The P clock lane's is on its deserializer's clock, not on the clock it
 taps. The N clock bump has no tile. One controller in `UcieTLRegs`, on the PHY test clock, drives
-them all (`scala/src/phy/macros/Dcc.scala`), with the designers' calibration algorithm.
+them all (`scala/src/phy/macros/Dcc.scala`).
 
 | Register | Fields | Notes |
 |---|---|---|
@@ -1501,7 +1495,7 @@ windows longer than one search (a few us).
 **Leaving.** Mode 0 returns every corrector to its open-loop register. Copy the results there first
 to keep them.
 
-The controller is checked against the delivered `dcc.v` model (`DccSpec`): every lane within one
+The controller is checked against the corrector's model, `dcc.v` (`DccSpec`): every lane within one
 actuator step of 50%, with comparator offsets of up to 4% of the supply, through clock stops, and
 tracking drift in continuous mode.
 
@@ -1546,12 +1540,12 @@ tracking drift in continuous mode.
     16 GT/s at a 500 MHz chip clock. `UCIE_TL_RX_FIFO_OVERFLOW` flags it.
 15. **The behavioral models** (`scala/resources/vsrc`) don't model analog behavior, wake-up after a
     clock restart, or lock loss. For eyes, vref or termination use `verilog/models` (see
-    `verilog/README.md`). The TX and RX lane tiles are the delivered models, so their word handoff
-    timing and latency match the circuit's (item 17).
+    `verilog/README.md`). The TX and RX lane tile models follow the circuit stage by stage, so their
+    word handoff timing and latency match the circuit's (item 17).
 16. **The UCIe controller's RX word alignment is measured with PhyTest.** `align_rx_words` needs
     the partner's TX sending PhyTest's LFSR run while it measures. Between two dies, the partner
     must run PhyTest at the same time (section 8.4).
-17. **Section 8's figures come from the delivered tile models** (`TX_EDIT4_DCC`, `RX_EDIT_DCC`),
+17. **Section 8's figures come from the tile models** (`TX_EDIT4_DCC`, `RX_EDIT_DCC`),
     which follow the schematic stage by stage. The RX tile hands a word to the RX queue 31 UI after
     the UI that ends it, as the structural tile (`verilog/common/rx.sv`) does. So a gated burst
     needs 32 to 62 UI of postamble, and one packet (the reset value) loses each run's last packet
@@ -1573,7 +1567,7 @@ tracking drift in continuous mode.
 
 ## 8. Latency, and the forwarded clock postamble
 
-Measured in simulation (TileLinkSpec's latency test). Setup: the delivered tile models
+Measured in simulation (TileLinkSpec's latency test). Setup: the tile models
 (limitation 17) at 16 GT/s, looped back with no channel delay; forwarded clock centred on the data
 (global delay 46 taps, `clkGateEdgeSel` = 1); gated bursts with no preamble, as in UCIe. The
 analog lanes add their own delays.
@@ -1670,9 +1664,8 @@ packet. A gap a multiple of 8 UI long, as UCIe asks, moves the boundary to 22, 1
 need more, so training with UCIe's gaps can't make one packet work. Two packets
 (`UCIE_TX_CLK_POSTAMBLE` = 32) cover every alignment, untrained. The forwarded clock still has to
 be centred (section 8.2). A clock that runs or parks for whole packets doesn't move the boundary,
-so ungating to reset the FSMs between runs is fine. `test_gated_bursts` in
-`software/phytest-loopback.c` does this at both park settings, and the Verilator tests check it on
-the silicon handoff timing, including that one packet loses the run's last packet.
+so ungating to reset the FSMs between runs is fine. The Verilator tests do this at
+both park settings and check it on the silicon handoff timing, including that one packet loses the run's last packet.
 
 **One packet, after a clock burst.** One packet of postamble delivers every burst once each burst
 starts where an RX word starts. Only forwarded clock edges move the RX word boundary, and an RX
@@ -1737,9 +1730,7 @@ measures the alignment:
 The partner's TX must send the run during the measurement; in loopback it is this die's own.
 Measure again after any RX divider reset, and after any gated gap whose edges aren't a whole word.
 
-Whole-UI lane-to-lane skew goes on top afterwards, per lane: up to 64 UI minus the alignment. On the
-Iris harness `align_rx_words` delays both links' RX lanes 20 UI (a frame offset of 12), and Iris's
-`ucie digital loopback test` trains and carries traffic on both.
+Whole-UI lane-to-lane skew goes on top afterwards, per lane: up to 64 UI minus the alignment.
 
 ### 8.5 Clock repair (MBINIT.REPAIRCLK)
 

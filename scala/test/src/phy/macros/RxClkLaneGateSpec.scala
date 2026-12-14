@@ -89,8 +89,8 @@ class RxClkLaneGateStimulus extends ExtModule {
   )
 }
 
-/** The delivered RX clock gate, `clk_sync_gate_rst`, which the lane clock
-  * network instantiates after the RX clock mux.
+/** The RX clock gate, `clk_sync_gate_rst`, which the lane clock network
+  * instantiates after the RX clock mux.
   */
 class ClkSyncGateRst extends BlackBox with HasBlackBoxResource {
   val io = IO(new Bundle {

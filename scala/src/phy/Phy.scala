@@ -404,7 +404,7 @@ class Phy(
     extends RawModule {
   val io = IO(new PhyIO(numLanes))
 
-  // Single-ended clock bumps, each into a delivered clock receiver (ESD clamp
+  // Single-ended clock bumps, each into a clock receiver (ESD clamp
   // and receiver in one macro, not inverting). All four are the same cell; the
   // analog bypass clock is the high-speed one, and the other three run at
   // 1 GHz or less.
@@ -431,7 +431,7 @@ class Phy(
   clkTile.io.TxClkPhase := io.clkRst.txClkPhase
   clkTile.io.PhyTestClkDiv := io.clkRst.phyTestClkDiv
   clkTile.io.PhyTestClkSrcSel := io.clkRst.phyTestClkSrcSel
-  // The tile pin keeps the IP's name; `clkEn` is the same enable.
+  // The tile pin keeps the cell's name; `clkEn` is the same enable.
   clkTile.io.ClkGateEn := io.clkRst.clkEn
   clkTile.io.ClkGateEdgeSel := io.clkRst.clkGateEdgeSel
   clkTile.io.TxClkGenRstb := io.clkRst.txClkGenRstb

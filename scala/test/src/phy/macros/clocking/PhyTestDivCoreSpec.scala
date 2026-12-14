@@ -7,7 +7,7 @@ import org.scalatest.funspec.AnyFunSpec
 
 import edu.berkeley.cs.uciedigital.Utils
 
-// Drives `phytest_div_core` and checks, against the delivered cell (Iris doc):
+// Drives `phytest_div_core` and checks, against the cell's behaviour:
 //   - every ratio from both PLLs (`sel[2]` 1, `sel[1:0]` 0 /6, 1 /8, 2 /15,
 //     3 /12), with its frequency and duty cycle at `PhyTestClk` (inverted:
 //     /15 60 %, the others 50 %), and an 800 MHz `clk_bypass` (`sel[2]` 0);
@@ -253,7 +253,7 @@ class PhyTestDivCoreSpec extends AnyFunSpec {
   implicit val p: Parameters = Parameters.empty
 
   describe("phytest_div_core") {
-    it("should divide, gate and reset as the delivered cell using Verilator") {
+    it("should divide, gate and reset as the cell does using Verilator") {
       Utils.simulate(
         new PhyTestDivCoreHarness,
         Utils.writeVerilatorSimScript,

@@ -1,4 +1,4 @@
-// Functional model of UCIE_TX_CJ/TX_EDIT4_DCC (32:1 serializing D2D transmitter), for digital
+// Functional model of TX_EDIT4_DCC (32:1 serializing D2D transmitter), for digital
 // integration. It follows the schematic stage by stage, so the bit order, the clock edges and the
 // frame alignment come out as in the circuit; analog behaviour (swing, equalization, jitter, duty
 // cycle) is not modelled. The supplies VDD, VDDQ and VSS are not ports here. Pins that exist only
@@ -25,10 +25,9 @@
 // out with +define+TX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
 //
-// This copy differs from the delivered model only in: the comment text above (no library paths),
-// the delays rounded, a two-state pad under Verilator, and the latches' @* written out as lists (with timing on, an
-// @* around a delay runs in Verilator as a loop that never waits). Keep in step with the
-// delivered model.
+// The delays are rounded. Under Verilator the pad is two-state, and the latches' @* are written
+// out as lists (with timing on, an @* around a delay runs in Verilator as a loop that never
+// waits).
 
 `timescale 1ps/1fs
 

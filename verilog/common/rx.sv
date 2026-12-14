@@ -22,7 +22,7 @@ module rx_res_on (
   end
 endmodule
 
-// The front end's own sampler handover, which the delivered tiles run
+// The front end's own sampler handover, which the real tiles run
 // internally: the same sequence as `phy_tb`'s, A then B, each live for a
 // stretch with both on across the handover.
 module rx_afe_sequencer (
@@ -60,15 +60,15 @@ module rx_afe_sequencer (
   end
 endmodule
 
-// The RX data tile. The delivered tile hands over `O_ST5[k]` and `E_ST5[k]`,
+// The RX data tile. The real tile hands over `O_ST5[k]` and `E_ST5[k]`,
 // bits 2k and 2k+1 of the word in arrival order. `rxdata_tile` deserializes
 // through a bit-reversing tree, so the shim puts its word back in arrival
 // order with `shuffle`. `CLK16` is the tree's divided clock; the word changes
 // on its falling edge, as the tile's does.
 //
 // `VREF` sets the reference the front end slices against, mid-scale at 128.
-// The duty-cycle corrector is the delivered `dcc` model, on the clock ahead
-// of the tile as in the delivered tile model. It passes the clock unchanged and gives
+// The duty-cycle corrector is the `dcc` model, on the clock ahead of the
+// tile as in the tile model. It passes the clock unchanged and gives
 // `cmp_q` for the calibration controller.
 module RX_EDIT_DCC (
   input D2D_RX,
@@ -282,7 +282,7 @@ endinterface
 // does; `CLK_TREE_DELAY_MU` and `CLK_TREE_DELAY_SIGMA` are the arm's, so they
 // follow whatever distribution network the clock actually comes through. The
 // lane's delay line sits on the clock, between the tree and the deserializer,
-// as on the delivered tile, and trims what the replica and the arm do not
+// as on the real tile, and trims what the replica and the arm do not
 // match.
 module rxdata_tile #(
     parameter real CLK_TREE_DELAY_MU = `CLK_DIST_DELAY_MU,
@@ -485,7 +485,7 @@ endinterface
 // bits, i.e. for 32 bits `dout[0]` is UI 0, `dout[1]` is UI 16, `dout[2]` is
 // UI 8, and so on rather than `dout[t]` being UI `t`. A `tree_ser` on the far
 // end reverses the same way, so the two cancel bit for bit once the word
-// boundaries line up. The delivered tile hands over its word in arrival order,
+// boundaries line up. The real tile hands over its word in arrival order,
 // so the `RX_EDIT_DCC` shim undoes the tree with `shuffle`.
 //
 // One consequence: which `2**STAGES` UI of the stream land in one word is set

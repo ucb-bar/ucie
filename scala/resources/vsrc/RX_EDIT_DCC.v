@@ -1,4 +1,4 @@
-// Functional model of UCIE_RX_CJ/RX_EDIT_DCC (1:32 deserializing D2D receiver), for digital
+// Functional model of RX_EDIT_DCC (1:32 deserializing D2D receiver), for digital
 // integration. It follows the schematic stage by stage, so the bit order, the clock edges and the
 // frame alignment come out as in the circuit; analog behaviour (termination, offset loop, VREF DACs,
 // sensitivity, jitter) is not modelled. The supplies VDD and VSS are not ports here. Pins that exist
@@ -27,12 +27,11 @@
 // out with +define+RX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
 //
-// This copy differs from the delivered model only in: the comment text above (no library paths
-// or cell names), the delays rounded, a two-state pad under Verilator, the input latch's @* written out as a list
-// (with timing on, Verilator runs an @* around a delay as a loop that never waits), and the
-// comparators' aperture watching the level they compare (din) rather than the pad, so a
-// terminated lane tri-stated at 0 is no change, and +define+RX_APERTURE_RANDOM (below). Keep in
-// step with the delivered model.
+// The delays are rounded. Under Verilator the pad is two-state, and the input latch's @* is
+// written out as a list (with timing on, Verilator runs an @* around a delay as a loop that
+// never waits). The comparators' aperture watches the level they compare (din) rather than the
+// pad, so a terminated lane tri-stated at 0 is no change. See also +define+RX_APERTURE_RANDOM
+// (below).
 
 `timescale 1ps/1fs
 

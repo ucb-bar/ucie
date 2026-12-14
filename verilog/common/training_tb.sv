@@ -161,7 +161,7 @@ module training_tb;
 
     // AFE HANDOVER
     // The two halves of each receiving front end take turns, which is the
-    // sequence the delivered tile runs itself (`rx_afe_sequencer` in `rx.sv`). Both levels need it: at the
+    // sequence the real tile runs itself (`rx_afe_sequencer` in `rx.sv`). Both levels need it: at the
     // circuit level a half that is left evaluating leaks its sampling capacitor
     // away, and at the eye level a lane that is never handed a live half holds
     // its last decision forever.

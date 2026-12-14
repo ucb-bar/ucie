@@ -20,7 +20,7 @@ want a bench's waveforms in SimVision.
   ships a `spectre` without one:
 
   ```bash
-  export PATH=/tools/cadence/SPECTRE/SPECTRE251/bin:$PATH
+  export PATH=<spectre install>/bin:$PATH
   ```
 
 ## Running a bench

@@ -65,8 +65,8 @@ object Utils {
       .withDisableFatalExitOnWarnings(true)
       .withTiming(Some(CompilationSettings.Timing.TimingEnabled))
 
-  /** For a design with a delivered lane tile, whose model has delays: Verilator
-    * 5 rejects them unless timing is on.
+  /** For a design with a lane tile, whose model has delays: Verilator 5 rejects
+    * them unless timing is on.
     */
   val timedVerilatorSettings =
     quietVerilatorSettings.withTiming(
@@ -352,7 +352,7 @@ ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
             "sb_receiver.v",
             "ucie_rst_sync.v",
             // The lane tiles' duty-cycle corrector, which the shims in
-            // `verilog/common` instantiate as the delivered models do.
+            // `verilog/common` instantiate as the tile models do.
             "dcc.v"
           )
           // A renamed file leaves a dangling entry here that shows up only as

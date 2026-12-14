@@ -553,8 +553,8 @@ class UcieClkRegs(
 
     // Each PLL's digital loop settings and RDAC code, and PLL8's coarse
     // frequency code. Applied, like the PLL enables, so settings and enable
-    // can move together. They reset to placeholders until the PLL designer
-    // gives nominal values. A change under a running PLL can unlock it while
+    // can move together. They reset to the nominal settings in
+    // `ClockingTile`. A change under a running PLL can unlock it while
     // the clocks it feeds keep running, so change them with the PLL off.
     val pll8Cfg = RegInit(ClockingTile.pllCfgReset(ClockingTile.pll8Settings))
     val pll12Cfg =
@@ -2807,9 +2807,9 @@ class UcieTL(
   //
   // The source shrinker keeps the fixer small. The fixer keeps a flight bit
   // per source ID it sees. A fragmenter in front of the port presents every
-  // bus source ID times its fragments as one in-order client. Behind Iris's
-  // control bus fragmenter that was 20112 flight bits, 11% of the cells of
-  // its two links. Behind the shrinker the fixer tracks `UcieTL.regsInFlight`
+  // bus source ID times its fragments as one in-order client. Behind a
+  // control bus fragmenter that can be tens of thousands of flight bits.
+  // Behind the shrinker the fixer tracks `UcieTL.regsInFlight`
   // IDs. It still sends requests to one block back to back, and holds a
   // request to another block until every response is in.
   private val regXbar = TLXbar()

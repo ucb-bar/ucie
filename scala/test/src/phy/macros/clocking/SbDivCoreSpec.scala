@@ -7,7 +7,7 @@ import org.scalatest.funspec.AnyFunSpec
 
 import edu.berkeley.cs.uciedigital.Utils
 
-// Drives `sb_div_core` and checks, against the delivered cell (Iris doc),
+// Drives `sb_div_core` and checks, against the cell's behaviour,
 // the three settings that give the 800 MHz sideband clock:
 //   - 8 GHz / 10 (PLL_sel 1, sb_sel 01) and 12 GHz / 15 (PLL_sel 0,
 //     sb_sel 11), with their duty cycles at `SbClk` (inverted: 50 % and
@@ -312,7 +312,7 @@ class SbDivCoreSpec extends AnyFunSpec {
 
   describe("sb_div_core") {
     it(
-      "should give 800 MHz, gate and reset as the delivered cell using Verilator"
+      "should give 800 MHz, gate and reset as the cell does using Verilator"
     ) {
       Utils.simulate(
         new SbDivCoreHarness,

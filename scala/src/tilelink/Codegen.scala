@@ -335,7 +335,7 @@ object Codegen {
   val txCtlEnnEqLsb: BigInt =
     txCtlLsb("ENN_EQ", TxLaneCtlIO.raw(0, 0, 0, 1, 0))
 
-  /** The Iris harness's centred global delay on the quadrature clock, set with
+  /** The centred global delay on the quadrature clock in simulation, set with
     * [[digitalClkGateEdgeSel]]: the forwarded clock samples each UI half a UI
     * in, and the first edge after a park samples a burst's first UI. Tests set
     * both before gating the clock or handing the link to the UCIe controller;
@@ -3235,7 +3235,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
   * as `TrainMainbandTestDriver` does in simulation.
   *
   * Run with one argument, the destination path: ./mill ucie.runMain
-  * edu.berkeley.cs.uciedigital.tilelink.GenUcieHeader \ software/ucie.h
+  * edu.berkeley.cs.uciedigital.tilelink.GenUcieHeader <path>
   */
 object GenUcieHeader {
 

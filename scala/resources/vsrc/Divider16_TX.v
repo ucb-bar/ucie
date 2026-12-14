@@ -1,4 +1,4 @@
-// Functional model of UCIE_TX_CJ/Divider16_TX (divide-by-16 clock divider), for digital
+// Functional model of Divider16_TX (divide-by-16 clock divider), for digital
 // integration. It follows the circuit stage by stage; analog behaviour (swing, duty-cycle
 // distortion, jitter) is not modelled. The supplies VDD and VSS are not ports here.
 //
@@ -8,16 +8,16 @@
 //           (the INV6/INV4 instances on CLK16, CLKB8, CLKB4, CLK2/CLKB2 and CLKIN/CLKBIN are
 //           dummy loads with floating outputs; they only set the delays below)
 //
-// All numbers are POST-LAYOUT: Spectre on the extracted netlist, TT, 0.75 V, 27 C, 12 GHz and
-// 16 GHz input, no load on CLK16 beyond the dummy inverters in the cell, which mimic the real
+// All numbers are post-layout simulations at the typical corner, with 12 GHz and 16 GHz
+// inputs, no load on CLK16 beyond the dummy inverters in the cell, which mimic the real
 // load. Layout parasitics roughly double every delay compared with the schematic (schematic
 // values in brackets).
 //
 // Intended start-up: CLK_Single is gated (parked at 0 or at VDD), a RESET pulse 0 -> 1 -> 0 is
 // applied, then the clock starts. CLK16 rises 152.3 ps (12 GHz) / 151.8 ps (16 GHz) [74.8] after
 // the first CLK_Single RISING edge (with the clock parked at VDD that is the edge after its first
-// fall) and then runs at CLK_Single / 16. Checked in Spectre for both parking levels;
-// tb_Divider16_TX.v reproduces this sequence. The model matches every CLK16 edge within 0.2 ps at
+// fall) and then runs at CLK_Single / 16. Checked in simulation for both parking levels.
+// The model matches every CLK16 edge within 0.2 ps at
 // 12 GHz; at 16 GHz it is 0.7 ps late (max 0.8 ps), because the input buffer is ~0.8 ps faster
 // with the faster 16 GHz input edges.
 //
@@ -27,9 +27,9 @@
 //   - RESET pulse width (Spectre, worst case: all four divider outputs high before the pulse, clock
 //     parked at 0 or at VDD, 5 ps edges, width at the 50 % points): 80 ps or more clears every
 //     stage; 60 ps clears only some or none of them and 40 ps or less clears none (the internal
-//     reset net is heavily loaded). Use RESET high for >= 400 ps (5x margin; only TT was
-//     simulated). The model prints a warning and sets the divider state to X when RESET is high for
-//     less than T_RST_MIN.
+//     reset net is heavily loaded). Use RESET high for >= 400 ps (5x margin; only the typical
+//     corner was simulated). The model prints a warning and sets the divider state to X when
+//     RESET is high for less than T_RST_MIN.
 //   - After RESET falls, every stage toggles on the RISING edge of its input clock.
 //   - Reset release vs. clock edge (Spectre sweep in 1 ps steps, 50 % points): an edge is still
 //     taken when RESET falls up to +16 ps (12 GHz) / +14 ps (16 GHz) [+5 / +4] AFTER the

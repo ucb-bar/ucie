@@ -2051,10 +2051,10 @@ class PhyTestQueueCapTestDriver extends SVTestDriver {
 }
 
 /** With the PHY test clock at the packet clock, 500 MHz each at 16 GT/s, as on
-  * the Iris harness and on silicon with a 1 GHz PHY test clock at 32 GT/s.
-  * PhyTest then cannot run ahead to make up a cycle the cap cost it, so a cap
-  * needs the most room here: 10 is the least that holds over a long run, 8 runs
-  * the queue dry, and the reset value of 16 must hold with margin.
+  * silicon with a 1 GHz PHY test clock at 32 GT/s. PhyTest then cannot run
+  * ahead to make up a cycle the cap cost it, so a cap needs the most room here:
+  * 10 is the least that holds over a long run, 8 runs the queue dry, and the
+  * reset value of 16 must hold with margin.
   */
 class PhyTestQueueCapEqualRateTestDriver extends SVTestDriver {
   override def digitalBypassHalfPeriodPs: Double = 1000.0
@@ -2200,9 +2200,7 @@ class PhyTestGatedPostambleTestDriver extends SVTestDriver {
   )
 }
 
-/** The same with the PHY test clock at the packet clock, 500 MHz each, as on
-  * the Iris harness.
-  */
+/** The same with the PHY test clock at the packet clock, 500 MHz each. */
 class PhyTestGatedPostambleEqualRateTestDriver extends SVTestDriver {
   override def digitalBypassHalfPeriodPs: Double = 1000.0
   override def timeoutCycles = 2000000
@@ -2349,11 +2347,11 @@ class PhyTestOnePacketPostambleTestDriver extends SVTestDriver {
   )
 }
 
-/** `test_gated_bursts` from Iris's `software/phytest-loopback.c`, step for
-  * step: the same burst shape, the same order of writes and the same waits,
-  * from the forwarded clock delay `setup_ucie` leaves, which is uncentred. It
-  * centres the clock, then sends bursts with two packets of postamble, which
-  * cover every RX word alignment (see `PhyTestGatedPostambleTestDriver`).
+/** A software gated-burst test, as a C program on the chip would run it: the
+  * burst shape, order of writes and waits a program uses, from the forwarded
+  * clock delay `setup_ucie` leaves, which is uncentred. It centres the clock,
+  * then sends bursts with two packets of postamble, which cover every RX word
+  * alignment (see `PhyTestGatedPostambleTestDriver`).
   */
 object PhyTestGatedBurstsProgramTestDriver {
   def stimulus = """
@@ -2412,8 +2410,7 @@ end
   def moduleItems = """
 localparam int N_PKTS = 24;
 // The global delay and gate edge select that centre the forwarded clock on the
-// data at 16 GT/s, `PT_CENTRED_DELAY_TAPS` and `PT_CENTRED_EDGE_SEL` in the
-// program.
+// data at 16 GT/s.
 localparam int CENTRED_TAPS = 34;
 localparam int CENTRED_EDGE_SEL = 1;
 
@@ -2452,7 +2449,7 @@ endtask
 """.trim
 }
 
-/** At the Iris harness's clocks: the PHY test clock at the packet clock. */
+/** With the PHY test clock at the packet clock. */
 class PhyTestGatedBurstsProgramEqualRateTestDriver extends SVTestDriver {
   override def digitalBypassHalfPeriodPs: Double = 1000.0
   override def timeoutCycles = 4000000
@@ -3337,7 +3334,7 @@ end
 
 /** A chip reset in the middle of a run, then the bring-up again.
   *
-  * In Iris the block's chip reset is the uncore reset: the pad reset,
+  * The block's chip reset is typically the uncore reset: the pad reset,
   * stretched, then synchronized to the chip clock. It asserts at once and
   * releases on a chip clock edge, as here. It lands at TX /2 with an LFSR run
   * going and the TX gate open. It resets the TX dividers and the TX gate
