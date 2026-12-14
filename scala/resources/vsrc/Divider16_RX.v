@@ -1,4 +1,4 @@
-// Functional model of UCIE_RX_CJ/Divider16_RX (divide-by-16 clock divider), for digital
+// Functional model of Divider16_RX (divide-by-16 clock divider), for digital
 // integration. It follows the circuit stage by stage; analog behaviour (swing, duty-cycle
 // distortion, jitter) is not modelled. The supplies VDD and VSS are not ports here.
 //
@@ -8,16 +8,16 @@
 //           (Clock_Buffer_Diff_Edit2 on CLK_IN/CLK_INB and the INV3/INV6 instances on the divider
 //           outputs are loads with unused outputs; they only set the delays below)
 //
-// All numbers are POST-LAYOUT: Spectre on the extracted netlist, TT, 0.75 V, 27 C, 12 GHz and
-// 16 GHz input, no load on CLK16 beyond the dummy inverters in the cell, which mimic the real
+// All numbers are post-layout simulations at the typical corner, with 12 GHz and 16 GHz
+// inputs, no load on CLK16 beyond the dummy inverters in the cell, which mimic the real
 // load. Layout parasitics roughly double every delay compared with the schematic (schematic
 // values in brackets).
 //
 // Intended start-up: CLK_Single is gated (parked at 0 or at VDD), a RESET pulse 0 -> 1 -> 0 is
 // applied, then the clock starts. CLK16 rises 143.1 ps (12 GHz) / 142.6 ps (16 GHz) [70.6] after
 // the first CLK_Single RISING edge (with the clock parked at VDD that is the edge after its first
-// fall) and then runs at CLK_Single / 16. Checked in Spectre for both parking levels;
-// tb_Divider16_RX.v reproduces this sequence. The model matches every CLK16 edge within 0.4 ps at
+// fall) and then runs at CLK_Single / 16. Checked in simulation for both parking levels.
+// The model matches every CLK16 edge within 0.4 ps at
 // 12 GHz; at 16 GHz it is 1.3 ps late on average (max 1.6 ps), because the input buffer is
 // ~1.2 ps faster with the faster 16 GHz input edges.
 //
@@ -27,9 +27,9 @@
 //   - RESET pulse width (Spectre, worst case: all four divider outputs high before the pulse, clock
 //     parked at 0 or at VDD, 5 ps edges, width at the 50 % points): 80 ps or more clears every
 //     stage; 60 ps clears only some or none of them and 40 ps or less clears none (the internal
-//     reset net is heavily loaded). Use RESET high for >= 400 ps (5x margin; only TT was
-//     simulated). The model prints a warning and sets the divider state to X when RESET is high for
-//     less than T_RST_MIN.
+//     reset net is heavily loaded). Use RESET high for >= 400 ps (5x margin; only the typical
+//     corner was simulated). The model prints a warning and sets the divider state to X when
+//     RESET is high for less than T_RST_MIN.
 //   - After RESET falls, every stage toggles on the RISING edge of its input clock.
 //   - Reset release vs. clock edge (Spectre sweep, 1 ps resolution near the boundary, 50 %
 //     points): an edge is still taken when RESET falls up to +29 ps (12 GHz) / +27 ps (16 GHz)
@@ -110,9 +110,15 @@ always @(posedge clk8  or posedge rst) q16 <= rst ? 1'b0 : ~q16;
 always @(q16) clk16 <= #(q16 ? T_D16_R : T_D16_F) q16;
 
 // RESET width check: shorter than T_RST_MIN does not clear the divider in the circuit (see
-// above), so the state becomes unknown.
+// above), so the state becomes unknown. RESET's rising edge clears it again: a pulse that rises
+// again before `rst` releases leaves `rst` high throughout, with no edge to clear the state,
+// though a reset held from then on clears the circuit. (VCS makes such a pulse at time 0, while
+// it initializes the flop that drives RESET.)
 real t_rst_rise = -1.0e12;
-always @(posedge RESET) t_rst_rise = $realtime;
+always @(posedge RESET) begin
+    t_rst_rise = $realtime;
+    q2 = 1'b0; q4 = 1'b0; q8 = 1'b0; q16 = 1'b0;
+end
 always @(negedge RESET)
     if ($realtime - t_rst_rise < T_RST_MIN) begin
         $display("WARNING: %m: RESET high for only %.1f ps (< %.1f ps): divider state unknown",

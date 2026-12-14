@@ -1,4 +1,4 @@
-// Functional model of UCIE_RX_CJ/RX_EDIT_DCC (1:32 deserializing D2D receiver), for digital
+// Functional model of RX_EDIT_DCC (1:32 deserializing D2D receiver), for digital
 // integration. It follows the schematic stage by stage, so the bit order, the clock edges and the
 // frame alignment come out as in the circuit; analog behaviour (termination, offset loop, VREF DACs,
 // sensitivity, jitter) is not modelled. The supplies VDD and VSS are not ports here. Pins that exist
@@ -26,6 +26,12 @@
 // Needs dcc.v (module dcc) in the compile list, unless the dcc is left
 // out with +define+RX_NO_DCC (this block only) or +define+TRX_NO_DCC (TX and RX): then the
 // clock passes straight through, the dcc pins stay as ports but do nothing, and cmp_q is 0.
+//
+// The delays are rounded. Under Verilator the pad is two-state, and the input latch's @* is
+// written out as a list (with timing on, Verilator runs an @* around a delay as a loop that
+// never waits). The comparators' aperture watches the level they compare (din) rather than the
+// pad, so a terminated lane tri-stated at 0 is no change. See also +define+RX_APERTURE_RANDOM
+// (below).
 
 `timescale 1ps/1fs
 
@@ -80,8 +86,9 @@ endfunction
 real t_dcdl;
 always @* t_dcdl = T_DCDL0 + T_DCDL_LSB * ones32(Dctrl);
 
-reg dcdl_out;
-always @(CLK_IN_RX) dcdl_out <= #(t_dcdl) CLK_IN_RX;   // transport delay
+// Transport delays (every edge kept, however long the delay): see RX_EDIT_DCC_tdly.
+wire dcdl_out;
+RX_EDIT_DCC_tdly u_dcdl (.in(CLK_IN_RX), .d(t_dcdl), .out(dcdl_out));
 
 wire clk_single;
 `ifdef TRX_NO_DCC
@@ -108,8 +115,8 @@ dcc #(.DUTY_IN(DCC_DUTY_IN), .STEP(DCC_STEP), .OFFSET(DCC_OFFSET)) u_dcc (
 );
 `endif
 
-reg clk;                                               // CLK (CLKB = ~CLK)
-always @(clk_single) clk <= #(T_CLKBUF) clk_single;
+wire clk;                                              // CLK (CLKB = ~CLK)
+RX_EDIT_DCC_tdly u_clkbuf (.in(clk_single), .d(T_CLKBUF), .out(clk));
 
 reg clk2, clk4, clk8, clk16;
 always @(posedge clk   or posedge RESET) clk2  <= #(T_DIV2) RESET ? 1'b0 : ~clk2;
@@ -128,30 +135,48 @@ wire din = (D2D_RX === 1'b1) ? 1'b1 :
            (D2D_RX === 1'bz && (|RES_ON) === 1'b1) ? 1'b0 : 1'bx;
 `endif
 
-// Comparators: a decision is x when D2D_RX changed within T_SETUP before or T_HOLD after the edge.
+// Comparators: a decision is x when the level they compare (din) changed within T_SETUP before
+// or T_HOLD after the edge. A partner that tri-states a lane it held low leaves a terminated
+// input at the same level, so that is no change.
+//
+// With +define+RX_APERTURE_RANDOM such a decision is a random bit instead, as a comparator
+// resolves on silicon. Only for a test that samples on edges on purpose, such as a training
+// sweep, where an x would reach logic that cannot take it, and that checks the margin of the
+// sampling point it settles on by other means. Off, sampling on an edge shows up as x.
+`ifdef RX_APERTURE_RANDOM
+`define RX_EDIT_DCC_APERTURE_BIT ($urandom & 1)
+`else
+`define RX_EDIT_DCC_APERTURE_BIT 1'bx
+`endif
 realtime t_chg, t_o, t_e;
 initial t_chg = -1.0e9;
-always @(D2D_RX) t_chg = $realtime;
+always @(din) t_chg = $realtime;
 
+// The decision is taken at the end of the aperture and held in odd_v / even_v until the next one,
+// since under Verilator the right-hand side of "q <= #d x" is read when the delay ends: "x" here
+// must not change in those T_DEC.
 reg odd, even, odd_dly;
+reg odd_v, even_v;
 always @(posedge clk) begin                            // Comparator (CLK)  + SR latch
     t_o = $realtime;
     #(T_HOLD);
-    odd <= #(T_DEC) (t_chg > t_o - T_SETUP) ? 1'bx : din;
+    odd_v = (t_chg > t_o - T_SETUP) ? `RX_EDIT_DCC_APERTURE_BIT : din;
+    odd <= #(T_DEC) odd_v;
 end
 always @(negedge clk) begin                            // Comparator (CLKB) + SR latch
     t_e = $realtime;
     #(T_HOLD);
-    even <= #(T_DEC) (t_chg > t_e - T_SETUP) ? 1'bx : din;
+    even_v = (t_chg > t_e - T_SETUP) ? `RX_EDIT_DCC_APERTURE_BIT : din;
+    even <= #(T_DEC) even_v;
 end
-always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;         // DES_ODD input latch: ODD -> ODD_DELAY
+always @(clk or odd) if (!clk) odd_dly <= #(T_GATE) odd;          // DES_ODD_Digital latch (C2MOS + keeper): ODD -> ODD_IN
 
 // ---------------------------------------------------------------- deserializer
-// Each DES / DES_Digital cell: OLD = input at the rising edge, NEW = input at the falling edge,
+// Each DES_Digital cell (rising- and falling-edge flip-flops): OLD = input at the rising edge, NEW = input at the falling edge,
 // both updated on the falling edge.
 wire o0_st2, o1_st2, e0_st2, e1_st2;
-RX_EDIT_DCC_des #(.TD(T_GATE)) u_o2 (.c(clk2), .d(odd_dly), .q_old(o0_st2), .q_new(o1_st2));  // DES_ODD_Edit_Edit
-RX_EDIT_DCC_des #(.TD(T_GATE)) u_e2 (.c(clk2), .d(even),    .q_old(e0_st2), .q_new(e1_st2));  // DES
+RX_EDIT_DCC_des #(.TD(T_GATE)) u_o2 (.c(clk2), .d(odd_dly), .q_old(o0_st2), .q_new(o1_st2));  // DES_Digital_1to2 (odd)
+RX_EDIT_DCC_des #(.TD(T_GATE)) u_e2 (.c(clk2), .d(even),    .q_old(e0_st2), .q_new(e1_st2));  // DES_Digital_1to2 (even)
 
 wire [3:0] o_st3, e_st3;                                // index = position in the 4-bit group
 RX_EDIT_DCC_des #(.TD(T_GATE)) u_o30 (.c(clk4), .d(o0_st2), .q_old(o_st3[0]), .q_new(o_st3[2]));
@@ -175,7 +200,7 @@ endgenerate
 endmodule
 
 
-// 1:2 deserializer cell (DES, DES_ODD_Edit_Edit, DES_Digital).
+// 1:2 deserializer cell (DES_Digital).
 module RX_EDIT_DCC_des #(parameter real TD = 3.0) (
     input      c, d,
     output reg q_old, q_new
@@ -185,5 +210,33 @@ always @(posedge c) m <= #(TD) d;
 always @(negedge c) begin
     q_old <= #(TD) m;
     q_new <= #(TD) d;
+end
+endmodule
+
+
+// Transport delay: every edge of `in` comes out `d` later, in order, however short the pulse. Not
+// "q <= #d in": Verilator evaluates the right-hand side when the delay ends, so that idiom loses every
+// pulse shorter than d, and T_CLKBUF (50 ps) is longer than half a 16 GHz period.
+module RX_EDIT_DCC_tdly (
+    input       in,
+    input  real d,
+    output reg  out
+);
+real  due_q [$];
+logic val_q [$];
+always @(in) begin
+    real t;
+    t = $realtime + d;
+    if (due_q.size() != 0 && t < due_q[due_q.size() - 1]) t = due_q[due_q.size() - 1];
+    due_q.push_back(t);
+    val_q.push_back(in);
+end
+always begin
+    wait (due_q.size() != 0);
+    /* verilator lint_off ZERODLY */
+    if (due_q[0] > $realtime) #(due_q[0] - $realtime);
+    /* verilator lint_on ZERODLY */
+    out = val_q.pop_front();
+    void'(due_q.pop_front());
 end
 endmodule

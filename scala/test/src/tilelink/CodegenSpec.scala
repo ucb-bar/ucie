@@ -110,7 +110,9 @@ class CodegenSpec extends AnyFunSpec {
       val psij = UcieTLParams(psijTrackerLane = Some(4), hasPsijPll = true)
       assert(layout(psij) == layout(UcieTLParams()))
       assert(
-        Codegen.regmapFor(psij).exists(_._2.exists(_.desc.exists(_.name == "psijPllMon")))
+        Codegen
+          .regmapFor(psij)
+          .exists(_._2.exists(_.desc.exists(_.name == "psijPllMon")))
       )
     }
     it("should format function calls") {

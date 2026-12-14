@@ -44,7 +44,7 @@ object Dcc {
   val VinGatedFallCycles = 8
 
   /** The actuator's pins for a code and band: `en_n`, `en_p_b` and `cap_sel`,
-    * as the designers' decoder builds them.
+    * as the cell's decoder builds them.
     */
   def decode(code: SInt, band: UInt): (UInt, UInt, UInt) = {
     val lower = code < 0.S
@@ -88,8 +88,8 @@ class DccCtlIO extends Bundle {
     */
   val band = UInt(Dcc.BandWidth.W)
 
-  /** The actuator's code in mode 0, and the code a calibration starts from.
-    * The controller clamps it to `Dcc.CodeMin` to `Dcc.CodeMax`.
+  /** The actuator's code in mode 0, and the code a calibration starts from. The
+    * controller clamps it to `Dcc.CodeMin` to `Dcc.CodeMax`.
     */
   val codeIn = SInt(Dcc.CodeWidth.W)
 }
@@ -162,8 +162,8 @@ trait DccCalImpl {
 
 object DccCalImpl {
 
-  /** The public functional model, `dcc_cal.v`, for simulation. Mode 0 is
-    * exact; a calibration is a short search of its own.
+  /** The public functional model, `dcc_cal.v`, for simulation. Mode 0 is exact;
+    * a calibration is a short search of its own.
     */
   case object Model extends DccCalImpl {
     def resources(includeDefaultModels: Boolean) =
@@ -255,12 +255,12 @@ object DccCal {
   * clock may be stopped, for mode 3.
   *
   * `en` is the enable of the clock gate that stops the clock. It must come
-  * straight from a flop, as it sets every flop here at once. When it falls,
-  * the flag rises with it, before the gate stops the clock a few of the
-  * clock's periods later. When it rises, the flag falls
-  * `Dcc.VinGatedFallCycles` cycles of `clk` later, after the gate has let the
-  * clock through. The flag is a flop's output, so it cannot glitch, and a
-  * short low pulse on `en` still holds it high for that many cycles.
+  * straight from a flop, as it sets every flop here at once. When it falls, the
+  * flag rises with it, before the gate stops the clock a few of the clock's
+  * periods later. When it rises, the flag falls `Dcc.VinGatedFallCycles` cycles
+  * of `clk` later, after the gate has let the clock through. The flag is a
+  * flop's output, so it cannot glitch, and a short low pulse on `en` still
+  * holds it high for that many cycles.
   */
 class DccVinGated extends RawModule {
   val io = IO(new Bundle {

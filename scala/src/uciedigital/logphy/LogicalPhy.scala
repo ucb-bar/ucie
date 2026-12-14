@@ -34,6 +34,9 @@ class LogicalPhySidebandStatusIO extends Bundle {
 class LogicalPhyCtrlIO(retryW: Int, afeParams: AfeParams) extends Bundle {
   val pwrGood = Input(Bool())
   val retryTrainingAmt = Input(UInt(retryW.W))
+  // MBINIT.REPAIRCLK reports every clock lane as passing without looking,
+  // and asks the PHY for no clock-detect switch
+  val repairClkBypass = Input(Bool())
   val localPhyParamSettings = Flipped(Valid(new PHYParamExchangeIO()))
   val linkTrainingParameters = new LinkOperationParameters()
   val swStartLinkTraining = Input(Bool())
@@ -157,6 +160,7 @@ class LogicalPhy(
   // ===========================================================================
   ltsm.io.pwrGood := io.ctrl.pwrGood
   ltsm.io.retryTrainingAmt := io.ctrl.retryTrainingAmt
+  ltsm.io.repairClkBypass := io.ctrl.repairClkBypass
   ltsm.io.localPhyParamSettings <> io.ctrl.localPhyParamSettings
   ltsm.io.linkTrainingParameters <> io.ctrl.linkTrainingParameters
   ltsm.io.swStartLinkTraining := io.ctrl.swStartLinkTraining
@@ -430,6 +434,9 @@ class LogicalPhy(
   // Software's setting gated by the rate, as Rx Termination Status shows it
   analog.rxTermEnable := io.ctrl.rxTermEnable
   ltsm.io.phyCtrlIo.pllLock := analog.pllLock
+  // REPAIRCLK's clock-detect switch, a request and its acknowledge
+  analog.rxClkFromTxQReq := ltsm.io.phyCtrlIo.rxClkFromTxQReq
+  ltsm.io.phyCtrlIo.rxClkFromTxQAck := analog.rxClkFromTxQAck
 
   // VendorTrainerCtrl is one way, so ready returns as jobTaken and fifoPop
   val trainCtrl = io.ctrl.trainerCtrl
@@ -437,6 +444,7 @@ class LogicalPhy(
   val swTuner = trainer.io.sw
 
   trainer.io.swJobsEn := trainCtrl.swJobsEn
+  trainer.io.hwFullRate := trainCtrl.hwFullRate
   trainer.io.autoFinishEn := trainCtrl.autoFinishEn
   trainer.io.finishWatermark := trainCtrl.finishWatermark
   ltsm.io.residencyTimeout := trainCtrl.timeoutCycles

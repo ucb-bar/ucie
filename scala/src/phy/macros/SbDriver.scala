@@ -5,8 +5,8 @@ import chisel3.util._
 
 object SbDriver {
 
-  /** Drives one bump from its half rate pair, returning what a receiver on
-    * that bump would see.
+  /** Drives one bump from its half rate pair, returning what a receiver on that
+    * bump would see.
     *
     * For wiring a sideband bump straight into a receiver, as a loopback harness
     * does: the 2:1 lives in this cell, so the pair has to pass through one to
@@ -29,11 +29,11 @@ object SbDriver {
 /** The two half rate bits an [[SbDriver]] serializes, and the clock it
   * serializes them on.
   *
-  * Both are taken on the rising edge of `clk`. `d0` goes out first, while
-  * `clk` is low, and `d1` next, while it is high. Holding the two equal
-  * therefore sends one bit per clock period. `d0 = enable, d1 = 0` sends a
-  * gated clock, high in the first half of each period and low in the second,
-  * which is how the sideband forwards its clock.
+  * Both are taken on the rising edge of `clk`. `d0` goes out first, while `clk`
+  * is low, and `d1` next, while it is high. Holding the two equal therefore
+  * sends one bit per clock period. `d0 = enable, d1 = 0` sends a gated clock,
+  * high in the first half of each period and low in the second, which is how
+  * the sideband forwards its clock.
   */
 class SbSerialIO extends Bundle {
   val clk = Clock()
@@ -52,11 +52,11 @@ class SbDriverIO extends Bundle {
   * pad driver and the bump's ESD clamp, in one cell.
   *
   * Two flops take `EVEN` and `ODD` on the rising edge of `CLK`, and a third
-  * retakes `EVEN` on the falling edge. A mux passes that third flop while
-  * `CLK` is high and `ODD` while it is low. So of a pair taken on one rising
-  * edge, `ODD` goes out first, in the low half of that cycle, and `EVEN` in
-  * the high half of the next. The cell does not invert. `d0` goes to `ODD` and
-  * `d1` to `EVEN`, so `d0` goes out first.
+  * retakes `EVEN` on the falling edge. A mux passes that third flop while `CLK`
+  * is high and `ODD` while it is low. So of a pair taken on one rising edge,
+  * `ODD` goes out first, in the low half of that cycle, and `EVEN` in the high
+  * half of the next. The cell does not invert. `d0` goes to `ODD` and `d1` to
+  * `EVEN`, so `d0` goes out first.
   */
 class SbDriver(implicit includeDefaultModels: Boolean = false)
     extends RawModule {

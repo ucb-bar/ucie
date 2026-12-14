@@ -6,9 +6,9 @@ import chisel3.util._
 
 // Clocking, reset, and pad macros used by the PHY.
 //
-// Blackboxes that wrap an analog IP top cell use the cell's module and pin
-// names verbatim so that the emitted Verilog instantiates the IP directly.
-// Supplies (VDD/VSS) are pins on the IP but are omitted here; they are
+// Blackboxes that wrap an analog cell use the cell's module and pin names
+// verbatim so that the emitted Verilog instantiates the cell directly.
+// Supplies (VDD/VSS) are pins on the cell but are omitted here; they are
 // connected by the physical flow.
 
 object ClkMux {
@@ -30,7 +30,7 @@ class ClkMuxIO extends Bundle {
   val clk_divided = Output(Clock())
 }
 
-// The 16:1 clock mux `mux16to1` from the analog clocking IP. `sel` =
+// The 16:1 clock mux `mux16to1`. `sel` =
 // `ClkMux.gray(i)` picks `Q[i]`, not inverted, and every code picks some
 // input; use `connect` rather than driving `sel` by hand.
 class ClkMux(implicit includeDefaultModels: Boolean = false)
@@ -86,15 +86,15 @@ object ClockingTile {
       dcoarse: Int
   )
 
-  /** PLL8 nominal settings (Iris doc, Tables 5 and 6): closed loop from code
-    * 72, Kp 8979/4096, Ki 1180/4096, Dcoarse 6'b111100. Bypass code is also 72
-    * (Q8.12). Dbias 374 gives Vbias = 0.2 V.
+  /** PLL8 nominal settings: closed loop from code 72, Kp 8979/4096, Ki
+    * 1180/4096, Dcoarse 6'b111100. Bypass code is also 72 (Q8.12). Dbias 374
+    * gives Vbias = 0.2 V.
     */
   val pll8Settings = PllSettings(true, 8979, 1180, 72, 72 << 12, 374, 0x3c)
 
-  /** PLL12 nominal settings (Iris doc): as PLL8, with the gains scaled by 0.64
-    * for its 2 MHz fine step, Kp 5734/4096 and Ki 755/4096. It has no coarse
-    * band, so `dcoarse` is unused.
+  /** PLL12 nominal settings: as PLL8, with the gains scaled by 0.64 for its 2
+    * MHz fine step, Kp 5734/4096 and Ki 755/4096. It has no coarse band, so
+    * `dcoarse` is unused.
     */
   val pll12Settings = PllSettings(true, 5734, 755, 72, 72 << 12, 374, 0)
 
@@ -144,15 +144,12 @@ class ClockingTileIO extends Bundle {
 
   /** Per-PLL enables. Either PLL can also feed the PHY test and TX sideband
     * dividers. Low sets the RDAC (`Dbias`) to zero, which turns the PLL off,
-    * and holds its digital loop in reset.
+    * and holds its digital loop in reset. The X2 multiplier in
+    * `main_clk_sel_core` has no enable and runs whenever PLL8 does, so turning
+    * PLL8 off is the only way to stop it.
     */
   val Pll8En = Input(Bool())
   val Pll12En = Input(Bool())
-
-  /** Drives nothing; kept for the register map. The X2 multiplier in
-    * `main_clk_sel_core` has no enable and runs whenever PLL8 does.
-    */
-  val X2En = Input(Bool())
 
   /** Per-PLL lock, tied high: the PLL cells have no lock output. So an apply
     * that waits on lock (`clkCfgUngateSrc` 0) opens the clock gate as soon as
@@ -267,8 +264,8 @@ class ClockingTileIO extends Bundle {
 
   /** 100 MHz ref clock the PLLs lock to. */
   val RefClk = Input(Clock())
-  // `DigBypassClk`, the PHY test bypass clock, keeps its old name: the clock
-  // routing DEF routes it by that name.
+  // `DigBypassClk`, the PHY test bypass clock, keeps its old name, which
+  // existing physical designs route it by.
   val DigBypassClk = Input(Clock())
   val SbBypassClk = Input(Clock())
   val BypassClk = Input(Clock())
@@ -286,9 +283,6 @@ class ClockingTileIO extends Bundle {
 class ClockingTile(implicit includeDefaultModels: Boolean = false)
     extends RawModule {
   val io = FlatIO(new ClockingTileIO)
-  // Drives no macro. Kept so the X2 enable is visible here, ready for a
-  // doubler that gets an enable.
-  dontTouch(io.X2En)
   // Drives nothing until `main_clk_sel_core` has a reset.
   dontTouch(io.TxClkGenRstb)
 
@@ -593,7 +587,7 @@ class Divider16IO extends Bundle {
   val CLK16 = Output(Clock())
 }
 
-// The delivered divide-by-16 on the TX clocks.
+// The divide-by-16 on the TX clocks.
 class Divider16Tx(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -606,7 +600,7 @@ class Divider16Tx(implicit includeDefaultModels: Boolean = false)
   }
 }
 
-// The delivered divide-by-16 on the RX clock.
+// The divide-by-16 on the RX clock.
 class Divider16Rx(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {

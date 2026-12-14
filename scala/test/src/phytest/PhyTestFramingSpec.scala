@@ -425,8 +425,8 @@ class PhyTestFramingSpec extends AnyFunSpec with ChiselSim {
     }
 
     it("should frame on the valid lane for a select code past track") {
-      // The TX sends valid on no extra lane for these codes, so the RX must
-      // frame on the valid lane. A run straddling two words checks that both
+      // The TX sends valid on the valid lane for these codes, as for 16, so
+      // the RX must frame there too. A run straddling two words checks that both
       // words come from that lane.
       val codes = Phy.trackValidLaneSel(numLanes) + 1 until
         (1 << Phy.validLaneSelWidth(numLanes))

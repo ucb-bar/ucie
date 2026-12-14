@@ -62,8 +62,15 @@ module sb_div_core(
 
   assign SbClk = !(clk_divided & en_l);
 
-  // 800 MHz only.
+  // 800 MHz only. The bypass rate check times real periods, so a simulation
+  // that steps its clocks without them (ChiselSim's lockstep harnesses) turns
+  // it off with UCIE_UNTIMED_CLOCKS.
   localparam real T_SB_PS = 1250.0;
+`ifdef UCIE_UNTIMED_CLOCKS
+  localparam bit CHECK_BYPASS_RATE = 1'b0;
+`else
+  localparam bit CHECK_BYPASS_RATE = 1'b1;
+`endif
   realtime t_byp = 0, t_byp_period = 0;
   always @(posedge clk_bypass) begin
     if (t_byp > 0) t_byp_period = $realtime - t_byp;
@@ -72,7 +79,7 @@ module sb_div_core(
   always @(posedge clk_divided) begin
     if (s3) begin
       if (sb_sel == 2'd2) begin
-        if (t_byp_period > 0 &&
+        if (CHECK_BYPASS_RATE && t_byp_period > 0 &&
             (t_byp_period < 0.95 * T_SB_PS || t_byp_period > 1.05 * T_SB_PS))
           $fatal(1, "sb_div_core: bypass (sb_sel 10) with a %.1f ps clk_bypass is invalid for 800 MHz SbClk; clk_bypass must be 800 MHz",
                  t_byp_period);

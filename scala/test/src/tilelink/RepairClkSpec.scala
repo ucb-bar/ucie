@@ -15,7 +15,9 @@ import edu.berkeley.cs.uciedigital.phy.PhyBumpsIO
 
 /** One direction of the package between two dies: every TX bump of one die to
   * the same RX bump of the other, through a transport delay. `clkPBroken` holds
-  * the P clock lane low at the far end, as an open trace would.
+  * the P clock lane low at the far end, as an open trace would. `faultData` and
+  * `faultValid` invert bumps for as long as they are held, for a glitch on the
+  * package.
   */
 class DieToDieChannel(numLanes: Int, delayPs: Double)
     extends BlackBox
@@ -29,6 +31,8 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
     val sbTxClk = Input(Clock())
     val sbTxData = Input(Bool())
     val clkPBroken = Input(Bool())
+    val faultData = Input(UInt(numLanes.W))
+    val faultValid = Input(Bool())
     val rxData = Output(UInt(numLanes.W))
     val rxValid = Output(Bool())
     val rxTrack = Output(Bool())
@@ -42,7 +46,8 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
     "DieToDieChannel.v",
     s"""`timescale 1ps/100fs
        |// One direction of the die-to-die package: a ${delayPs} ps transport
-       |// delay on every bump, and an optional open P clock trace.
+       |// delay on every bump, an optional open P clock trace, and bumps
+       |// inverted while a fault is held.
        |module DieToDieChannel (
        |  input [${numLanes - 1}:0] txData,
        |  input txValid,
@@ -52,6 +57,8 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
        |  input sbTxClk,
        |  input sbTxData,
        |  input clkPBroken,
+       |  input [${numLanes - 1}:0] faultData,
+       |  input faultValid,
        |  output reg [${numLanes - 1}:0] rxData,
        |  output reg rxValid,
        |  output reg rxTrack,
@@ -69,8 +76,14 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
        |    sbRxClk = 0;
        |    sbRxData = 0;
        |  end
-       |  always @(txData) rxData <= #(${delayPs}) txData;
-       |  always @(txValid) rxValid <= #(${delayPs}) txValid;
+       |  // A fault inverts its bump; a bump without one passes through as it
+       |  // is, z included (z ^ 0 is x, and the RX tile reads z as the
+       |  // termination says but x as x).
+       |  always @(txData or faultData)
+       |    for (int i = 0; i < ${numLanes}; i++)
+       |      rxData[i] <= #(${delayPs}) faultData[i] ? ~txData[i] : txData[i];
+       |  always @(txValid or faultValid)
+       |    rxValid <= #(${delayPs}) faultValid ? ~txValid : txValid;
        |  always @(txTrack) rxTrack <= #(${delayPs}) txTrack;
        |  always @(txClkP or clkPBroken) rxClkP <= #(${delayPs}) txClkP & !clkPBroken;
        |  always @(txClkN) rxClkN <= #(${delayPs}) txClkN;
@@ -99,8 +112,12 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
 }
 
 /** Two dies, each a `UcieTL` with its own register and mainband testers, facing
-  * each other across two [[DieToDieChannel]]s. Both run off the same bypass and
-  * reference clocks, as two chiplets sharing a package reference.
+  * each other across two [[DieToDieChannel]]s. Each die has its own PHY clock
+  * inputs (bypass, digital bypass, sideband bypass, reference), so a stimulus
+  * can give die B a different phase or rate, as two chiplets with their own
+  * references have; die B also has its own chip reset. The chip clock is
+  * shared: no crossing joins the two dies' chip clocks, only each die's PHY
+  * clocks to the partner's.
   */
 class TwoDieTestHarness(channelDelayPs: Double)(implicit
     p: Parameters,
@@ -151,20 +168,33 @@ class TwoDieTestHarness(channelDelayPs: Double)(implicit
       val ucieDigitalBypassClock = Input(Clock())
       val ucieSidebandBypassClock = Input(Clock())
       val ucieRefClock = Input(Clock())
+      // Die B's PHY clocks and its chip reset.
+      val ucieBypassClockB = Input(Clock())
+      val ucieDigitalBypassClockB = Input(Clock())
+      val ucieSidebandBypassClockB = Input(Clock())
+      val ucieRefClockB = Input(Clock())
+      val resetB = Input(Bool())
       val regA = new TLTesterIO(TestHarness.tltParams)
       val mbA = new TLTesterIO(TestHarness.tltParams)
       val regB = new TLTesterIO(TestHarness.tltParams)
       val mbB = new TLTesterIO(TestHarness.tltParams)
       // Opens die A's P clock lane to die B.
       val clkPBrokenAtoB = Input(Bool())
+      // Inverts die A's data or valid bumps at die B while held.
+      val faultDataAtoB = Input(UInt(dieA.ucieTL.module.io.phy.txData.length.W))
+      val faultValidAtoB = Input(Bool())
       // Each forwarded clock as it reaches the far die's bump.
       val fwdClkAtoB = Output(Clock())
       val fwdClkBtoA = Output(Clock())
     })
 
-    for (die <- Seq(dieA, dieB); o <- die.clockNode.out) {
+    for (o <- dieA.clockNode.out) {
       o._1.clock := clock
       o._1.reset := reset
+    }
+    for (o <- dieB.clockNode.out) {
+      o._1.clock := clock
+      o._1.reset := io.resetB
     }
     io.regA <> dieA.tltReg.module.io
     io.mbA <> dieA.tltMb.module.io
@@ -173,22 +203,28 @@ class TwoDieTestHarness(channelDelayPs: Double)(implicit
 
     val phyA = dieA.ucieTL.module.io.phy
     val phyB = dieB.ucieTL.module.io.phy
-    for (phy <- Seq(phyA, phyB)) {
-      phy.bypassClk := io.ucieBypassClock
-      phy.digitalBypassClk := io.ucieDigitalBypassClock
-      phy.sidebandBypassClk := io.ucieSidebandBypassClock
-      phy.refClk := io.ucieRefClock
-    }
+    phyA.bypassClk := io.ucieBypassClock
+    phyA.digitalBypassClk := io.ucieDigitalBypassClock
+    phyA.sidebandBypassClk := io.ucieSidebandBypassClock
+    phyA.refClk := io.ucieRefClock
+    phyB.bypassClk := io.ucieBypassClockB
+    phyB.digitalBypassClk := io.ucieDigitalBypassClockB
+    phyB.sidebandBypassClk := io.ucieSidebandBypassClockB
+    phyB.refClk := io.ucieRefClockB
 
     val numLanes = phyA.txData.length
     val aToB = Module(new DieToDieChannel(numLanes, channelDelayPs))
     aToB.suggestName("channelAtoB")
     aToB.connect(phyA, phyB)
     aToB.io.clkPBroken := io.clkPBrokenAtoB
+    aToB.io.faultData := io.faultDataAtoB
+    aToB.io.faultValid := io.faultValidAtoB
     val bToA = Module(new DieToDieChannel(numLanes, channelDelayPs))
     bToA.suggestName("channelBtoA")
     bToA.connect(phyB, phyA)
     bToA.io.clkPBroken := false.B
+    bToA.io.faultData := 0.U
+    bToA.io.faultValid := false.B
 
     io.fwdClkAtoB := phyB.rxClkP
     io.fwdClkBtoA := phyA.rxClkP
@@ -203,15 +239,50 @@ class TwoDieTestHarness(channelDelayPs: Double)(implicit
 abstract class TwoDieTestDriver extends TestDriver {
   def timeoutCycles: Int = 1000000
 
+  /** Half period of the analog bypass clock, in ps: 62.5 is 8 GHz, 16 GT/s
+    * undivided.
+    */
+  def bypassHalfPeriodPs: Double = 62.5
+
+  /** How long after die A's clocks die B's start, in ps: a phase offset. The
+    * two dies share a reference clock (UCIe sec 5.1.1), so the offset holds.
+    */
+  def dieBPhasePs: Double = 0.0
+
+  /** The closest, in ps, a sample may come to a change on its pad, in either
+    * half of the divide-by-4 uncertainty: REPAIRCLK's on this die's own TX
+    * clock, and the data lanes' on the forwarded clock (see [[SampleCheck]]). A
+    * sample near the partner's edges resolves either way on silicon, so each
+    * test must place its sampling point away from them.
+    */
+  def sampleFloorPs: Double = 20.0
+
   val tltRegA = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltMbA = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltRegB = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltMbB = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
+  val ucieBypassClockB = IO(Output(Clock()))
+  val ucieDigitalBypassClockB = IO(Output(Clock()))
+  val ucieSidebandBypassClockB = IO(Output(Clock()))
+  val ucieRefClockB = IO(Output(Clock()))
+  val resetB = IO(Output(Bool()))
   val clkPBrokenAtoB = IO(Output(Bool()))
+  val faultDataAtoB = IO(Output(UInt(UcieTLParams().numLanes.W)))
+  val faultValidAtoB = IO(Output(Bool()))
   val fwdClkAtoB = IO(Input(Clock()))
   val fwdClkBtoA = IO(Input(Clock()))
 
   val codegen = new Codegen(new SystemVerilogFormatter)
+
+  /** Die B's version of a clock with half period `halfPs`: die A's, started
+    * `dieBPhasePs` later.
+    */
+  private def dieBClock(name: String, halfPs: Double): String =
+    s"""  initial begin
+       |    $name = 1'b0;
+       |    #($dieBPhasePs);
+       |    forever #($halfPs) $name = ~$name;
+       |  end""".stripMargin
 
   private def busPorts(bus: String): String =
     s"""  output reg [63:0] ${bus}_req_bits_addr,
@@ -268,8 +339,15 @@ module ${name}(
   output reg ucieDigitalBypassClock,
   output reg ucieSidebandBypassClock,
   output reg ucieRefClock,
+  output reg ucieBypassClockB,
+  output reg ucieDigitalBypassClockB,
+  output reg ucieSidebandBypassClockB,
+  output reg ucieRefClockB,
   output reg reset,
+  output reg resetB,
   output reg clkPBrokenAtoB,
+  output reg [${UcieTLParams().numLanes - 1}:0] faultDataAtoB,
+  output reg faultValidAtoB,
   input fwdClkAtoB,
   input fwdClkBtoA,
 ${busPorts("tltRegA")},
@@ -283,6 +361,31 @@ ${busIntf("tltRegB")}
 ${busIntf("tltMbB")}
   ${name}_die dieA(.digitalClock(digitalClock), .regIntf(tltRegA), .mbIntf(tltMbA));
   ${name}_die dieB(.digitalClock(digitalClock), .regIntf(tltRegB), .mbIntf(tltMbB));
+  // The sampling checks first, since a stimulus may hold them.
+${Codegen.indent(
+          RepairSampleCheck.items(
+            Seq("A", "B").flatMap { die =>
+              val phy = s"TwoDieSimTop.harness.die${die}_ucieTL.phy"
+              Seq(
+                (s"$die P clock", phy, RepairSampleCheck.clkPTile),
+                (s"$die track", phy, RepairSampleCheck.trackTile)
+              )
+            },
+            sampleFloorPs
+          )
+        )}
+${Codegen.indent(
+          DataSampleCheck.items(
+            Seq("A", "B").flatMap { die =>
+              val phy = s"TwoDieSimTop.harness.die${die}_ucieTL.phy"
+              Seq(
+                (s"$die valid", phy, DataSampleCheck.validTile),
+                (s"$die data 0", phy, DataSampleCheck.data0Tile)
+              )
+            },
+            sampleFloorPs
+          )
+        )}
 ${Codegen.indent(topItems)}
 
   initial digitalClock = 1'b0;
@@ -291,12 +394,24 @@ ${Codegen.indent(topItems)}
   initial ucieSidebandBypassClock = 1'b0;
   initial ucieRefClock = 1'b0;
   initial clkPBrokenAtoB = 1'b0;
+  initial faultDataAtoB = '0;
+  initial faultValidAtoB = 1'b0;
   always #1000 digitalClock = ~digitalClock;
-  // 8 GHz analog bypass: the main clock each die divides.
-  always #62.5 ucieBypassClock = ~ucieBypassClock;
+  // Die A's analog bypass: the main clock it divides. 8 GHz unless the driver
+  // says otherwise.
+  always #${bypassHalfPeriodPs} ucieBypassClock = ~ucieBypassClock;
   always #625 ucieDigitalBypassClock = ~ucieDigitalBypassClock;
   always #625 ucieSidebandBypassClock = ~ucieSidebandBypassClock;
   always #5000 ucieRefClock = ~ucieRefClock;
+  // Die B's clocks: the same, ${
+          if (dieBPhasePs == 0.0) "in step with die A's"
+          else s"$dieBPhasePs ps behind die A's"
+        }.
+${dieBClock("ucieBypassClockB", bypassHalfPeriodPs)}
+${dieBClock("ucieDigitalBypassClockB", 625.0)}
+${dieBClock("ucieSidebandBypassClockB", 625.0)}
+${dieBClock("ucieRefClockB", 5000.0)}
+
 
   initial begin
     repeat(${timeoutCycles}) @(posedge digitalClock);
@@ -313,15 +428,199 @@ ${Codegen.indent(topItems)}
     end
 `endif
     reset = 1'b1;
+    resetB = 1'b1;
     repeat(5) @(posedge digitalClock);
     reset = 1'b0;
+    resetB = 1'b0;
     repeat(5) @(posedge digitalClock);
 ${Codegen.indent(body, n = 2)}
+    check_repair_sampling();
+    check_data_sampling();
     $$display("TEST PASSED");
     $$finish;
   end
 endmodule
           """.trim
+    )
+}
+
+/** Where a receiver's samples land in the UI, over the windows a condition
+  * picks, for [[RepairSampleCheck]] and [[DataSampleCheck]].
+  *
+  * Per lane (`label`, the die's `Phy` instance, its tile under that): the
+  * closest any comparator clock edge comes after a change on its pad and before
+  * one. A change counts only between driven levels: a serializer makes those on
+  * its UI grid, and a lane its owner turns off goes to z whenever its state
+  * machine says. The UI is half this die's TX clock period, its shortest in the
+  * window, so a gated clock's gaps do not count.
+  *
+  * The main clock dividers have no reset, so a TX clock and its quadrature
+  * clock are related only to within a whole main clock period. Divided by 4 (4
+  * GT/s off 8 GHz) that is half a UI, and the next power-up or rate change can
+  * put every sample half a UI from where this one did. So at a division of 4 a
+  * window also counts what its samples would see moved by half a UI, and its
+  * margin is the worse of the two (divided by 1 or 2 the period is a whole
+  * number of UI and moves nothing). A window ends when the condition drops or
+  * the division changes. Each is reported as it ends, and `check_<prefix>()`
+  * fails if any window's margin is under `floorPs` (an absolute time, since the
+  * aperture, jitter and drift it covers are) or, in a short UI, a quarter of
+  * the period the samples are sure of (a UI, or half a UI divided by 4),
+  * whichever is less. A test that injects a fault on a pad sets `<prefix>_hold`
+  * around it: the fault's edges are off the partner's UI grid, so they say
+  * nothing about where the samples sit.
+  */
+object SampleCheck {
+  def items(
+      prefix: String,
+      title: String,
+      lanes: Seq[(String, String, String)],
+      floorPs: Double,
+      window: String => String
+  ): String = {
+    val n = lanes.length
+    val p = prefix
+    val monitors = lanes.zipWithIndex.map { case ((label, phy, tile), i) =>
+      val win = window(phy)
+      val tile0 = s"$phy.clkTile"
+      s"""realtime ${p}_clk_$i = -1.0e9, ${p}_chg_$i = -1.0e9, ${p}_tx_$i = -1.0e9;
+         |realtime ${p}_wa_$i = 1.0e9, ${p}_wb_$i = 1.0e9, ${p}_wt_$i = 1.0e9;
+         |int ${p}_wn_$i = 0;
+         |bit ${p}_div4_$i = 1'b0;
+         |logic ${p}_pad_$i = 1'bz;
+         |// Folds the window just ended into the totals, and reports it.
+         |task automatic ${p}_fold_$i();
+         |  if (${p}_wa_$i < 1.0e9 && ${p}_wb_$i < 1.0e9 && ${p}_wt_$i < 1.0e9) begin
+         |    realtime m, ui, lim;
+         |    ui = ${p}_wt_$i / 2.0;
+         |    ${p}_margin(${p}_wa_$i, ${p}_wb_$i, ui, ${p}_div4_$i, m);
+         |    lim = (${p}_div4_$i ? ui / 2.0 : ui) / 4.0;
+         |    if (lim > $floorPs) lim = $floorPs;
+         |    $$display("  %0.3f us: $title window %0d, $label lane: %0.1f ps after a pad edge, %0.1f ps before one, UI %0.1f ps%s; margin %0.1f ps of %0.1f%s",
+         |              $$realtime / 1e6, ${p}_wn_$i, ${p}_wa_$i, ${p}_wb_$i, ui,
+         |              ${p}_div4_$i ? " (divided by 4)" : "", m, lim, m < lim ? " TOO CLOSE" : "");
+         |    if (m < lim) ${p}_fails[$i]++;
+         |    if (m < ${p}_margin_ps[$i]) ${p}_margin_ps[$i] = m;
+         |    ${p}_wn_$i++;
+         |  end
+         |  ${p}_wa_$i = 1.0e9;
+         |  ${p}_wb_$i = 1.0e9;
+         |  ${p}_wt_$i = 1.0e9;
+         |endtask
+         |task automatic ${p}_start_$i();
+         |  ${p}_clk_$i = -1.0e9;
+         |  ${p}_chg_$i = -1.0e9;
+         |  ${p}_tx_$i = -1.0e9;
+         |  ${p}_div4_$i = $tile0.TxClkDiv == 2'd2;
+         |endtask
+         |always @(posedge $win) ${p}_start_$i();
+         |always @(negedge $win) ${p}_fold_$i();
+         |always @($tile0.TxClkDiv) if ($win) begin
+         |  ${p}_fold_$i();
+         |  ${p}_start_$i();
+         |end
+         |always @(posedge $tile0.TxClk) if ($win) begin
+         |  if ($$realtime - ${p}_tx_$i < ${p}_wt_$i) ${p}_wt_$i = $$realtime - ${p}_tx_$i;
+         |  ${p}_tx_$i = $$realtime;
+         |end
+         |always @(negedge ${p}_hold) ${p}_chg_$i = -1.0e9;
+         |always @($phy.$tile.clk) if ($win && !${p}_hold) begin
+         |  if ($$realtime - ${p}_chg_$i < ${p}_wa_$i) ${p}_wa_$i = $$realtime - ${p}_chg_$i;
+         |  ${p}_clk_$i = $$realtime;
+         |end
+         |always @($phy.$tile.D2D_RX) begin
+         |  if ($win && !${p}_hold && !$$isunknown(${p}_pad_$i) && !$$isunknown($phy.$tile.D2D_RX)) begin
+         |    if ($$realtime - ${p}_clk_$i < ${p}_wb_$i) ${p}_wb_$i = $$realtime - ${p}_clk_$i;
+         |    ${p}_chg_$i = $$realtime;
+         |  end
+         |  ${p}_pad_$i = $phy.$tile.D2D_RX;
+         |end""".stripMargin
+    }
+    val labels = lanes.map(l => "\"" + l._1 + "\"").mkString(", ")
+    val folds = (0 until n).map(i => s"  ${p}_fold_$i();").mkString("\n")
+    s"""// $title sampling: see `SampleCheck`.
+       |realtime ${p}_margin_ps[$n] = '{default: 1.0e9};
+       |int ${p}_fails[$n] = '{default: 0};
+       |// Set around an injected fault; see `SampleCheck`.
+       |bit ${p}_hold = 1'b0;
+       |// The margin of samples that land `a` after an edge at the earliest and
+       |// `b` before one at the latest, in UI `ui`: their distance to the
+       |// nearest edge, and divided by 4 the same for the samples moved half a
+       |// UI, whichever is less.
+       |task automatic ${p}_margin(input realtime a, b, ui, input bit div4, output realtime m);
+       |  m = a < b ? a : b;
+       |  if (div4) begin
+       |    realtime lo, hi;
+       |    lo = a + ui / 2.0;
+       |    hi = ui - b + ui / 2.0;
+       |    if (lo >= ui) lo = lo - ui;
+       |    if (hi >= ui) hi = hi - ui;
+       |    // Samples that all land at one point give lo = hi, give or take rounding
+       |    if (lo > hi + 0.5) m = 0.0;
+       |    else begin
+       |      if (lo < m) m = lo;
+       |      if (ui - hi < m) m = ui - hi;
+       |    end
+       |  end
+       |endtask
+       |${monitors.mkString("\n")}
+       |task automatic check_$p();
+       |  string lane[$n] = '{$labels};
+       |  int bad = 0;
+       |$folds
+       |  for (int i = 0; i < $n; i++)
+       |    if (${p}_margin_ps[i] < 1.0e9) begin
+       |      $$display("$title sampling, %s lane: worst margin %0.1f ps, %0d windows too close",
+       |                lane[i], ${p}_margin_ps[i], ${p}_fails[i]);
+       |      if (${p}_fails[i] != 0) bad++;
+       |    end
+       |  if (bad != 0)
+       |    $$fatal(1, "$title sampled %0d lanes too close to an edge", bad);
+       |endtask""".stripMargin
+  }
+}
+
+/** MBINIT.REPAIRCLK's samples. While a die's RX runs on its own TX clock
+  * (`rxClkFromTxQ`, gate open), the P clock and track lanes sample the
+  * partner's patterns on that clock, so the dies' clock offset and the channel
+  * place the samples in each UI. A sample near the partner's edges resolves
+  * either way on silicon. See [[SampleCheck]]; the check is
+  * `check_repair_sampling()`.
+  */
+object RepairSampleCheck {
+
+  /** The P clock lane's samplers: the data tile inside `RX_CKP`. */
+  val clkPTile = "rxClkP.verilogBlackBox.lane"
+
+  /** The track lane's tile. */
+  val trackTile = "rxtrack.verilogBlackBox"
+
+  def items(lanes: Seq[(String, String, String)], floorPs: Double): String =
+    SampleCheck.items(
+      "repair_sampling",
+      "REPAIRCLK",
+      lanes,
+      floorPs,
+      phy =>
+        s"($phy.io_clkRst_rxClkFromTxQ === 1'b1 && $phy.io_clkRst_rxClkEn === 1'b1)"
+    )
+}
+
+/** The data lanes' samples on the partner's forwarded clock, at every rate: one
+  * window per division the RX runs at. See [[SampleCheck]]; the check is
+  * `check_data_sampling()`.
+  */
+object DataSampleCheck {
+  val validTile = "rxvalid.verilogBlackBox"
+  val data0Tile = "rxdata0.verilogBlackBox"
+
+  def items(lanes: Seq[(String, String, String)], floorPs: Double): String =
+    SampleCheck.items(
+      "data_sampling",
+      "Data",
+      lanes,
+      floorPs,
+      phy =>
+        s"($phy.io_clkRst_rxClkFromTxQ === 1'b0 && $phy.io_clkRst_rxClkEn === 1'b1)"
     )
 }
 
@@ -342,11 +641,18 @@ class TwoDieSimTop[T <: TwoDieTestDriver](
     harness.io.ucieDigitalBypassClock := drv.ucieDigitalBypassClock
     harness.io.ucieSidebandBypassClock := drv.ucieSidebandBypassClock
     harness.io.ucieRefClock := drv.ucieRefClock
+    harness.io.ucieBypassClockB := drv.ucieBypassClockB
+    harness.io.ucieDigitalBypassClockB := drv.ucieDigitalBypassClockB
+    harness.io.ucieSidebandBypassClockB := drv.ucieSidebandBypassClockB
+    harness.io.ucieRefClockB := drv.ucieRefClockB
+    harness.io.resetB := drv.resetB
     harness.io.regA <> drv.tltRegA
     harness.io.mbA <> drv.tltMbA
     harness.io.regB <> drv.tltRegB
     harness.io.mbB <> drv.tltMbB
     harness.io.clkPBrokenAtoB := drv.clkPBrokenAtoB
+    harness.io.faultDataAtoB := drv.faultDataAtoB
+    harness.io.faultValidAtoB := drv.faultValidAtoB
     drv.fwdClkAtoB := harness.io.fwdClkAtoB
     drv.fwdClkBtoA := harness.io.fwdClkBtoA
   }
@@ -443,10 +749,14 @@ function automatic bit repair_ui(input int ui);
 endfunction
 
 // 4 GT/s, the rate UCIe trains MBINIT at: the analog bypass's 8 GHz main
-// clock divided by 4, so a 2 GHz TX clock and forwarded clock.
+// clock divided by 4, so a 2 GHz TX clock and forwarded clock. Divided by 4
+// the TX clock and its quadrature clock are related only to within half a UI,
+// so the global delay puts the data samples and both lanes' REPAIRCLK samples
+// clear of the edges in either half (25 taps: see `SampleCheck`).
 task automatic setup_mbinit_rate();
   setup_ucie();
   set_main_clk(3, 2);
+  set_global_delay(25);
 endtask
 
 // Every RX lane on this die's own TX clock (1) or on the forwarded clock

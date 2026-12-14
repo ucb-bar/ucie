@@ -25,6 +25,7 @@ module Trainer_checker (
   input logic phyTrainIo_rxClkCalStart,
   input logic sw_abort,
   input logic swJobsEn,
+  input logic hwFullRate,
   input logic sw_job_valid,
   input logic sw_job_ready,
   input logic sw_job_bits_testKind,
@@ -225,6 +226,12 @@ module Trainer_checker (
   always_ff @(posedge clk or posedge rst)
     if (rst) sw_mode <= 1'b0;
     else if (state == S_RESET) sw_mode <= swJobsEn;
+
+  // So is whether the hardware side may train above 4 GT/s
+  logic hw_full_rate;
+  always_ff @(posedge clk or posedge rst)
+    if (rst) hw_full_rate <= 1'b0;
+    else if (state == S_RESET) hw_full_rate <= hwFullRate;
 
   // Cycles since the sub-state was entered, saturating
   logic [1:0] in_state;
@@ -441,8 +448,11 @@ module Trainer_checker (
     fail_ok ##1 phyTrainIo_fail && !sw_fail);
 
   // The hardware tuner trains only at 4 GT/s, so the LTSM advertises no
-  // more while it is the side picked in RESET
-  assert_trn_rate_cap: assert property (phyTrainIo_cap4GT == !sw_mode);
+  // more while it is the side picked in RESET, unless software said in
+  // RESET that it may train at every rate
+  assert_trn_rate_cap: assert property (
+    phyTrainIo_cap4GT == (!sw_mode && !hw_full_rate));
+  cover_trn_hw_full_rate: cover property (!sw_mode && !phyTrainIo_cap4GT);
 
   // ==========================================================================
   // Clock phase for the remote's Rx point test

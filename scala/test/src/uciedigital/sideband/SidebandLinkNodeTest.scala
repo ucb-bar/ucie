@@ -1,4 +1,3 @@
-/*
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
@@ -20,15 +19,32 @@ class SidebandLinkNodeTest
   def printDebug(msg: String): Unit =
     if (printDebugs) println(s"[SidebandLinkNodeTest] $msg")
 
-  // 128-bit (with-data) opcode per class so a tag can ride in the payload.
+  // One opcode per class. The register access request has no data, so it is
+  // a 64-bit packet on the link.
   val reqResp = SBMsgOpcode.MessageWith64bData.litValue
   val accComplete = SBMsgOpcode.CompletionWith64bData.litValue
   val accRequest = SBMsgOpcode.MemoryRead_32b.litValue
   val other = SBMsgOpcode.ManagementPortMsgWithData.litValue
-  val opsNoDp = Set[BigInt](0x10, 0x12, 0x17, 0x18, 0x1e, 0x1f)
+
+  // Opcodes without data, which are 64-bit packets with DP 0b
+  val noDataOps =
+    Set[BigInt](0x00, 0x02, 0x04, 0x08, 0x0a, 0x0c, 0x10, 0x12, 0x17)
+
+  // The priority packets and the management port message with data have no
+  // DP field
+  val opsNoDp = noDataOps ++ Set[BigInt](0x18, 0x1e, 0x1f)
 
   def mask(w: Int): BigInt = (BigInt(1) << w) - 1
-  def mkMsg(opcode: BigInt, tag: BigInt): BigInt = (tag << 64) | opcode
+  def hasData(opcode: BigInt): Boolean = !noDataOps.contains(opcode)
+  def bitWidthOf(msg: BigInt): Int = if (hasData(msg & 0x1f)) 128 else 64
+
+  // The tag rides in header bits [55:40], so it survives on every class. A
+  // packet with data also carries it in the payload.
+  def mkMsg(opcode: BigInt, tag: BigInt): BigInt = {
+    val payload = if (hasData(opcode)) tag & mask(64) else BigInt(0)
+    (payload << 64) | ((tag & mask(16)) << 40) | opcode
+  }
+  def tagOf(msg: BigInt): BigInt = (msg >> 40) & mask(16)
 
   def rank(op: BigInt): Int = op match {
     case `reqResp`     => 0
@@ -62,7 +78,20 @@ class SidebandLinkNodeTest
       depths: SidebandPriorityQueueDepths = SidebandPriorityQueueDepths(),
       timeout: Int = 512
   ) =
-    new SidebandLinkNode(msgW, linkW, 32, timeout, depths)
+    new SidebandLinkNode(msgW, linkW, timeout, depths)
+
+  // No flush and no containment clear, and both directions in PACKET mode
+  def initCtrl(c: SidebandLinkNode): Unit = {
+    c.io.flushRegAccess.poke(false.B)
+    c.io.clearParityContainment.poke(false.B)
+    c.io.ctrl.freezeAcceptingPackets.poke(false.B)
+    c.io.ctrl.txMode.poke(SBRxTxMode.PACKET)
+    c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
+    c.io.txIn.valid.poke(false.B)
+    c.io.rxOut.ready.poke(false.B)
+    c.io.rxIn.bits.poke(0.U)
+    c.io.rxIn.fwClock.poke(false.B)
+  }
 
   // Drive one bit onto the link, toggling the forwarded clock.
   def driveBit(c: SidebandLinkNode, bit: BigInt): Unit = {
@@ -73,11 +102,15 @@ class SidebandLinkNodeTest
     c.clock.step()
   }
 
-  // Serialize a message onto rxIn as 64-bit chunks separated by 32-bit idle gaps.
+  // Serialize a message onto rxIn as 64-bit chunks separated by 32-bit idle
+  // gaps. A packet is as long as its opcode says.
+  def feedRxSerial(c: SidebandLinkNode, msg: BigInt): Unit =
+    feedRxSerial(c, msg, bitWidthOf(msg))
+
   def feedRxSerial(
       c: SidebandLinkNode,
       msg: BigInt,
-      bitWidth: Int = 128
+      bitWidth: Int
   ): Unit = {
     val total = bitWidth + (bitWidth / 64) * 32
     for (i <- 0 until total) {
@@ -94,30 +127,36 @@ class SidebandLinkNodeTest
     c.io.rxIn.fwClock.poke(false.B)
   }
 
-  // Capture the serialized stream from txOut and reassemble it.
+  // Capture the serialized stream from txOut and reassemble it. The forwarded
+  // clock frames each 64-bit chunk, and both pins stay low for the 32 UI after
+  // it.
   def captureTxSerial(c: SidebandLinkNode, bitWidth: Int = 128): BigInt = {
     var guard = 0
-    while (c.io.txOut.d0.peek().litValue == 0 && guard < 100) {
+    while (c.io.txOut.fwClockD0.peek().litValue == 0 && guard < 100) {
+      c.io.txOut.d0.expect(0.U)
       c.clock.step()
       guard += 1
     }
+    assert(guard < 100, "forwarded clock never started")
     var result = BigInt(0)
     val chunks = bitWidth / 64
     for (chunk <- 0 until chunks) {
       for (b <- 0 until 64) {
+        c.io.txOut.fwClockD0.expect(1.U)
+        c.io.txOut.d0.expect(c.io.txOut.d1.peek())
         result |= c.io.txOut.d0.peek().litValue << (chunk * 64 + b)
         c.clock.step()
       }
-      if (chunk < chunks - 1) {
-        for (_ <- 0 until 32) {
-          c.clock.step()
-        }
+      for (_ <- 0 until 32) {
+        c.io.txOut.fwClockD0.expect(0.U)
+        c.io.txOut.d0.expect(0.U)
+        c.clock.step()
       }
     }
     result
   }
 
-  def takeRxOut(c: SidebandLinkNode): BigInt = {
+  def takeRxWord(c: SidebandLinkNode): BigInt = {
     c.io.rxOut.ready.poke(true.B)
     var guard = 0
     while (!c.io.rxOut.valid.peek().litToBoolean && guard < 50) {
@@ -125,15 +164,19 @@ class SidebandLinkNodeTest
       guard += 1
     }
     c.io.rxOut.valid.expect(true.B)
-    val t = c.io.rxOut.bits.data.peek().litValue >> 64
+    c.io.rxOut.bits.isRaw.expect(false.B)
+    val word = c.io.rxOut.bits.data.peek().litValue
     c.clock.step()
     c.io.rxOut.ready.poke(false.B)
-    t
+    word
   }
+
+  def takeRxOut(c: SidebandLinkNode): BigInt = tagOf(takeRxWord(c))
 
   describe("SidebandLinkNode TX path") {
     it("serializes a packet with parity set") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.txMode.poke(SBRxTxMode.PACKET)
         c.io.ctrl.freezeAcceptingPackets.poke(false.B)
         val msg = mkMsg(reqResp, BigInt("5a5a5a5a5a5a5a5a", 16))
@@ -148,6 +191,7 @@ class SidebandLinkNodeTest
 
     it("serializes a 64-bit message in RAW mode") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.txMode.poke(SBRxTxMode.RAW)
         c.io.ctrl.freezeAcceptingPackets.poke(false.B)
         val msg = mkMsg(reqResp, BigInt("0f0f0f0f0f0f0f0f", 16))
@@ -162,6 +206,7 @@ class SidebandLinkNodeTest
 
     it("freezes new accepts and signals allPacketsSent once drained") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.txMode.poke(SBRxTxMode.PACKET)
         c.io.ctrl.freezeAcceptingPackets.poke(false.B)
         c.io.txIn.bits.poke(mkMsg(reqResp, 1).U(msgW.W))
@@ -189,6 +234,7 @@ class SidebandLinkNodeTest
   describe("SidebandLinkNode RX parity") {
     it("delivers a message with valid parity") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         feedRxSerial(c, withParity(mkMsg(reqResp, 0xab)))
         assert(takeRxOut(c) == BigInt(0xab))
@@ -198,6 +244,7 @@ class SidebandLinkNodeTest
 
     it("drops a message with a corrupt CP bit") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         c.io.rxOut.ready.poke(true.B)
         feedRxSerial(c, withParity(mkMsg(reqResp, 7)) ^ (BigInt(1) << 62))
@@ -211,6 +258,7 @@ class SidebandLinkNodeTest
 
     it("drops a message with a corrupt DP bit") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         c.io.rxOut.ready.poke(true.B)
         feedRxSerial(c, withParity(mkMsg(reqResp, 7)) ^ (BigInt(1) << 63))
@@ -224,6 +272,7 @@ class SidebandLinkNodeTest
 
     it("drops a corrupt other-class message (CP is checked on every class)") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         c.io.rxOut.ready.poke(true.B)
         feedRxSerial(c, withParity(mkMsg(other, 5)) ^ (BigInt(1) << 62))
@@ -237,6 +286,7 @@ class SidebandLinkNodeTest
 
     it("delivers correctly-parity'd messages across all classes") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         for (
           (op, tag) <- Seq[(BigInt, BigInt)](
@@ -246,8 +296,10 @@ class SidebandLinkNodeTest
             (other, 4)
           )
         ) {
-          feedRxSerial(c, withParity(mkMsg(op, tag)))
-          assert(takeRxOut(c) == tag)
+          // Bits past a 64-bit packet's header carry no meaning
+          val msg = withParity(mkMsg(op, tag))
+          feedRxSerial(c, msg)
+          assert((takeRxWord(c) & mask(bitWidthOf(msg))) == msg)
         }
         c.io.err.sbParityErr.expect(false.B)
       }
@@ -257,6 +309,7 @@ class SidebandLinkNodeTest
   describe("SidebandLinkNode RX ordering and backpressure") {
     it("dequeues received messages in priority then FIFO order") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         c.io.rxOut.ready.poke(false.B)
         Seq[(BigInt, BigInt)](
@@ -276,6 +329,7 @@ class SidebandLinkNodeTest
       simulate(
         mkNode(SidebandPriorityQueueDepths(messageRequestOrResponse = 1))
       ) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         c.io.rxOut.ready.poke(false.B)
         feedRxSerial(
@@ -305,6 +359,7 @@ class SidebandLinkNodeTest
       "delivers a constrained-random mix of classes in priority then FIFO order"
     ) {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         c.io.rxOut.ready.poke(false.B)
         val rng = new Random(7)
@@ -329,6 +384,7 @@ class SidebandLinkNodeTest
   describe("SidebandLinkNode RX timeout and mode") {
     it("asserts desTimedout when a packet stalls mid-stream") {
       simulate(mkNode(timeout = 200)) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.PACKET)
         val msg = withParity(mkMsg(reqResp, 1))
         for (i <- 0 until 30) {
@@ -343,6 +399,7 @@ class SidebandLinkNodeTest
 
     it("delivers a 64-bit message in RAW mode") {
       simulate(mkNode()) { c =>
+        initCtrl(c)
         c.io.ctrl.rxMode.poke(SBRxTxMode.RAW)
         val msg = withParity(
           mkMsg(SBMsgOpcode.MessageWithoutData.litValue, 0)
@@ -355,9 +412,9 @@ class SidebandLinkNodeTest
           guard += 1
         }
         c.io.rxOut.valid.expect(true.B)
+        c.io.rxOut.bits.isRaw.expect(true.B)
         assert(c.io.rxOut.bits.data.peek().litValue == msg)
       }
     }
   }
 }
- */

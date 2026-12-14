@@ -1,7 +1,10 @@
 // Checks how the controller's PHY boundary lands on the Chisel PHY. Words
-// cross unchanged, the Rx Track word is the PHY's own, and while the
-// controller owns the PHY a disabled lane is tri-stated and Tx EQ follows
-// the controller. Otherwise PhyTest's tile settings reach the tiles as set.
+// cross unchanged, except that the P clock lane's and Track's received words
+// reach the controller through the clock repair detectors, and while the
+// controller owns the PHY a disabled lane is tri-stated, Tx EQ follows the
+// controller and the controller sets Rx termination, the last two unless
+// PhyTest keeps them. Otherwise PhyTest's tile settings reach the tiles as
+// set.
 
 module PhySignalTranslation_checker
   import verif_cfg_pkg::*;
@@ -13,6 +16,8 @@ module PhySignalTranslation_checker
   input logic clk,
   input logic rst,
   input logic ctl_sel,
+  input logic eq_from_phytest,
+  input logic term_from_phytest,
   input logic [N-1:0] tx_data_en,
   input logic tx_valid_en,
   input logic tx_track_en,
@@ -35,9 +40,16 @@ module PhySignalTranslation_checker
   input logic [N*W-1:0] phy_rx_data,
   input logic [W-1:0] phy_rx_valid,
   input logic [W-1:0] phy_rx_track,
+  input logic [W-1:0] phy_rx_clkp,
   input logic [N*W-1:0] mb_rx_data,
   input logic [W-1:0] mb_rx_valid,
   input logic [W-1:0] mb_rx_trk,
+  input logic [W-1:0] mb_rx_clkp,
+  input logic [W-1:0] mb_rx_clkn,
+  input logic rx_clk_from_txq_req_in,
+  input logic rx_clk_from_txq_req_out,
+  input logic rx_clk_from_txq_ack_in,
+  input logic rx_clk_from_txq_ack_out,
   input logic [S*ENP_W-1:0] tx_enp_in,
   input logic [S*ENP_W-1:0] tx_enn_in,
   input logic [S*EQ_W-1:0] tx_enp_eq_in,
@@ -70,8 +82,27 @@ module PhySignalTranslation_checker
     phy_tx_clkn == mb_tx_clkn);
   assert_pst_rx_words: assert property (
     mb_rx_data == phy_rx_data && mb_rx_valid == phy_rx_valid);
-  // REPAIRCLK judges Track on what the remote actually sent
-  assert_pst_rx_track: assert property (mb_rx_trk == phy_rx_track);
+  // REPAIRCLK judges the clock lanes and Track on what the remote actually
+  // sent: a lane reads as the reference pattern only after its last two
+  // words fit the pattern at some alignment, so a quiet lane never passes.
+  // Both clock lanes come from the P lane, and a detected lane follows the
+  // same phase.
+  assert_pst_rx_clk_quiet: assert property (
+    $past(phy_rx_clkp) == '0 && $past(phy_rx_clkp, 2) == '0 |->
+      mb_rx_clkp == '0);
+  assert_pst_rx_trk_quiet: assert property (
+    $past(phy_rx_track) == '0 && $past(phy_rx_track, 2) == '0 |->
+      mb_rx_trk == '0);
+  assert_pst_rx_clkn: assert property (mb_rx_clkn == mb_rx_clkp);
+  assert_pst_rx_ref_phase: assert property (
+    mb_rx_clkp != '0 && mb_rx_trk != '0 |-> mb_rx_trk == mb_rx_clkp);
+  cover_pst_rx_clk_detected: cover property (mb_rx_clkp != '0);
+  cover_pst_rx_trk_detected: cover property (mb_rx_trk != '0);
+  // The REPAIRCLK clock-detect handshake passes through
+  assert_pst_rx_clk_req: assert property (
+    rx_clk_from_txq_req_out == rx_clk_from_txq_req_in);
+  assert_pst_rx_clk_ack: assert property (
+    rx_clk_from_txq_ack_out == rx_clk_from_txq_ack_in);
   assert_pst_pll_lock: assert property (pll_lock_out == pll_lock_in);
 
   // ==========================================================================
@@ -110,20 +141,32 @@ module PhySignalTranslation_checker
     // since idle holds the lanes low with the Transmitters enabled
     assert_pst_tx_drive: assert property (
       ctl_sel && tx_en[i] |-> enp_o == enp_i && enn_o == enn_i);
-    // Tx EQ only when the controller enables it
+    // Tx EQ only when the controller enables it, or as PhyTest set it when
+    // PhyTest keeps it
     assert_pst_tx_eq_on: assert property (
-      ctl_sel && tx_en[i] && eq_en |->
+      ctl_sel && tx_en[i] && (eq_en || eq_from_phytest) |->
         enp_eq_o == enp_eq_i && enn_eq_o == enn_eq_i);
     assert_pst_tx_eq_off: assert property (
-      ctl_sel && tx_en[i] && !eq_en |-> enp_eq_o == '1 && enn_eq_o == '0);
+      ctl_sel && tx_en[i] && !eq_en && !eq_from_phytest |->
+        enp_eq_o == '1 && enn_eq_o == '0);
   end
 
-  // While selected, Rx termination is on only where PhyTest set it and the
-  // controller enables it, so the tiles agree with Rx Termination Status
+  // While selected, the controller sets Rx termination, every leg on or off
+  // as Rx Termination Status says, unless PhyTest keeps it
   assert_pst_rx_term: assert property (
-    ctl_sel |-> rx_res_on_out == (term_en ? rx_res_on_in : '0));
+    ctl_sel && !term_from_phytest |->
+      rx_res_on_out == (term_en ? '1 : '0));
+  assert_pst_rx_term_phytest: assert property (
+    ctl_sel && term_from_phytest |-> rx_res_on_out == rx_res_on_in);
   cover_pst_rx_term_off: cover property (
-    ctl_sel && !term_en && rx_res_on_in[RES_W-1:0] != '0);
+    ctl_sel && !term_from_phytest && !term_en &&
+      rx_res_on_in[RES_W-1:0] != '0);
+  cover_pst_rx_term_on: cover property (
+    ctl_sel && !term_from_phytest && term_en &&
+      rx_res_on_in[RES_W-1:0] == '0);
+  cover_pst_eq_phytest: cover property (
+    ctl_sel && eq_from_phytest && !eq_en && tx_data_en[0] &&
+      tx_enn_eq_in[EQ_W-1:0] != '0);
 
   cover_pst_idle_driven: cover property (
     ctl_sel && idle_tx && tx_data_en[0] && tx_enp_in[ENP_W-1:0] != '0);

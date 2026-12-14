@@ -34,6 +34,7 @@ class TrainerView(afe: AfeParams) extends RawModule {
     val remote = Input(new TrainerRemoteIO)
     val swJobsEn = Input(Bool())
     val swActive = Output(Bool())
+    val hwFullRate = Input(Bool())
     val autoFinishEn = Input(Bool())
     val finishWatermark =
       Input(UInt(LogPhyTrainerParams.residencyWidth.W))
@@ -43,6 +44,7 @@ class TrainerView(afe: AfeParams) extends RawModule {
   trainer.io.remote := p.remote
   trainer.io.swJobsEn := p.swJobsEn
   p.swActive := trainer.io.swActive
+  trainer.io.hwFullRate := p.hwFullRate
   trainer.io.autoFinishEn := p.autoFinishEn
   trainer.io.finishWatermark := p.finishWatermark
   p.sw <> trainer.io.sw

@@ -29,6 +29,13 @@ class TwoNodeLink(
     new SidebandInterfaceNode(sbMsgWidth, ncWidth, numCredits, depths)
   )
 
+  // No hold and no register access flush, so every packet must arrive
+  for (node <- Seq(a, b)) {
+    node.io.txHold := false.B
+    node.io.flushRequesterRegAccess := false.B
+    node.io.flushCompleterRegAccess := false.B
+  }
+
   b.io.rxIn <> a.io.txOut
   a.io.txCreditReturn := b.io.rxCreditReturn
   a.io.rxIn <> b.io.txOut
@@ -56,10 +63,27 @@ class SidebandInterfaceNodeTest
   val accComplete = SBMsgOpcode.CompletionWithoutData.litValue
   val accRequest = SBMsgOpcode.MemoryRead_32b.litValue
   val other = SBMsgOpcode.ManagementPortMsgWithoutData.litValue
-  val opsNoDp = Set[BigInt](0x10, 0x12, 0x17, 0x18, 0x1e, 0x1f)
+
+  // Opcodes without data. On FDI and RDI these send only the header phases,
+  // and DP is 0b.
+  val noDataOps =
+    Set[BigInt](0x00, 0x02, 0x04, 0x08, 0x0a, 0x0c, 0x10, 0x12, 0x17)
+
+  // The priority packets and the management port message with data have no
+  // DP field
+  val opsNoDp = noDataOps ++ Set[BigInt](0x18, 0x1e, 0x1f)
 
   def mask(w: Int): BigInt = (BigInt(1) << w) - 1
-  def mkMsg(opcode: BigInt, tag: BigInt): BigInt = (tag << 64) | opcode
+  def hasData(opcode: BigInt): Boolean = !noDataOps.contains(opcode)
+
+  // The tag rides in header bits [55:40], so it survives on every class. A
+  // packet with data also carries it in the payload.
+  def mkMsg(opcode: BigInt, tag: BigInt): BigInt = {
+    val payload = if (hasData(opcode)) tag & mask(64) else BigInt(0)
+    (payload << 64) | ((tag & mask(16)) << 40) | opcode
+  }
+  def tagOf(msg: BigInt): BigInt = (msg >> 40) & mask(16)
+  def beatsOf(msg: BigInt): Int = if (hasData(msg & 0x1f)) n else 64 / ncW
 
   def rank(op: BigInt): Int = op match {
     case `reqResp`     => 0
@@ -89,8 +113,15 @@ class SidebandInterfaceNodeTest
     ) << 63)
   }
 
+  def initCtrl(c: SidebandInterfaceNode): Unit = {
+    c.io.txHold.poke(false.B)
+    c.io.flushRequesterRegAccess.poke(false.B)
+    c.io.flushCompleterRegAccess.poke(false.B)
+  }
+
+  // Sends the phases the remote serializer would send for this opcode
   def feedRx(c: SidebandInterfaceNode, msg: BigInt): Unit = {
-    for (i <- 0 until n) {
+    for (i <- 0 until beatsOf(msg)) {
       c.io.rxIn.valid.poke(true.B)
       c.io.rxIn.bits.poke(((msg >> (i * ncW)) & mask(ncW)).U(ncW.W))
       c.clock.step()
@@ -183,6 +214,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 1, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.txCreditReturn.poke(false.B)
         pushTx(c, mkMsg(reqResp, 1)) // consumes the only credit
 
@@ -196,6 +228,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 1, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.txCreditReturn.poke(false.B)
         pushTx(c, mkMsg(reqResp, 1)) // consumes the only credit
 
@@ -212,6 +245,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 1, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.txCreditReturn.poke(false.B)
         pushTx(c, mkMsg(reqResp, 1))
 
@@ -231,6 +265,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 32, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.rxOut.ready.poke(true.B)
         feedRx(
           c,
@@ -252,6 +287,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 32, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.rxOut.ready.poke(true.B)
         feedRx(
           c,
@@ -273,6 +309,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 32, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.rxOut.ready.poke(true.B)
         feedRx(c, withParity(mkMsg(other, 5)) ^ (BigInt(1) << 62)) // corrupt CP
         var sawRx = false
@@ -291,6 +328,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 32, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.rxOut.ready.poke(true.B)
         for (
           (op, tag) <- Seq[(BigInt, BigInt)](
@@ -300,14 +338,15 @@ class SidebandInterfaceNodeTest
             (other, 4)
           )
         ) {
-          feedRx(c, withParity(mkMsg(op, tag)))
+          val msg = withParity(mkMsg(op, tag))
+          feedRx(c, msg)
           var guard = 0
           while (!c.io.rxOut.valid.peek().litToBoolean && guard < 12) {
             c.clock.step()
             guard += 1
           }
           c.io.rxOut.valid.expect(true.B)
-          assert((c.io.rxOut.bits.peek().litValue >> 64) == tag)
+          c.io.rxOut.bits.expect(msg.U(msgW.W))
           c.clock.step()
         }
         c.io.sbParityErr.expect(false.B)
@@ -320,6 +359,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 32, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.rxOut.ready.poke(false.B)
         Seq[(BigInt, BigInt)](
           (reqResp, 1),
@@ -338,7 +378,7 @@ class SidebandInterfaceNodeTest
           while (!c.io.rxOut.valid.peek().litToBoolean) {
             c.clock.step()
           }
-          val t = c.io.rxOut.bits.peek().litValue >> 64
+          val t = tagOf(c.io.rxOut.bits.peek().litValue)
           c.clock.step()
           t
         }
@@ -349,6 +389,7 @@ class SidebandInterfaceNodeTest
     it("asserts rxPriorityQueuesFull only for the full target queue") {
       val depths = SidebandPriorityQueueDepths(messageRequestOrResponse = 2)
       simulate(new SidebandInterfaceNode(msgW, ncW, 32, depths)) { c =>
+        initCtrl(c)
         c.io.rxOut.ready.poke(false.B)
         feedRx(c, withParity(mkMsg(reqResp, 1)))
         feedRx(
@@ -387,6 +428,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 32, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         val rng = new Random(7)
         val classes = Seq(reqResp, accComplete, accRequest, other)
         val count = 20
@@ -404,7 +446,7 @@ class SidebandInterfaceNodeTest
         c.io.rxOut.ready.poke(true.B)
         while (got.size < count && guard < 2000) {
           if (c.io.rxOut.valid.peek().litToBoolean) {
-            got += c.io.rxOut.bits.peek().litValue >> 64
+            got += tagOf(c.io.rxOut.bits.peek().litValue)
           }
           c.clock.step()
           guard += 1
@@ -423,6 +465,7 @@ class SidebandInterfaceNodeTest
       simulate(
         new SidebandInterfaceNode(msgW, ncW, 32, SidebandPriorityQueueDepths())
       ) { c =>
+        initCtrl(c)
         c.io.rxOut.ready.poke(false.B)
         feedRx(c, withParity(mkMsg(reqResp, 1)))
         feedRx(
@@ -447,7 +490,7 @@ class SidebandInterfaceNodeTest
           guard += 1
         }
         c.io.rxOut.valid.expect(true.B)
-        assert((c.io.rxOut.bits.peek().litValue >> 64) == BigInt(9))
+        assert(tagOf(c.io.rxOut.bits.peek().litValue) == BigInt(9))
       }
     }
   }

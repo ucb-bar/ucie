@@ -8,8 +8,9 @@ import org.scalatest.funspec.AnyFunSpec
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.macros.clocking._
 
-/** One rate of the one-lane link: the PLL, its reference and divide ratio, and
-  * the TX clock ratio (`TxClkSel` /1, /2 or /4).
+/** One rate of the one-lane link: the PLL, its reference and divide ratio, the
+  * TX clock ratio (`TxClkSel` /1, /2 or /4), and whether the main clock is the
+  * 8 GHz PLL doubled (`mainClkSel` X2).
   */
 case class LinkRate(
     name: String,
@@ -17,7 +18,8 @@ case class LinkRate(
     fRefMhz: Double,
     nDiv: Int,
     div: Int,
-    lockUs: Double
+    lockUs: Double,
+    x2: Boolean = false
 ) {
   def settings =
     if (use12G) ClockingTile.pll12Settings else ClockingTile.pll8Settings
@@ -130,7 +132,8 @@ class OneLaneLinkBench(r: LinkRate, run: LinkRun) extends ExtModule {
     .replace("@F_REF@", r.fRefMhz.toString)
     .replace("@NDIV@", r.nDiv.toString)
     .replace("@DIV@", r.div.toString)
-    .replace("@MAINSEL@", if (r.use12G) "0" else "1")
+    .replace("@MAINSEL@", if (r.use12G) "0" else if (r.x2) "2" else "1")
+    .replace("@MULT@", if (r.x2) "2" else "1")
     .replace("@CODE_BYP@", s.codeByp.toString)
     .replace("@DBIAS@", s.dbias.toString)
     .replace("@LOCK_US@", r.lockUs.toString)
@@ -234,7 +237,8 @@ module OneLaneLinkBench(
   localparam real F_REF_MHZ = @F_REF@;
   localparam integer NDIV = @NDIV@;
   localparam integer DIV = @DIV@;
-  localparam real T_MAIN = 1.0e6 / (F_REF_MHZ * NDIV);  // main clock period
+  localparam integer MULT = @MULT@;                      // 2: X2 doubler
+  localparam real T_MAIN = 1.0e6 / (F_REF_MHZ * NDIV * MULT);  // main clock period
   localparam real T_OUT = T_MAIN * DIV;                  // TX clock period
   localparam real UI = T_OUT / 2.0;                      // both edges carry a bit
   localparam real TAP_G = 1.6;   // global delay line, ps a tap (model)
@@ -842,6 +846,10 @@ object OneLaneLinkSpec {
     LinkRate("8G_8GHz_div2", false, 100.0, 80, 2, 15.0),
     LinkRate("4G_8GHz_div4", false, 100.0, 80, 4, 15.0)
   )
+  // 32 Gb/s: the 8 GHz PLL doubled to 16 GHz by main_clk_sel_core's X2, /1.
+  val ratesX2 = Seq(
+    LinkRate("32G_8GHz_x2_div1", false, 100.0, 80, 1, 15.0, x2 = true)
+  )
   def seed(i: Int) = 1 + 10 * i
   // Bit counts and jitter from the environment, so long runs need no edit:
   // ONELANE_SWEEP_BITS (per sweep point); ONELANE_JITTER=0 and
@@ -864,7 +872,7 @@ class OneLaneLinkSpec extends AnyFunSpec {
   import OneLaneLinkSpec._
 
   describe("one-lane link, phase sweep (phase code x global delay line)") {
-    rates.zipWithIndex.foreach { case (r, i) =>
+    (rates ++ ratesX2).zipWithIndex.foreach { case (r, i) =>
       it(
         s"should find an error-free best position and log its margins at ${r.name} using Verilator"
       ) {

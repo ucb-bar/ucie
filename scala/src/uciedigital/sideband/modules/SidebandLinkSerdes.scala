@@ -153,8 +153,12 @@ class SidebandLinkDeserializer(
     val msgW: Int,
     val desTimeoutCycles: Int,
 
-    // Idle cycles that re-frame the capture, far below SBINIT's 1 ms
-    val sbGapCycles: Int = 96
+    // Idle cycles that re-frame a RAW capture. The forwarded clock is the
+    // remote's local clock gated, so a cycle is a UI, and every RAW word ends
+    // in 32 UI of stopped clock. Re-framing in each of those gaps puts a
+    // receiver that leaves reset mid-word, as one does when the remote is
+    // already in SBINIT, back on the remote's words.
+    val sbGapCycles: Int = 16
 ) extends Module {
   val io = IO(new Bundle {
     val ctrl = new Bundle {
@@ -175,10 +179,13 @@ class SidebandLinkDeserializer(
     desTimeoutCycles > (msgW + 64),
     "Need to atleast let largest message process"
   )
+  // Inside a word the sampled activity bit changes every 2 UI. The re-frame
+  // lands about 6 cycles after the count starts and must clear before the
+  // next word's first edge, 32 UI after the last one.
   require(
-    sbGapCycles > 32,
-    "sbGapCycles must exceed the 32 UI the serializer gates between chunks, " +
-      "or a 128-bit packet re-frames at its own mid-packet gap"
+    sbGapCycles >= 8 && sbGapCycles <= 24,
+    "sbGapCycles must sit between a word's activity changes and the 32 UI " +
+      "gap after it"
   )
 
   // ===========================================================================
@@ -362,8 +369,12 @@ class SidebandLinkDeserializer(
         completePacket
       )
 
-      // Bit 1 changes every second edge, for sampling margin
-      val activityCounter = RegInit(0.U(2.W))
+      // Bit 1 changes every second edge, for sampling margin. It starts at 1,
+      // so the first edge changes bit 1 too: a receiver that leaves reset
+      // with one edge of the remote's word left must still see activity, or
+      // the gap after that word does not re-frame. Bit 1 is still 0 at
+      // reset, so reset itself shows none.
+      val activityCounter = RegInit(1.U(2.W))
       activityCounter := activityCounter + 1.U
 
       // Counts a word ending on this edge, because the clock stops after it

@@ -7,7 +7,7 @@
 // sends in UI `t` is `DataIN[tree_bit_order(t)]` -- the reversal of the
 // `SERDES_STAGES` index bits -- and an RX tile deserializes through the mirror
 // image, so `dout[j]` is the bit it received in UI `tree_bit_order(j)`. The
-// delivered tiles send and receive in plain order, so the `TX_EDIT4_DCC` and
+// real tiles send and receive in plain order, so the `TX_EDIT4_DCC` and
 // `RX_EDIT_DCC` shims cancel the trees with `shuffle`, as does a testbench
 // that wires the tile models up directly. See `tree_ser` in `common/tx.sv`.
 package ucie_serdes_order;

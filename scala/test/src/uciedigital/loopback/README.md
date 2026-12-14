@@ -23,7 +23,8 @@ wake path.
 ### LogPhyStagedBringupTest
 
 Two `LogicalPhy` instances cross-wired at the analog boundary, with no adapter
-above them. The RDI handshakes are auto-acked by the harness.
+above them. The harness answers the RDI wake, clock and stall handshakes with
+the Adapter's own handshake blocks, and the test drives `lp_state_req`.
 
 This is where a training failure gets located. It walks the LTSM one state at a
 time, from RESET through SBINIT, MBINIT, MBTRAIN and LINKINIT to ACTIVE, then
@@ -45,14 +46,25 @@ Two `UcieDigitalTop` instances with their register blocks, driven by one
 TileLink master per die and nothing else. A stage that passes here is a stage
 software can reach.
 
-One register write on die 0 brings the whole link up. Die 1 wakes on the
-sideband pattern and opens its own FDI without ever being written.
+Software on each die sets Raw Format, as `ctrl_config` does, and only die 0
+writes Start Link Training. Die 1 wakes on the sideband pattern and opens its
+own FDI without ever being told to train.
 
 ## Harnesses
 
 Each testbench has a harness that cross-wires the two dies and exposes what the
-tests observe. The analog macro is not modelled, so `pllLock`,
-`clocksUngatedAndStable` and `txSelfCalDone` are tied high.
+tests observe. Every die is the single-clock build, so the divided clocks are
+the harness clock. The analog macro is not modelled: `LoopbackPhy` passes the
+mainband words across unchanged, one every cycle with no back pressure, ties
+`pllLock` high and answers MBINIT.REPAIRCLK's clock-detect switch a cycle
+after the request. The RX clock lanes carry the partner's clock words only
+while the switch holds, so a REPAIRCLK that never asks fails. The hardware
+tuner is `DefaultTuner`, so the link trains at 4 GT/s on the reset codes.
+
+Each test holds reset for several cycles, as a chip does. With ChiselSim's
+single cycle, a serializer's pre-reset state can put a forwarded clock edge on
+the partner's bump after the partner's receiver has left reset, and the
+partner then latches a deserializer timeout.
 
 Observation goes through one packed word rather than one port per signal.
 Registering many scopes makes the generated Verilator model fault at time zero,
@@ -87,8 +99,8 @@ The MBINIT.PARAM exchange agrees because both dies advertise the same all-zero
 parameters. Nothing is really negotiated.
 
 The MBTRAIN vref and centering substates complete immediately, because
-`PhyLaneTrainer` has no calibration hardware to drive. Revisit those stages once
-the analog knobs are wired.
+`DefaultTuner` skips every operation. Revisit those stages once a tuner with
+calibration is wired.
 
 Payloads are tagged deterministic patterns rather than random data, so a swapped
 beat, a stale beat and a lane permutation each fail differently. Data-dependent

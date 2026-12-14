@@ -132,6 +132,9 @@ class Trainer(afeParams: AfeParams) extends Module {
     val swJobsEn = Input(Bool())
     val swActive = Output(Bool())
 
+    // The hardware side may train above 4 GT/s. Read only in RESET.
+    val hwFullRate = Input(Bool())
+
     val autoFinishEn = Input(Bool())
     val finishWatermark = Input(UInt(LogPhyTrainerParams.residencyWidth.W))
 
@@ -161,8 +164,10 @@ class Trainer(afeParams: AfeParams) extends Module {
   // The tuner side is read only in RESET, so a write mid link cannot split
   // an exchange between software and the hardware tuner
   val swActive = RegInit(false.B)
+  val hwFullRate = RegInit(false.B)
   when(tr.ltsmState === LTSMState.sRESET) {
     swActive := io.swJobsEn
+    hwFullRate := io.hwFullRate
   }
   io.swActive := swActive
 
@@ -241,8 +246,9 @@ class Trainer(afeParams: AfeParams) extends Module {
   val calPending = calState === CalState.sWaitCal
 
   // The hardware side trains on the PHY's reset codes, which hold only at
-  // 4 GT/s
-  tr.cap4GT := !swActive
+  // 4 GT/s, unless software set the codes for every rate it allows and says
+  // so with `hwFullRate`
+  tr.cap4GT := !swActive && !hwFullRate
 
   // ===========================================================================
   // Fail

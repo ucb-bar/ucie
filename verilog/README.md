@@ -134,14 +134,14 @@ exercises -- but the level a lane slices against is the supply rather than the
 divider, so `rxctl_<lane>_vref` centres near the middle of the ladder rather
 than near the bottom of it.
 
-The shims also stand in for what the delivered tiles do that the tile models
+The shims also stand in for what the real tiles do that the tile models
 leave to their benches. The tiles send and receive bit 0 first, so the shims
 cancel the models' bit-reversing serdes trees with `shuffle`
 (`common/serdes_order_pkg.sv`). The RX tile runs its own front-end handover, so
 the RX shims drive the models' `a_en`/`a_pc`/`b_en`/`b_pc`/`sel_a` from
 `rx_afe_sequencer`. `RES_ON` (six legs to VSS) becomes the termination's enable
 and a count of legs on, and `VREF` is the reference code. Each tile's
-duty-cycle corrector is the delivered `dcc` model, which passes the clock unchanged
+duty-cycle corrector is the `dcc` model from `scala/resources/vsrc`, which passes the clock unchanged
 and answers the calibration controller on `cmp_q`.
 
 ## Where the sampling point lands
@@ -177,7 +177,7 @@ The sweep has to be on the global line. A lane's own delay line only trims it
 against the spread of the clock trees -- between the TX arms on one side, and
 between each RX arm and its replica on the other -- with `TX_DCDL_TAPS` taps
 of `DCDL_DELAY_STEP`, a fraction of a UI in all, where the global line covers a little
-over a UI. The RX lane's line is on the clock, as on the delivered tile, so
+over a UI. The RX lane's line is on the clock, as on the real tile, so
 more taps there move the sampling point later in the UI, as on the TX side.
 
 ## Running
@@ -210,5 +210,5 @@ with `None` (the default) selecting the behavioral models out of
 Xcelium needs a real Spectre ahead of Liberate's stub on `PATH`:
 
 ```bash
-PATH=/tools/cadence/SPECTRE/SPECTRE251/bin:$PATH cargo test
+PATH=<spectre install>/bin:$PATH cargo test
 ```

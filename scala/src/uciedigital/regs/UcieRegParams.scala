@@ -16,7 +16,8 @@ object UciePackageType extends Enumeration {
 }
 
 case class PhyCapabilityRegParams(
-    // Per rate. A rate not in the map is unterminated.
+    // Per rate, the reset value of the vendor block's `rx_term_at_rate`,
+    // which software can rewrite. A rate not in the map is unterminated.
     terminatedAtRate: Map[Int, Boolean],
     txEqSupport: Boolean,
     txVswingCode: Int,
@@ -118,6 +119,14 @@ case class UcieRegParams(
 }
 
 object UcieRegParams {
+
+  /** `terminatedAtRate` as a mask, bit i for SpeedMode code i. */
+  def rxTermAtRateBits(pc: PhyCapabilityRegParams): BigInt =
+    SpeedMode.gtsPerCode.zipWithIndex.collect {
+      case (gts, i) if pc.terminatedAtRate.getOrElse(gts, false) =>
+        BigInt(1) << i
+    }.sum
+
   // These headers are fixed to the Consortium's Vendor ID
   val ConsortiumVendorId = 0xd2de
 

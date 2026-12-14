@@ -21,6 +21,8 @@ class LinkTrainingSM(
   val io = IO(new Bundle {
     val pwrGood = Input(Bool())
     val retryTrainingAmt = Input(UInt(retryW.W))
+    // MBINIT.REPAIRCLK passes without checking the clock lanes
+    val repairClkBypass = Input(Bool())
     val localPhyParamSettings = Flipped(Valid(new PHYParamExchangeIO()))
     val linkTrainingParameters = new LinkOperationParameters()
     val swStartLinkTraining = Input(Bool())
@@ -398,6 +400,18 @@ class LinkTrainingSM(
 
   // MBINIT.CAL is implementation specific, so software ends it
   mbInitSM.io.mbInitCalDone := io.phyTrainIo.mbInitCalDone
+
+  // REPAIRCLK's clock-detect request to the PHY, from a flop, and only while
+  // MBINIT runs, so a timeout there gives the RX its forwarded clock back.
+  // The responder arms its reader only once the PHY has answered.
+  mbInitSM.io.repairClkBypass := io.repairClkBypass
+  val rxClkFromTxQReq = RegNext(
+    mbInitSM.io.rxClkFromTxQReq && currentState === LTState.sMBINIT,
+    false.B
+  )
+  io.phyCtrlIo.rxClkFromTxQReq := rxClkFromTxQReq
+  mbInitSM.io.rxClkSrcSettled :=
+    io.phyCtrlIo.rxClkFromTxQAck === rxClkFromTxQReq
   // MBInitSM keeps its sub-state after a timeout, so the start ends with
   // MBINIT and no calibration runs on in TRAINERROR.
   io.phyTrainIo.mbInitCalStart := mbInitSM.io.mbInitCalStart &&

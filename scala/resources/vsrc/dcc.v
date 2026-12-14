@@ -1,6 +1,4 @@
-// The delivered model of the duty-cycle corrector both lane tiles embed; only this header is changed.
-//
-// Functional model of the duty-cycle corrector `dcc`. It gives the hard macro's port list and lets a
+// Functional model of the duty-cycle corrector `dcc`, which both lane tiles embed. It gives the hard macro's port list and lets a
 // calibration controller be simulated against it. It is not a model of the cell's performance.
 // The supplies `vdd` and `vss` are not ports here.
 //

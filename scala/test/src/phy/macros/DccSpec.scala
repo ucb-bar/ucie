@@ -10,8 +10,8 @@ import _root_.circt.stage.ChiselStage
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
-// The delivered `dcc.v`, with one lane's input duty cycle, actuator step and
-// comparator offset.
+// The corrector's model, `dcc.v`, with one lane's input duty cycle,
+// actuator step and comparator offset.
 class DccModel(dutyIn: Double, step: Double, offset: Double)
     extends BlackBox(
       Map(
@@ -414,7 +414,9 @@ class DccSpec extends AnyFunSpec {
           assert(net.nonEmpty && pins(pin) == net, s"$wrapper.$pin")
           // Only the two ports use the net: nothing between them.
           assert(
-            body.split(java.util.regex.Pattern.quote(s"($net)"), -1).length == 3,
+            body
+              .split(java.util.regex.Pattern.quote(s"($net)"), -1)
+              .length == 3,
             s"$wrapper.$pin: $net goes elsewhere too"
           )
         }

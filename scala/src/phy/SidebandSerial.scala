@@ -59,9 +59,8 @@ class SidebandSerialIO(packetBits: Int) extends Bundle {
   * runs on the sideband TX clock, the forwarded clock is a gated clock of the
   * same rate produced through a 2:1 serializer, data is held for the full
   * period, and the receiver samples on the falling edge, in the middle of the
-  * eye.
-  * Packets cross into the TX clock through a queue, and received ones out of
-  * the forwarded clock through another, so the rest of the link is on this
+  * eye. Packets cross into the TX clock through a queue, and received ones out
+  * of the forwarded clock through another, so the rest of the link is on this
   * module's clock.
   *
   * @param packetBits

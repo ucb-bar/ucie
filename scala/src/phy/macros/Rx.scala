@@ -50,8 +50,8 @@ class RxDataLaneIO extends Bundle {
 
 /** One UCIe RX data tile: termination, a front end with its own offset loop,
   * odd and even samplers on the two clock edges, and a 1:32 deserializer, on a
-  * clock through a local delay line and a duty-cycle corrector. The
-  * corrector's controller, `dccCal`, sits beside the tile.
+  * clock through a local delay line and a duty-cycle corrector. The corrector's
+  * controller, `dccCal`, sits beside the tile.
   *
   * The tile hands over `O_ST5<k>`, the k-th rising-edge sample, and `E_ST5<k>`,
   * the k-th falling-edge one. Interleaving them gives the word in arrival
@@ -87,8 +87,8 @@ object RxDataLane {
   /** Wires an RX tile's pins, data or clock lane, to the lane's bundle, and
     * puts the corrector's controller beside the tile.
     */
-  def connect(io: RxDataLaneIO, bb: RxTilePins, dccCalImpl: DccCalImpl)(
-      implicit includeDefaultModels: Boolean
+  def connect(io: RxDataLaneIO, bb: RxTilePins, dccCalImpl: DccCalImpl)(implicit
+      includeDefaultModels: Boolean
   ): Unit = {
     bb.D2D_RX := io.din
     bb.CLK_IN_RX := io.clk
@@ -108,9 +108,9 @@ object RxDataLane {
   }
 }
 
-/** The pins of the delivered RX data tile, `RX_EDIT_DCC`, under its names. Left
-  * off are the supplies (VDD, VSS), which the physical flow connects, and the
-  * internal nodes the tile brings out for probing.
+/** The pins of the RX data tile, `RX_EDIT_DCC`, under its names. Left off are
+  * the supplies (VDD, VSS), which the physical flow connects, and the internal
+  * nodes the tile brings out for probing.
   */
 class RxTilePins extends Bundle {
   val D2D_RX = Input(Bool())
@@ -135,7 +135,7 @@ class RxTilePins extends Bundle {
   val cmp_q = Output(Bool())
 }
 
-/** The delivered RX data tile, `RX_EDIT_DCC`. */
+/** The RX data tile, `RX_EDIT_DCC`. */
 class VerilogRxDataLane(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
     with HasBlackBoxResource {
@@ -182,7 +182,7 @@ class RxClkTilePins extends RxTilePins {
   val CLK_OUT = Output(Clock())
 }
 
-/** The delivered forwarded-clock RX tile, `RX_CKP`.
+/** The forwarded-clock RX tile, `RX_CKP`.
   *
   * Its model instantiates the data tile's, `RX_EDIT_DCC`, which only
   * [[VerilogRxDataLane]] adds: firtool rejects a second copy of that file. So a
@@ -201,10 +201,10 @@ class VerilogRxClkLane(implicit includeDefaultModels: Boolean = false)
   }
 }
 
-/** The N forwarded-clock bump's termination and ESD clamp, the delivered
-  * `RX_CKN`, and nothing else: only the P lane carries the forwarded clock on,
-  * so the N bump is just loaded like a lane. `RES_ON` enables its termination
-  * legs to VSS, as on an RX tile. The physical flow connects the supplies.
+/** The N forwarded-clock bump's termination and ESD clamp, `RX_CKN`, and
+  * nothing else: only the P lane carries the forwarded clock on, so the N bump
+  * is just loaded like a lane. `RES_ON` enables its termination legs to VSS, as
+  * on an RX tile. The physical flow connects the supplies.
   */
 class RxTermination(implicit includeDefaultModels: Boolean = false)
     extends BlackBox
