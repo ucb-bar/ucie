@@ -5,9 +5,10 @@ import chisel3.experimental.BundleLiterals._
 import chisel3.util._
 
 // The two power-supply-induced jitter (PSIJ) test macros: the tracker, which
-// drives one RX lane's local delay line, and the trainer PLL, an 8 GHz PLL
-// with a supply-tone canceller in its loop. Blackboxes keep the cells' module
-// and pin names. Supplies are omitted; the physical flow connects them.
+// is built into one RX data lane's tile (`RxPsijLane`) and drives its local
+// delay line, and the trainer PLL, an 8 GHz PLL with a supply-tone canceller
+// in its loop. Blackboxes keep the cells' module and pin names. Supplies are
+// omitted; the physical flow connects them.
 
 object PsijTracker {
 
@@ -40,7 +41,7 @@ class PsijTrackerCfgIO extends Bundle {
   /** Step per update, in 1/16 code. */
   val gain = UInt(PsijTracker.gainWidth.W)
 
-  /** Flips the loop's sign. 0 is negative feedback for the delivered cell. */
+  /** Flips the loop's sign. 0 is negative feedback for the hard macro. */
   val earlyInvert = Bool()
 
   /** The internal global delay line on the reference, thermometer coded. Sets
@@ -92,6 +93,10 @@ class PsijTrackerIO extends Bundle {
   * Code k sets the `local_delayline_Dctrl` bits of ranks 0 to k-1, in the
   * cell's scrambled order. With `psij_digital_auto_enable` low, the code is
   * `psij_digital_code_manual` from the next update on.
+  *
+  * The PHY has the tracker only inside its lane's tile, `RxPsijLane`. This bare
+  * cell is for checking the tracker's model, and must not share a design with
+  * that tile, whose model adds the same file.
   */
 class PsijTracker(implicit includeDefaultModels: Boolean = false)
     extends BlackBox

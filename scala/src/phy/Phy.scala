@@ -354,7 +354,8 @@ class PhyRegsIO(numLanes: Int = 16) extends Bundle {
   // an RX tile like the rest; its delay line and corrector are on its
   // deserializer's clock, not on the tap it hands the lane clock network. The
   // N clock bump has only a termination, so only its `RES_ON` does anything.
-  // On the PSIJ tracker's lane, `Dctrl` reaches the tile through the tracker.
+  // On the PSIJ tracker's lane the tracker is part of the tile, and `Dctrl`
+  // reaches the tile's delay line as the tracker's manual code.
   val rxctl = Input(Vec(numLanes + 4, new RxLaneDigitalCtlIO))
   // Per TX lane (indexed like `txctl`): whole-UI delay before the serializer,
   // 0 to `Phy.MaxUiDelay`. At 1, a word's last UI goes out first in the next
@@ -402,7 +403,7 @@ class PhyIO(numLanes: Int = 16) extends Bundle {
 }
 
 /** @param psijTrackerLane
-  *   the RX data lane whose delay line the PSIJ tracker drives, if any
+  *   the RX data lane whose tile has the PSIJ tracker built in, if any
   * @param hasPsijPll
   *   whether the PHY has the PSIJ trainer PLL
   * @param dccCalImpl
@@ -624,44 +625,23 @@ class Phy(
 
   // PSIJ TRACKER
   //
-  // The tracker's `local_delayline_Dctrl` pins are wired straight to one RX
-  // data lane's `Dctrl` pins, in place of the lane's delay register. So that
-  // the lane works whether or not the tracker does, the tracker starts out of
-  // the loop: with `autoEn` low, the lane's own delay register goes to the
-  // lane, as a tap count, from the tracker's next update. Updates follow the
-  // tracker's reference, which runs whenever the RX clock and the RX dividers
-  // do. With `rst` set the lane stays at 16 taps.
+  // The tracker is part of one RX data lane's tile (`RxPsijLane`): it drives
+  // the tile's local delay line, and its replica runs on the tile's own clock.
+  // So that the lane works whether or not the tracker does, the tracker starts
+  // out of the loop: with `autoEn` low, the lane's own delay register goes to
+  // the lane, as a tap count, from the tracker's next update. Updates follow
+  // the tracker's reference, which runs whenever the RX clock and the RX
+  // dividers do. With `rst` set the lane stays at 16 taps.
   //
   // The reference is the RX clock from the tree's root, divided by 16 on the
-  // debug supply. The replica takes a leaf of the RX tree beside the lane.
-  val psijTrackerDctrl: Option[UInt] = psijTrackerLane.map { lane =>
-    noPrefix {
-      val tracker = Module(new PsijTracker)
-      tracker.suggestName("psijTracker")
-      val refDiv = Module(new Divider16Rx)
-      refDiv.suggestName("psijTrackerRefDiv")
-      refDiv.io.CLK_Single := clkDist.io.psijTrackerRefDivClk
-      refDiv.io.RESET := rxDividerRst
-      clkDist.io.psijTrackerRefDiv16 := refDiv.io.CLK16
-      tracker.io.clk_dirty := clkDist.io.psijTrackerClk
-      tracker.io.clk_clean_divided := clkDist.io.psijTrackerRefClk
-      val cfg = io.clkRst.psij.tracker
-      tracker.io.global_delayline_Dctrl := cfg.delay
-      tracker.io.psij_digital_arst := cfg.rst
-      tracker.io.psij_digital_auto_enable := cfg.autoEn
-      tracker.io.psij_digital_gain := cfg.gain
-      tracker.io.psij_digital_early_invert := cfg.earlyInvert
-      // The register is thermometer coded, and the tracker takes a count. The
-      // tracker's code order differs, so a count gives about the same delay.
-      val taps = PopCount(io.regs.rxctl(lane).tile.Dctrl)
-      tracker.io.psij_digital_code_manual :=
-        Mux(taps > PsijTracker.maxCode.U, PsijTracker.maxCode.U, taps)
-      io.clkRst.psij.trackerStatus.code := tracker.io.psij_digital_code_monitor
-      io.clkRst.psij.trackerStatus.early := tracker.io.bbpd_early_out
-      tracker.io.local_delayline_Dctrl
-    }
-  }
-  if (psijTrackerLane.isEmpty) {
+  // debug supply. The lane loop below wires the rest of the tracker's pins.
+  if (psijTrackerLane.nonEmpty) {
+    val refDiv = Module(new Divider16Rx)
+    refDiv.suggestName("psijTrackerRefDiv")
+    refDiv.io.CLK_Single := clkDist.io.psijTrackerRefDivClk
+    refDiv.io.RESET := rxDividerRst
+    clkDist.io.psijTrackerRefDiv16 := refDiv.io.CLK16
+  } else {
     clkDist.io.psijTrackerRefDiv16 := false.B.asClock
     io.clkRst.psij.trackerStatus := 0.U.asTypeOf(io.clkRst.psij.trackerStatus)
   }
@@ -841,9 +821,19 @@ class Phy(
       val laneName = Phy.laneName("rx", lane, numLanes)
 
       // A data lane is named by its role alone (`rxdata0`), with no prefix
-      // from this `val`, as the physical flow knows it.
+      // from this `val`, as the physical flow knows it. The PSIJ tracker's
+      // lane is the tile with the tracker built in.
       val rxLane: RxDataLaneIO =
         if (lane == Phy.clkPLane(numLanes)) rxClkP.io
+        else if (psijTrackerLane.contains(lane))
+          noPrefix {
+            val trackerLane = Module(new RxPsijLane(dccCalImpl))
+            trackerLane.suggestName(laneName)
+            trackerLane.io.psijRefClk := clkDist.io.psijTrackerRefClk
+            trackerLane.io.psijCfg := io.clkRst.psij.tracker
+            io.clkRst.psij.trackerStatus := trackerLane.io.psijStatus
+            trackerLane.io
+          }
         else
           noPrefix {
             val dataLane = Module(new RxDataLane(dccCalImpl))
@@ -851,9 +841,6 @@ class Phy(
             dataLane.io
           }
       rxLane.ctl := io.regs.rxctl(lane).tile
-      if (psijTrackerLane.contains(lane)) {
-        rxLane.ctl.Dctrl := psijTrackerDctrl.get
-      }
       dccLane(
         rxLane.dcc,
         io.regs.rxctl(lane).dcc,

@@ -48,7 +48,7 @@ class SbDriverIO extends Bundle {
   val out = Output(Bool())
 }
 
-/** One sideband bump driver, the delivered `SIDEBAND_TX`: a 2:1 serializer, a
+/** One sideband bump driver, the hard macro `SIDEBAND_TX`: a 2:1 serializer, a
   * pad driver and the bump's ESD clamp, in one cell.
   *
   * Two flops take `EVEN` and `ODD` on the rising edge of `CLK`, and a third

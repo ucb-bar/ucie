@@ -376,7 +376,9 @@ class DccSpec extends AnyFunSpec {
   }
 
   describe("Phy") {
-    lazy val sv = ChiselStage.emitSystemVerilog(new Phy)
+    // With the PSIJ tracker, so its lane's wrapper is checked too.
+    lazy val sv =
+      ChiselStage.emitSystemVerilog(new Phy(psijTrackerLane = Some(4)))
 
     // A module's text, and the port connections of one instance in it.
     def module(name: String): String = {
@@ -401,7 +403,8 @@ class DccSpec extends AnyFunSpec {
         (wrapper, tile) <- Seq(
           "TxLane" -> "verilogBlackBox",
           "RxDataLane" -> "verilogBlackBox",
-          "RxClkLane" -> "verilogBlackBox"
+          "RxClkLane" -> "verilogBlackBox",
+          "RxPsijLane" -> "verilogBlackBox"
         )
       ) {
         val body = module(wrapper)

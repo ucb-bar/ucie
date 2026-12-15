@@ -41,10 +41,8 @@ module ucie_clk_dist_network(
     input rxClkDiv16,
     input rxClkDiv256,
 
-    // The PSIJ tracker's replica clock (a leaf of the RX tree) and its
-    // reference: the RX clock from the tree's root into a divide by 16, and
-    // the divided clock back out to the tracker.
-    output psijTrackerClk,
+    // The PSIJ tracker's reference: the RX clock from the tree's root into a
+    // divide by 16, and the divided clock back out to the tracker.
     output psijTrackerRefDivClk,
     input psijTrackerRefDiv16,
     output psijTrackerRefClk,
@@ -175,9 +173,8 @@ module ucie_clk_dist_network(
     assign txDebugDivClk = txClkDiv16;
     assign rxDebugDivClk = rxClkDiv16;
 
-    // The tracker's clocks take the tree's nominal delay, as the dividers'
-    // do.
-    assign psijTrackerClk = rxClkSel;
+    // The tracker's reference takes the tree's nominal delay, as the
+    // dividers' clocks do.
     assign psijTrackerRefDivClk = rxClkSel;
     assign psijTrackerRefClk = psijTrackerRefDiv16;
 

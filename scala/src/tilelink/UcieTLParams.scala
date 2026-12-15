@@ -74,7 +74,7 @@ case class UcieTLParams(
     // 0 and drop writes.
     hasPsijPll: Boolean = false,
     // Source of `dcc_cal`, the controller beside each lane tile: the public
-    // model, or the delivered controller from physical design (see
+    // model, or the real controller from physical design (see
     // `DccCalImpl`).
     dccCalImpl: DccCalImpl = DccCalImpl.Model
 ) extends ChipletLinkParams

@@ -144,7 +144,7 @@ class DccLaneIO extends Bundle {
 /** Which source `dcc_cal`, the controller beside each tile, comes from.
   *
   * The lanes instantiate it as a blackbox, so a physical design can swap the
-  * public model for the delivered controller and keep its source out of this
+  * public model for the real controller and keep its source out of this
   * repository. Such an implementation lives in the physical design's project:
   *
   *   - Its module is `dcc_cal`, with the port list of `dcc_cal.v`.

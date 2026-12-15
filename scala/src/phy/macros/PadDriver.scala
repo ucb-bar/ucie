@@ -8,7 +8,7 @@ class PadDriverIO extends Bundle {
   val dout = Output(Bool())
 }
 
-/** A 50 ohm pad driver for an observation bump, the delivered
+/** A 50 ohm pad driver for an observation bump, the hard macro
   * `High_Speed_Driver`: a pre-driver, the output stage and the bump's ESD
   * clamp. It does not invert, and has no enable or impedance control, so the
   * bump always carries `din`.

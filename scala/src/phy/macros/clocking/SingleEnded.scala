@@ -133,12 +133,10 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   val rxClkDiv16 = Input(Clock())
   val rxClkDiv256 = Input(Clock())
 
-  // The PSIJ tracker's clocks, on a PHY that has one. Its replica takes a
-  // leaf of the RX tree, loaded like a lane's but on its own net, so the lane
-  // it drives keeps its own load. Its reference is the RX clock from the
+  // The PSIJ tracker's reference, on a PHY that has one: the RX clock from the
   // tree's root, before any repeater, into a divide by 16, and back out to the
-  // tracker. A PHY without a tracker ties `psijTrackerRefDiv16` low.
-  val psijTrackerClk = Output(Clock())
+  // tracker. The tracker is in its lane's tile and runs its replica on that
+  // lane's clock. A PHY without a tracker ties `psijTrackerRefDiv16` low.
   val psijTrackerRefDivClk = Output(Clock())
   val psijTrackerRefDiv16 = Input(Clock())
   val psijTrackerRefClk = Output(Clock())
@@ -208,7 +206,6 @@ class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
   verilogBlackBox.io.rxClkDiv16 := io.rxClkDiv16
   verilogBlackBox.io.rxClkDiv256 := io.rxClkDiv256
 
-  io.psijTrackerClk := verilogBlackBox.io.psijTrackerClk
   io.psijTrackerRefDivClk := verilogBlackBox.io.psijTrackerRefDivClk
   verilogBlackBox.io.psijTrackerRefDiv16 := io.psijTrackerRefDiv16
   io.psijTrackerRefClk := verilogBlackBox.io.psijTrackerRefClk
@@ -275,7 +272,6 @@ class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
     val rxClkDiv16 = Input(Clock())
     val rxClkDiv256 = Input(Clock())
 
-    val psijTrackerClk = Output(Clock())
     val psijTrackerRefDivClk = Output(Clock())
     val psijTrackerRefDiv16 = Input(Clock())
     val psijTrackerRefClk = Output(Clock())

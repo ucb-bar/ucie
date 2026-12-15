@@ -1,9 +1,9 @@
 // Public functional model of `dcc_cal`, the controller of the duty-cycle corrector `dcc` beside
 // each lane tile. It has the controller's ports and modes, so the lanes can be simulated with a
-// working loop. It is not the delivered controller, which a physical design swaps in
+// working loop. It is not the real controller, which a physical design swaps in
 // (`DccCalImpl` in `phy/macros/Dcc.scala`).
 //
-// As in the delivered controller:
+// As in the real controller:
 //   - Reset sets code 0, every switch on, the RDAC at 63, and the comparator and filter off.
 //   - Mode 0: `code` takes `code_in`, clamped to -79 to +83, one cycle of `clk` later. The enables
 //     take `code` and `band` one cycle after that. Nothing else runs.
