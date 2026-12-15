@@ -58,16 +58,11 @@ class PhyTestDebugBumpsHarness(
   dut.io.regs.txValidLaneSel := Phy.defaultValidLaneSel(numLanes).U
   dut.io.regs.rxValidLaneSel := Phy.defaultValidLaneSel(numLanes).U
 
-  // The pad drivers are enabled, as bring-up would leave them.
-  for (i <- 0 until PhyTest.NumDebugDrivers) {
-    dut.io.regs.driverctl(i).pu_ctl := 63.U
-    dut.io.regs.driverctl(i).pd_ctl := 63.U
-    dut.io.regs.driverctl(i).en := true.B
-    dut.io.regs.driverctl(i).en_b := false.B
-  }
   dut.io.regs.debugMuxSel := io.debugMuxSel
 
   dut.io.debug.testTxLaneClk.foreach(_ := false.B.asClock)
+  // The correctors stay in bypass, which ignores it.
+  dut.io.debug.txDccVinGated := false.B
   for ((name, i) <- PhyTest.DebugMuxInputs.zipWithIndex) {
     dut.io.debug.elements(name) match {
       case c: Clock  => c := io.taps(i).asClock

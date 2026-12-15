@@ -133,11 +133,8 @@ class TxLaneIO extends Bundle {
   val dout = Output(Bool())
   val ctl = Input(new TxLaneCtlIO)
 
-  /** The tile's duty-cycle corrector. */
-  val dcc = Input(new DccPinsIO)
-
-  /** The corrector's comparator decision, asynchronous. */
-  val cmpQ = Output(Bool())
+  /** The controller of the tile's duty-cycle corrector. */
+  val dcc = new DccLaneIO
 }
 
 /** One UCIe TX tile: a 32:1 serializer on both clock edges, a delay line and
@@ -149,9 +146,12 @@ class TxLaneIO extends Bundle {
   * into its even and odd bits sends it bit 0 first, in plain order.
   *
   * Control reaches the tile's pins unchanged, so what the register file holds
-  * is what the driver sees. The corrector's code and band are decoded here.
+  * is what the driver sees. The corrector's controller, `dccCal`, sits beside
+  * the tile.
   */
-class TxLane(implicit includeDefaultModels: Boolean = false) extends RawModule {
+class TxLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
+    includeDefaultModels: Boolean = false
+) extends RawModule {
   val io = IO(new TxLaneIO)
 
   val verilogBlackBox = Module(new VerilogTxLane)
@@ -172,18 +172,7 @@ class TxLane(implicit includeDefaultModels: Boolean = false) extends RawModule {
   bb.ENN_EQ := io.ctl.ENN_EQ
   bb.Dctrl := io.ctl.Dctrl
 
-  val (enN, enPB, capSel) = Dcc.decode(io.dcc.code, io.dcc.band)
-  bb.en_n := enN
-  bb.en_p_b := enPB
-  bb.cap_sel := capSel
-  bb.cap_sel_b := ~capSel
-  bb.sense_en := io.dcc.senseEn
-  bb.sense_en_b := !io.dcc.senseEn
-  bb.rdac_code := io.dcc.rdac
-  bb.cmp_swap := io.dcc.swap
-  bb.cmp_swap_b := !io.dcc.swap
-  bb.cmp_clk := io.dcc.cmpClk
-  io.cmpQ := bb.cmp_q
+  DccCal.attach(io.dcc, bb, dccCalImpl)
 }
 
 /** The TX tile, `TX_EDIT4_DCC`, with port names matching its pins. Left off are

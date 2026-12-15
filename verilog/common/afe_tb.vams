@@ -5,8 +5,8 @@
 // which is what keeps the levels interchangeable.
 //
 // Everything checked here is DC or functional, because that is all the contract
-// promises: a driver's code range brackets its nominal impedance, a termination
-// code does the same, a reference ladder is monotonic, a receiver hands back
+// promises: a TX tile driver's code range brackets its nominal impedance, the
+// pad driver has its fixed one, a termination code does the same, a reference ladder is monotonic, a receiver hands back
 // the bit that was driven at it, and each rail of the TX equalizer branch turns
 // on and off with its enable. What each level does with an edge is its own
 // business and is measured by `verilog/common/training_tb.sv`.
@@ -104,18 +104,12 @@ endmodule
 module pad_driver_data_tb;
     localparam CYCLES = 16;    // number of test cycles
     reg din;
-    reg [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl, pd_ctlb;
-    reg en, enb;
     electrical dout;
     electrical vdd, vss;
     real dout_sample;
     
     pad_driver_cell drv (
         .din(din),
-        .pu_ctl(pu_ctl),
-        .pd_ctlb(pd_ctlb),
-        .en(en),
-        .enb(enb),
         .dout(dout),
         .vdd(vdd),
         .vss(vss)
@@ -125,14 +119,6 @@ module pad_driver_data_tb;
         V(vdd) <+ `VDD;
         V(vss) <+ 0;
         dout_sample = V(dout);
-    end
-
-    initial begin
-        // Every segment on: nothing is permanently enabled any more.
-        pu_ctl = {`PAD_DRIVER_SEGMENTS{1'b1}};
-        pd_ctlb = 0;
-        en = 1;
-        enb = 0;
     end
 
     integer i;
@@ -157,25 +143,19 @@ module pad_driver_data_tb;
 endmodule
 
 module pad_driver_impedance_tb;
-    // TODO: Verify step size
     reg din;
-    reg [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl, pd_ctlb;
-    reg en, enb;
     electrical dout;
     electrical vdd, vss;
     real dout_sample;
     
     pad_driver_cell drv (
         .din(din),
-        .pu_ctl(pu_ctl),
-        .pd_ctlb(pd_ctlb),
-        .en(en),
-        .enb(enb),
         .dout(dout),
         .vdd(vdd),
         .vss(vss)
     );
 
+    // A 50 ohm load to each rail.
     analog begin
         V(vdd) <+ `VDD;
         V(vss) <+ 0;
@@ -184,44 +164,22 @@ module pad_driver_impedance_tb;
         dout_sample = V(dout);
     end
 
+    real r;
     initial begin
-        // One segment per rail: the weakest code short of turning off.
-        pu_ctl = 1;
-        pd_ctlb = ~40'b1;
-        en = 1;
-        enb = 0;
-    end
-
-    integer i;
-    reg actual;
-    real rtest;
-    real r30;
-    real vpu;
-    real vpd;
-    initial begin
-        rtest = 50;
-        r30 = 1/(1/`PAD_DRIVER_R_OUT + 1/rtest);
-        vpu = rtest / (r30 + rtest) * `VDD;
-        vpd = r30 / (r30 + rtest) * `VDD;
+        // Driving low, the driver is in parallel with the load to VSS.
         din = 0;
         #300;
-
-        // Check that lowest code is above 30 ohms
-        $display("din = %b, pd_ctlb = %b, dout = %f", din, pd_ctlb, dout_sample);
-        if (dout_sample < vpd) $display("Error: highest pull-down impedance is too low (vpd = %f)", vpd);
-        pd_ctlb = 0;
-        #300;
-        $display("din = %b, pd_ctlb = %b, dout = %f", din, pd_ctlb, dout_sample);
-        if (dout_sample > vpd) $display("Error: lowest pull-down impedance is too high (vpd = %f)", vpd);
+        r = 50.0 / (`VDD / dout_sample - 2.0);
+        $display("din = %b, dout = %f, pull-down %f ohm", din, dout_sample, r);
+        if (r < 0.95 * `PAD_DRIVER_R_OUT || r > 1.05 * `PAD_DRIVER_R_OUT)
+            $display("Error: pull-down impedance is not %f ohm", `PAD_DRIVER_R_OUT);
+        // Driving high, in parallel with the load to VDD.
         din = 1;
         #300;
-        $display("din = %b, pu_ctl = %b, dout = %f", din, pu_ctl, dout_sample);
-        if (dout_sample > vpu) $display("Error: highest pull-up impedance is too low (vpu = %f)", vpu);
-        pu_ctl = {`PAD_DRIVER_SEGMENTS{1'b1}};
-        #300;
-        $display("din = %b, pu_ctl = %b, dout = %f", din, pu_ctl, dout_sample);
-        if (dout_sample < vpu) $display("Error: lowest pull-up impedance is too high (vpu = %f)", vpu);
-
+        r = 50.0 * (`VDD - dout_sample) / (2.0 * dout_sample - `VDD);
+        $display("din = %b, dout = %f, pull-up %f ohm", din, dout_sample, r);
+        if (r < 0.95 * `PAD_DRIVER_R_OUT || r > 1.05 * `PAD_DRIVER_R_OUT)
+            $display("Error: pull-up impedance is not %f ohm", `PAD_DRIVER_R_OUT);
 
         $finish;
     end

@@ -1,57 +1,34 @@
 // Circuit-level models of the TX analog front end: the pad driver behind a
 // sideband or debug bump, and the output driver of a mainband TX tile.
 //
-// Both resolve the driver down to its segments. Each thermometer bit switches
-// one unit stack in or out, so an impedance code is a count of stacks in
-// parallel and every code the pins accept is reachable, including ones no
-// binary code could express. The edge is not a model parameter here: `din` is
+// The TX tile's driver resolves down to its segments. Each thermometer bit
+// switches one unit stack in or out, so an impedance code is a count of stacks
+// in parallel and every code the pins accept is reachable, including ones no
+// binary code could express. The pad driver has no segments: its impedance is
+// fixed. The edge is not a model parameter here: `din` is
 // an electrical net, so its slew is whatever the digital-to-analog connect
 // modules in `xcelium/amscf.scs` produce, which is where a real pre-driver
 // model would go.
 //
 // See `verilog/README.md` for what separates this from `models/eye`.
 
-// Analog model of a pad output driver segment stack, nominally
-// `PAD_DRIVER_R_OUT` at `PAD_DRIVER_NOMINAL_SEGMENTS` of its
-// `PAD_DRIVER_SEGMENTS` segments enabled.
+// Analog model of the pad output driver, the one in `High_Speed_Driver` and in
+// `SIDEBAND_TX`: `PAD_DRIVER_R_OUT` to the rail `din` picks, with no enable or
+// impedance control.
 module pad_driver_cell (
     input din,
-    input [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl, pd_ctlb,
-    input en, enb,
     output dout,
     inout vdd, vss
 );
     electrical din, dout, vdd, vss;
 
-    integer i, pu_on, pd_on;
     analog begin
-        // `pu_ctl` is thermometer coded and active high, `pd_ctlb` thermometer
-        // coded and active low, so both read as a count of enabled segments.
-        // Every segment is code controlled, so an all-off code leaves the
-        // driver off.
-        pu_on = 0;
-        for (i = 0; i < `PAD_DRIVER_SEGMENTS; i=i+1) begin
-            if (pu_ctl[i])
-                pu_on = pu_on + 1;
-        end
-        pd_on = 0;
-        for (i = 0; i < `PAD_DRIVER_SEGMENTS; i=i+1) begin
-            if (!pd_ctlb[i])
-                pd_on = pd_on + 1;
-        end
-
-        // A segment only conducts while the pre-driver selects its rail and
-        // the driver is enabled.
-        I(vdd, dout) <+ V(vdd, dout) * V(din, vss)/`VDD
-            * transition(en, 0, `T_RISE_FALL_DEFAULT * 1p)
-            * transition(pu_on, 0, `T_RISE_FALL_DEFAULT * 1p)
-            / `PAD_DRIVER_R_SEGMENT;
+        // Each half conducts as far as the pre-driver selects its rail.
+        I(vdd, dout) <+ V(vdd, dout) * V(din, vss)/`VDD / `PAD_DRIVER_R_OUT;
         I(dout, vss) <+ V(dout, vss) * (1 - V(din, vss)/`VDD)
-            * transition(!enb, 0, `T_RISE_FALL_DEFAULT * 1p)
-            * transition(pd_on, 0, `T_RISE_FALL_DEFAULT * 1p)
-            / `PAD_DRIVER_R_SEGMENT;
+            / `PAD_DRIVER_R_OUT;
 
-        // Leakage through the segments that are off or not selected.
+        // Leakage through the half that is off.
         I(vdd, dout) <+ V(vdd, dout) / `DRIVER_R_OFF_SEGMENT;
         I(dout, vss) <+ V(dout, vss) / `DRIVER_R_OFF_SEGMENT;
     end

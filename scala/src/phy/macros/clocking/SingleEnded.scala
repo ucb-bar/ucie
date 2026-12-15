@@ -103,7 +103,7 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   // The tester's own lanes, off the in-phase TX clock: the TX data debug lane,
   // the loopback transmitter, and the loopback receiver, in that order. The
   // tree delivers them as close to the PHY's lanes as the debug bumps' distance
-  // allows.
+  // allows. The TX data debug lane can take the PSIJ trainer PLL instead.
   val testTxLaneClk = Output(Vec(ClkDistNetwork.numTestLanes, Clock()))
 
   // The clocking tile's two bypass clocks, each from its own bump's clock
@@ -120,24 +120,42 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   val tileRefClk = Output(Clock())
 
   // The tester's observation dividers, which sit outside the network: the
-  // quadrature TX clock into the first and then the second of its two (divide
-  // by 16, then 256), and each global divider's output (`txClkDiv16`,
-  // `rxClkDiv16`) into the one that takes it to a divide by 256.
-  val txClkQDebugDivClk = Output(Vec(2, Clock()))
+  // quadrature TX clock into the one that divides it by 16, and each global
+  // divider's output (`txClkDiv16`, `rxClkDiv16`) into the one that takes it
+  // to a divide by 256.
+  val txClkQDebugDivClk = Output(Clock())
   val txDebugDivClk = Output(Clock())
   val rxDebugDivClk = Output(Clock())
   // What comes back out of them.
   val txClkQDiv16 = Input(Clock())
-  val txClkQDiv256 = Input(Clock())
   val txClkDiv16 = Input(Clock())
   val txClkDiv256 = Input(Clock())
   val rxClkDiv16 = Input(Clock())
   val rxClkDiv256 = Input(Clock())
 
+  // The PSIJ tracker's reference, on a PHY that has one: the RX clock from the
+  // tree's root, before any repeater, into a divide by 16, and back out to the
+  // tracker. The tracker is in its lane's tile and runs its replica on that
+  // lane's clock. A PHY without a tracker ties `psijTrackerRefDiv16` low.
+  val psijTrackerRefDivClk = Output(Clock())
+  val psijTrackerRefDiv16 = Input(Clock())
+  val psijTrackerRefClk = Output(Clock())
+
+  // The PSIJ trainer PLL's clocks, on a PHY that has one: the reference clock
+  // into it, and its output to its observation divider (a divide by 16) and
+  // to the TX data debug lane. The lane takes TxClk, or this with
+  // `txDebugClkFromPsijPll` set, through a clock mux in the network. A PHY
+  // without the PLL ties `psijPllClk` and `psijPllDiv16` low.
+  val psijPllRefClk = Output(Clock())
+  val psijPllClk = Input(Clock())
+  val psijPllDebugDivClk = Output(Clock())
+  val psijPllDiv16 = Input(Clock())
+  val txDebugClkFromPsijPll = Input(Bool())
+
   // The clocks the tester's two observation muxes take from the network, one
   // buffered branch per mux, so no wire out to a mux loads a root.
   val muxTxClkQDiv16 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
-  val muxTxClkQDiv256 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val muxPsijPllDiv16 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val muxDigitalBypassClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val muxSidebandBypassClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val muxRefClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
@@ -179,23 +197,29 @@ class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
   io.tileSidebandBypassClk := verilogBlackBox.io.tileSidebandBypassClk
   io.tileRefClk := verilogBlackBox.io.tileRefClk
 
-  io.txClkQDebugDivClk := verilogBlackBox.io.txClkQDebugDivClk.asTypeOf(
-    io.txClkQDebugDivClk
-  )
+  io.txClkQDebugDivClk := verilogBlackBox.io.txClkQDebugDivClk
   io.txDebugDivClk := verilogBlackBox.io.txDebugDivClk
   io.rxDebugDivClk := verilogBlackBox.io.rxDebugDivClk
   verilogBlackBox.io.txClkQDiv16 := io.txClkQDiv16
-  verilogBlackBox.io.txClkQDiv256 := io.txClkQDiv256
   verilogBlackBox.io.txClkDiv16 := io.txClkDiv16
   verilogBlackBox.io.txClkDiv256 := io.txClkDiv256
   verilogBlackBox.io.rxClkDiv16 := io.rxClkDiv16
   verilogBlackBox.io.rxClkDiv256 := io.rxClkDiv256
 
+  io.psijTrackerRefDivClk := verilogBlackBox.io.psijTrackerRefDivClk
+  verilogBlackBox.io.psijTrackerRefDiv16 := io.psijTrackerRefDiv16
+  io.psijTrackerRefClk := verilogBlackBox.io.psijTrackerRefClk
+  io.psijPllRefClk := verilogBlackBox.io.psijPllRefClk
+  verilogBlackBox.io.psijPllClk := io.psijPllClk
+  io.psijPllDebugDivClk := verilogBlackBox.io.psijPllDebugDivClk
+  verilogBlackBox.io.psijPllDiv16 := io.psijPllDiv16
+  verilogBlackBox.io.txDebugClkFromPsijPll := io.txDebugClkFromPsijPll
+
   io.muxTxClkQDiv16 := verilogBlackBox.io.muxTxClkQDiv16.asTypeOf(
     io.muxTxClkQDiv16
   )
-  io.muxTxClkQDiv256 := verilogBlackBox.io.muxTxClkQDiv256.asTypeOf(
-    io.muxTxClkQDiv256
+  io.muxPsijPllDiv16 := verilogBlackBox.io.muxPsijPllDiv16.asTypeOf(
+    io.muxPsijPllDiv16
   )
   io.muxDigitalBypassClk := verilogBlackBox.io.muxDigitalBypassClk
     .asTypeOf(io.muxDigitalBypassClk)
@@ -239,18 +263,26 @@ class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
     val tileSidebandBypassClk = Output(Clock())
     val tileRefClk = Output(Clock())
 
-    val txClkQDebugDivClk = Output(UInt(2.W))
+    val txClkQDebugDivClk = Output(Clock())
     val txDebugDivClk = Output(Clock())
     val rxDebugDivClk = Output(Clock())
     val txClkQDiv16 = Input(Clock())
-    val txClkQDiv256 = Input(Clock())
     val txClkDiv16 = Input(Clock())
     val txClkDiv256 = Input(Clock())
     val rxClkDiv16 = Input(Clock())
     val rxClkDiv256 = Input(Clock())
 
+    val psijTrackerRefDivClk = Output(Clock())
+    val psijTrackerRefDiv16 = Input(Clock())
+    val psijTrackerRefClk = Output(Clock())
+    val psijPllRefClk = Output(Clock())
+    val psijPllClk = Input(Clock())
+    val psijPllDebugDivClk = Output(Clock())
+    val psijPllDiv16 = Input(Clock())
+    val txDebugClkFromPsijPll = Input(Bool())
+
     val muxTxClkQDiv16 = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
-    val muxTxClkQDiv256 = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
+    val muxPsijPllDiv16 = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
     val muxDigitalBypassClk = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
     val muxSidebandBypassClk = Output(UInt(ClkDistNetwork.numDebugMuxes.W))
     val muxRefClk = Output(UInt(ClkDistNetwork.numDebugMuxes.W))

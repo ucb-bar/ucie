@@ -73,7 +73,7 @@ class PhyTestDebugLaneHarness(
   dut.io.debug.phyTestClk := clock
   Seq(
     dut.io.debug.txClkQDiv16,
-    dut.io.debug.txClkQDiv256,
+    dut.io.debug.psijPllDiv16,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
     dut.io.debug.refClk,
@@ -82,6 +82,8 @@ class PhyTestDebugLaneHarness(
   ).flatten.foreach(_ := false.B.asClock)
   dut.io.debug.rxDataLsb := false.B
   dut.io.debug.txDataLsb := false.B
+  // The correctors stay in bypass, which ignores it.
+  dut.io.debug.txDccVinGated := false.B
   // The sideband tester stays in reset below, so its serializer's clock is the
   // main one.
   dut.io.sbTxClock := clock
