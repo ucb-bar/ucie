@@ -31,11 +31,23 @@ object UcieNoPhyLink {
 /** One or two `UcieTLNoPhy`s, each with a scripted driver (and scoreboard) on
   * its manager port and a `TLRAM` on its client port.
   */
-class UcieTLNoPhyTest(link: UcieNoPhyLink, nReqs: Int, seed: Int)(implicit
+class UcieTLNoPhyTest(
+    link: UcieNoPhyLink,
+    nReqs: Int,
+    seed: Int,
+    val beatBytes: Int = UcieTLFrame.beatBytes,
+    frameFormat: UcieFrameFormat = UcieFrameFormat.default,
+    wireBundles: Map[String, () => Bundle] = Map.empty,
+    protocol: UcieProtocolFactory = UcieTLProtocol
+)(implicit
     p: Parameters
 ) extends LazyModule {
-  val params = UcieTLParams(phy = false)
-  val beatBytes = UcieTLFrame.dataBits / 8
+  val params = UcieTLParams(
+    phy = false,
+    frameFormat = frameFormat,
+    wireBundles = wireBundles,
+    protocols = Seq(protocol)
+  )
   val region = AddressSet(0x10000, 0xffff)
   val nDies = if (link == UcieNoPhyLink.Loopback) 1 else 2
 
@@ -99,9 +111,9 @@ class UcieTLNoPhyTest(link: UcieNoPhyLink, nReqs: Int, seed: Int)(implicit
       (gnt - used)(counterBits - 1, 0)
     }
     for (i <- 0 until nDies) {
-      val proto = dies(i).module.protocol
-      io.credits(i)(0) := held(proto.aCreditCounter)
-      io.credits(i)(1) := held(proto.dCreditCounter)
+      val engine = dies(i).protocol.module.engine
+      io.credits(i)(0) := held(engine.creditCounters(0))
+      io.credits(i)(1) := held(engine.creditCounters(1))
     }
 
     io.error := drivers.map(_.module.io.error).reduce(_ || _)
@@ -140,9 +152,25 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
 
   val depth = UcieTLParams().tlBufferDepth
 
-  def run(link: UcieNoPhyLink, nReqs: Int = 300, timeout: Int = 50000): Unit = {
+  def run(
+      link: UcieNoPhyLink,
+      nReqs: Int = 300,
+      timeout: Int = 50000,
+      frameFormat: UcieFrameFormat = UcieFrameFormat.default,
+      wireBundles: Map[String, () => Bundle] = Map.empty,
+      protocol: UcieProtocolFactory = UcieTLProtocol
+  ): Unit = {
     implicit val p: Parameters = Parameters.empty
-    val dut = LazyModule(new UcieTLNoPhyTest(link, nReqs, seed = 1))
+    val dut = LazyModule(
+      new UcieTLNoPhyTest(
+        link,
+        nReqs,
+        seed = 1,
+        frameFormat = frameFormat,
+        wireBundles = wireBundles,
+        protocol = protocol
+      )
+    )
     simulate(dut.module) { c =>
       enableWaves()
       c.reset.poke(true.B)
@@ -164,10 +192,33 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
       for (i <- 0 until dut.nDies; ch <- 0 until 2) {
         assert(
           c.io.credits(i)(ch).peek().litValue == depth,
-          s"die $i channel ${"AD" (ch)} holds " +
+          s"die $i pool $ch holds " +
             s"${c.io.credits(i)(ch).peek().litValue} credits at rest"
         )
       }
+    }
+  }
+
+  def expectElabError(message: String)(dut: Parameters => UcieTLNoPhyTest): Unit = {
+    val e = intercept[Exception] {
+      _root_.circt.stage.ChiselStage.emitCHIRRTL(LazyModule(dut(Parameters.empty)).module)
+    }
+    val messages = Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null)
+    assert(
+      messages.exists(t => Option(t.getMessage).exists(_.contains(message))),
+      s"unexpected failure: $e"
+    )
+  }
+
+  describe("UcieTLNoPhy with AXI4") {
+    it("serves its own requests over a loopback") {
+      run(UcieNoPhyLink.Loopback, protocol = UcieAXI4Protocol)
+    }
+    it("carries two-way traffic over a 40-cycle link") {
+      run(UcieNoPhyLink.Delayed(40), protocol = UcieAXI4Protocol)
+    }
+    it("carries two-way traffic over the modeled 16 GT/s link at 1 GHz") {
+      run(UcieNoPhyLink.Modeled(UcieLinkModelParams()), timeout = 100000, protocol = UcieAXI4Protocol)
     }
   }
 
@@ -184,5 +235,70 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
     it("carries two-way traffic over the modeled 16 GT/s link at 1 GHz") {
       run(UcieNoPhyLink.Modeled(UcieLinkModelParams()), timeout = 100000)
     }
+    it("carries two-way traffic with a frame format set in its params") {
+      run(UcieNoPhyLink.Delayed(40), frameFormat = UcieTestFrameFormats.headerLow)
+    }
+    it("carries two-way traffic with wire bundles set in its params") {
+      run(
+        UcieNoPhyLink.Delayed(40),
+        wireBundles = Map("a" -> (() => new UcieTestWireA), "d" -> (() => new UcieTestWireD))
+      )
+    }
+    it("refuses TL ports narrower than the 32-byte wire format") {
+      expectElabError("wire format")(new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, beatBytes = 8)(_))
+    }
+    it("refuses a wire field narrower than the TL field") {
+      expectElabError("narrower")(
+        new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, wireBundles = Map("a" -> (() => new UcieNarrowWireA)))(_)
+      )
+    }
+    it("refuses wire bundles for a channel that does not exist") {
+      expectElabError("not a channel")(
+        new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, wireBundles = Map("x" -> (() => new UcieTLBundleA)))(_)
+      )
+    }
+    it("refuses a frame format whose tag moves with the channel") {
+      import UcieFrameField._
+      val format = UcieFrameFormat(Tag(), Payload(), BeatValid, CreditValid, Credits)
+      expectElabError("tag moves")(
+        new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, frameFormat = format)(_)
+      )
+    }
   }
+}
+
+// TL A and D in another order, with a reserved field and wider fields
+class UcieTestWireA extends Bundle {
+  val data = UInt(256.W)
+  val mask = UInt(32.W)
+  val rsvd = UInt(5.W)
+  val address = UInt(48.W)
+  val source = UInt(10.W)
+  val size = UInt(4.W)
+  val param = UInt(3.W)
+  val opcode = UInt(3.W)
+  val corrupt = Bool()
+}
+
+class UcieTestWireD extends Bundle {
+  val source = UInt(8.W)
+  val data = UInt(256.W)
+  val opcode = UInt(3.W)
+  val param = UInt(2.W)
+  val size = UInt(4.W)
+  val sink = UInt(1.W)
+  val denied = Bool()
+  val corrupt = Bool()
+}
+
+// TL A with an 8-bit address, too narrow for the test's 0x10000 region
+class UcieNarrowWireA extends Bundle {
+  val opcode = UInt(3.W)
+  val param = UInt(3.W)
+  val size = UInt(4.W)
+  val address = UInt(8.W)
+  val mask = UInt(32.W)
+  val data = UInt(256.W)
+  val source = UInt(8.W)
+  val corrupt = Bool()
 }

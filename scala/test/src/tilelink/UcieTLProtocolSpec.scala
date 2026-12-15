@@ -61,24 +61,23 @@ class UcieTLProtocolDie(
     )
   )
 
+  val protocol = LazyModule(new UcieTLProtocol(params))
+
   lazy val module = new Impl
   class Impl extends LazyModuleImp(this) {
     val (managerTl, _) = managerNode.in(0)
     val (clientTl, _) = clientNode.out(0)
-    val protocol = Module(
-      new UcieTLProtocol(params, managerTl.params, clientTl.params)
-    )
+    val protocolImp = protocol.module
     val io = IO(new Bundle {
       val tx = Decoupled(UInt(protocol.frameBits.W))
       val rx = Flipped(Valid(UInt(protocol.frameBits.W)))
       val creditRetEnable = Input(Bool())
     })
-    protocol.io.manager <> managerTl
-    clientTl <> protocol.io.client
-    io.tx <> protocol.io.tx
-    protocol.io.rx := io.rx
-    protocol.io.creditFlowEnable := true.B
-    protocol.io.creditRetEnable := io.creditRetEnable
+    UcieStreamingProtocol.connectTL(protocolImp.io.tl, managerTl, clientTl)
+    io.tx <> protocolImp.io.tx
+    protocolImp.io.rx := io.rx
+    protocolImp.io.creditFlowEnable := true.B
+    protocolImp.io.creditRetEnable := io.creditRetEnable
   }
 }
 
@@ -369,7 +368,7 @@ class UcieTLProtocolTest(val scenario: UcieTLScenario)(implicit p: Parameters)
       from.io.tx.ready := ready
       from.io.creditRetEnable :=
         (if (s.creditRetFollowsTxReady) ready else true.B)
-      val sent = Wire(Valid(UInt(from.protocol.frameBits.W)))
+      val sent = Wire(Valid(UInt(dies(i).protocol.frameBits.W)))
       sent.valid := from.io.tx.fire
       sent.bits := from.io.tx.bits
       to.io.rx := ShiftRegister(
@@ -394,9 +393,9 @@ class UcieTLProtocolTest(val scenario: UcieTLScenario)(implicit p: Parameters)
 
     val anyError = WireDefault(false.B)
     for (i <- 0 until 2) {
-      val proto = dies(i).module.protocol
-      val heldNow = Seq(held(proto.aCreditCounter), held(proto.dCreditCounter))
-      val droppedNow = Seq(dropped(proto.rxABuffer), dropped(proto.rxDBuffer))
+      val engine = dies(i).protocol.module.engine
+      val heldNow = engine.creditCounters.map(held)
+      val droppedNow = engine.rxBuffers.map(dropped)
       for (ch <- 0 until 2) {
         val over = RegInit(false.B)
         when(heldNow(ch) > depth.U) { over := true.B }
@@ -592,4 +591,366 @@ class UcieTLProtocolSpec extends AnyFunSpec with ChiselSim {
       )
     }
   }
+}
+
+/** Two `UcieStreamEngine`s joined back to back by a delayed frame link, each
+  * sending `n` numbered beats on every channel. Each receiver checks that a
+  * channel's beats arrive in order with their payload intact. With credits
+  * every beat must arrive; without, beats may be dropped but never reordered,
+  * and received plus dropped must add up to sent.
+  */
+class UcieStreamEngineTest(
+    mkPools: () => Seq[UcieCreditPool],
+    flowControl: UcieFlowControl,
+    n: Int,
+    linkLatency: Int,
+    sinkPct: Int,
+    linkPct: Int,
+    seed: Int,
+    format: UcieFrameFormat
+) extends Module {
+  val params = UcieTLParams()
+  val engines =
+    Seq.fill(2)(Module(new UcieStreamEngine(params, mkPools(), flowControl, format, params.tlBufferDepth)))
+  val layout = engines.head.layout
+  val nCh = layout.nChannels
+
+  val io = IO(new Bundle {
+    val done = Output(Bool())
+    val error = Output(Bool())
+    val sent = Output(Vec(2, UInt(32.W)))
+    val received = Output(Vec(2, UInt(32.W)))
+    val dropped = Output(Vec(2, UInt(32.W)))
+    val overflow = Output(Vec(2, Bool()))
+    // Credits held per die and pool (0 without credits).
+    val credits = Output(Vec(2, Vec(layout.nPools, UInt(8.W))))
+  })
+
+  var s = seed
+  def chance(pct: Int): Bool = {
+    s += 1
+    LFSR(16, seed = Some((s * 7919) % 65535 + 1))(6, 0) < (pct * 128 / 100).U
+  }
+
+  val cycle = RegInit(0.U(32.W))
+  cycle := cycle + 1.U
+  val error = RegInit(false.B)
+  val counterBits = log2Up(params.creditCounterSize)
+
+  for (i <- 0 until 2) {
+    val from = engines(i)
+    val to = engines(1 - i)
+    from.io.creditFlowEnable := true.B
+    from.io.creditRetEnable := true.B
+    from.io.tx.ready := chance(linkPct)
+    val sent = Wire(Valid(UInt(engines.head.frameBits.W)))
+    sent.valid := from.io.tx.fire
+    sent.bits := from.io.tx.bits
+    to.io.rx := ShiftRegister(sent, linkLatency, 0.U.asTypeOf(sent), true.B)
+
+    val sentCounts = (0 until nCh).map { c =>
+      val beat = from.io.txBeats(c)
+      val count = RegInit(0.U(32.W))
+      val pending = RegInit(false.B)
+      beat.valid := count < n.U && (pending || chance(50))
+      pending := beat.valid && !beat.ready
+      beat.bits := count.pad(layout.payloadBits(c)).asTypeOf(beat.bits)
+      when(beat.fire) { count := count + 1.U }
+      count
+    }
+    val recvCounts = (0 until nCh).map { c =>
+      val beat = to.io.rxBeats(c)
+      val count = RegInit(0.U(32.W))
+      val next = RegInit(0.U(32.W))
+      beat.ready := chance(sinkPct)
+      when(beat.fire) {
+        val got = beat.bits.asUInt.pad(32)
+        val ok =
+          if (layout.credits) got === next else got >= next
+        when(!ok) { error := true.B }
+        next := got + 1.U
+        count := count + 1.U
+      }
+      count
+    }
+    io.sent(i) := sentCounts.reduce(_ + _)
+    io.received(1 - i) := recvCounts.reduce(_ + _)
+    io.dropped(i) := from.io.status.rxDropped
+    io.overflow(i) := from.io.status.rxOverflow
+    for (p <- 0 until layout.nPools) {
+      io.credits(i)(p) :=
+        (if (layout.credits) {
+           val counter = from.creditCounters(p)
+           (BoringUtils.tapAndRead(counter.cred_gnt) -
+             BoringUtils.tapAndRead(counter.cred_used))(counterBits - 1, 0)
+         } else 0.U)
+    }
+  }
+  if (layout.credits) {
+    when(io.overflow.asUInt.orR) { error := true.B }
+  }
+  io.error := error
+
+  // Done once every beat is accounted for (received or dropped) and the link
+  // has been quiet long enough for owed credits to go back.
+  val total = (n * nCh).U
+  val accounted = (0 until 2).map { i =>
+    io.sent(i) === total && io.received(1 - i) + io.dropped(1 - i) === total
+  }.reduce(_ && _)
+  val quiet = RegInit(0.U(32.W))
+  when(accounted) { quiet := quiet + 1.U }
+  io.done :=
+    quiet >= (4 * (1 << params.creditRetTimerWidth) + 4 * linkLatency).U
+}
+
+/** The engine on channel sets TileLink does not use: several channels in one
+  * credit pool, priorities across three channels, and no flow control.
+  */
+class UcieStreamEngineSpec extends AnyFunSpec with ChiselSim {
+  implicit val simulator: HasSimulator = HasSimulator.simulators.vcs(
+    svsim.CommonCompilationSettings(),
+    svsim.vcs.Backend.CompilationSettings(waitForLicenseIfUnavailable = true)
+  )
+
+  val depth = UcieTLParams().tlBufferDepth
+
+  // Two channels sharing pool 0 (different widths and priorities), one in
+  // pool 1 with the highest priority.
+  def threeChannels(): Seq[UcieCreditPool] = Seq(
+    UcieCreditPool(
+      UcieStreamChannel("req0", UInt(40.W)),
+      UcieStreamChannel("req1", UInt(100.W), priority = 1)
+    ),
+    UcieCreditPool(UcieStreamChannel("resp", UInt(17.W), priority = 2))
+  )
+  // One raw channel filling the mainband word, as DMA mode will.
+  def oneRaw(): Seq[UcieCreditPool] =
+    Seq(UcieCreditPool(UcieStreamChannel("raw", UInt(512.W))))
+
+  def run(
+      mkPools: () => Seq[UcieCreditPool],
+      flowControl: UcieFlowControl,
+      n: Int = 300,
+      linkLatency: Int = 10,
+      sinkPct: Int = 50,
+      linkPct: Int = 80,
+      timeout: Int = 100000,
+      format: UcieFrameFormat = UcieFrameFormat.default
+  )(check: (UcieStreamEngineTest, Seq[BigInt]) => Unit): Unit = {
+    simulate(
+      new UcieStreamEngineTest(
+        mkPools,
+        flowControl,
+        n,
+        linkLatency,
+        sinkPct,
+        linkPct,
+        seed = 7,
+        format
+      )
+    ) { c =>
+      c.reset.poke(true.B)
+      c.clock.step(5)
+      c.reset.poke(false.B)
+      var cycles = 0
+      while (
+        !c.io.done.peek().litToBoolean && !c.io.error.peek().litToBoolean &&
+        cycles < timeout
+      ) {
+        c.clock.step(16)
+        cycles += 16
+      }
+      assert(!c.io.error.peek().litToBoolean, "a beat arrived out of order or corrupted")
+      assert(c.io.done.peek().litToBoolean, s"traffic did not finish within $timeout cycles")
+      check(c, (0 until 2).map(i => c.io.dropped(i).peek().litValue))
+    }
+  }
+
+  describe("UcieStreamEngine") {
+    it("lays out a one-channel protocol without credits as the bare payload") {
+      val l = UcieStreamLayout(
+        oneRaw(),
+        UcieFlowControl.NoCredits,
+        UcieTLParams().creditBits
+      )
+      val f = UcieFrameFormat.default
+      assert(f.resolve(l, 0) == Seq(UcieFrameField.Payload(512)) && f.frameBits(l) == 512)
+    }
+
+    it("delivers every beat in order with shared pools and slow sinks") {
+      run(threeChannels, UcieFlowControl.Credits, sinkPct = 20) { (c, dropped) =>
+        assert(dropped.forall(_ == 0), s"dropped $dropped")
+        for (i <- 0 until 2; p <- 0 until 2) {
+          val held = c.io.credits(i)(p).peek().litValue
+          assert(held == depth, s"die $i pool $p holds $held credits at rest")
+        }
+      }
+    }
+
+    it("delivers every beat in order over a long link") {
+      run(threeChannels, UcieFlowControl.Credits, linkLatency = 40, sinkPct = 90) {
+        (_, dropped) => assert(dropped.forall(_ == 0), s"dropped $dropped")
+      }
+    }
+
+    it("delivers every beat without credits when the sinks keep up") {
+      run(oneRaw, UcieFlowControl.NoCredits, sinkPct = 100) { (c, dropped) =>
+        assert(dropped.forall(_ == 0), s"dropped $dropped")
+        assert(!c.io.overflow.peek().exists(_.litToBoolean))
+      }
+    }
+
+    it("drops and counts beats without credits when the sinks fall behind") {
+      run(oneRaw, UcieFlowControl.NoCredits, sinkPct = 10) { (c, dropped) =>
+        assert(dropped.forall(_ > 0), s"expected drops, got $dropped")
+        assert(c.io.overflow.peek().forall(_.litToBoolean))
+      }
+    }
+
+    it("delivers every beat in order with a custom frame format") {
+      run(threeChannels, UcieFlowControl.Credits, sinkPct = 20, format = UcieTestFrameFormats.fixedSlot) {
+        (c, dropped) =>
+          assert(dropped.forall(_ == 0), s"dropped $dropped")
+          for (i <- 0 until 2; p <- 0 until 2) {
+            val held = c.io.credits(i)(p).peek().litValue
+            assert(held == depth, s"die $i pool $p holds $held credits at rest")
+          }
+      }
+    }
+  }
+
+  // Pokes channel A's fields and checks each lands where `ranges` says
+  def checkRanges(format: UcieFrameFormat): Unit =
+    simulate(new UcieFrameRangesTest(format)) { c =>
+      val rand = new Random(5)
+      val l = c.layout
+      val wire = UcieWireBundle.ranges(new UcieTLBundleA)
+      for (_ <- 0 until 200) {
+        val header = Map[UcieFrameField, BigInt](
+          UcieFrameField.BeatValid -> BigInt(1, rand),
+          UcieFrameField.CreditValid -> BigInt(1, rand)
+        ) ++ (0 until 2).map(p => (UcieFrameField.Credit(p, 0): UcieFrameField) -> BigInt(l.creditBits, rand))
+        val fields = wire.map { case (n, hi, lo) => n -> BigInt(hi - lo + 1, rand) }.toMap
+        c.io.beatValid.poke(header(UcieFrameField.BeatValid) == 1)
+        c.io.creditValid.poke(header(UcieFrameField.CreditValid) == 1)
+        for (p <- 0 until 2) c.io.credits(p).poke(header(UcieFrameField.Credit(p, 0)).U)
+        for ((n, v) <- fields) c.io.a.elements(n).asInstanceOf[UInt].poke(v.U)
+        val packed = c.io.packed.peek().litValue
+        def bits(hi: Int, lo: Int) = (packed >> lo) & ((BigInt(1) << (hi - lo + 1)) - 1)
+        for ((f, hi, lo) <- format.ranges(l, 0)) f match {
+          case UcieFrameField.Credit(p, _) => assert(bits(hi, lo) == header(UcieFrameField.Credit(p, 0)), s"credit$p")
+          case UcieFrameField.Payload(_) =>
+            for ((n, fhi, flo) <- wire) assert(bits(lo + fhi, lo + flo) == fields(n), n)
+          case UcieFrameField.Tag(_) | UcieFrameField.Pad(_) => assert(bits(hi, lo) == 0, s"$f")
+          case _ => assert(bits(hi, lo) == header(f), s"$f")
+        }
+      }
+    }
+
+  describe("UcieFrameFormat") {
+    it("places every field where it reports, default format") {
+      checkRanges(UcieFrameFormat.default)
+    }
+
+    it("places every field where it reports, header below the payload") {
+      checkRanges(UcieTestFrameFormats.headerLow)
+    }
+
+    it("packs TL frames bit for bit as UcieTLFrame did, and unpacks them") {
+      simulate(new UcieTLFrameGoldenTest) { c =>
+        val rand = new Random(3)
+        val l = c.layout
+        for (_ <- 0 until 2000) {
+          val ch = rand.nextInt(2)
+          val payload = BigInt(l.payloadBits(ch), rand)
+          val credits = Seq.fill(2)(BigInt(l.creditBits, rand))
+          val beatValid = rand.nextBoolean()
+          val creditValid = rand.nextBoolean()
+          c.io.in.channel.poke(ch.U)
+          c.io.in.beatValid.poke(beatValid.B)
+          c.io.in.creditValid.poke(creditValid.B)
+          c.io.in.credits.zip(credits).foreach { case (f, v) => f.poke(v.U) }
+          c.io.in.payload.poke(payload.U)
+          assert(c.io.packed.peek().litValue == c.io.golden.peek().litValue)
+          val back = c.io.back
+          assert(back.channel.peek().litValue == ch)
+          assert(back.beatValid.peek().litToBoolean == beatValid)
+          assert(back.creditValid.peek().litToBoolean == creditValid)
+          assert(back.credits.map(_.peek().litValue) == credits)
+          assert(back.payload.peek().litValue == payload)
+        }
+      }
+    }
+  }
+}
+
+// The default TL frame next to the original framing (UcieTLFrame with
+// UcieTXA/UcieTXD), plus the default unpack of it.
+class UcieTLFrameGoldenTest extends Module {
+  val params = UcieTLParams()
+  val layout = UcieStreamLayout(
+    UcieTLProtocol.pools,
+    UcieFlowControl.Credits,
+    params.creditBits
+  )
+  val frameBits = UcieFrameFormat.default.frameBits(layout)
+  val io = IO(new Bundle {
+    val in = Input(new UcieFrameContents(layout))
+    val packed = Output(UInt(frameBits.W))
+    val golden = Output(UInt(frameBits.W))
+    val back = Output(new UcieFrameContents(layout))
+  })
+  require(frameBits == UcieTLFrame.frameBits(params.creditBits))
+
+  val a = Wire(new UcieTXA(params.creditBits))
+  val d = Wire(new UcieTXD(params.creditBits))
+  a.tl_valid := io.in.beatValid
+  a.credit_valid := io.in.creditValid
+  a.credit_a := io.in.credits(0)
+  a.credit_d := io.in.credits(1)
+  d.tl_valid := io.in.beatValid
+  d.credit_valid := io.in.creditValid
+  d.credit_a := io.in.credits(0)
+  d.credit_d := io.in.credits(1)
+  a.tl := io.in.payload.asTypeOf(new UcieTLBundleA)
+  d.tl := io.in.payload(d.tl.getWidth - 1, 0).asTypeOf(new UcieTLBundleD)
+  io.golden := UcieTLFrame(io.in.channel(0), d, a).pad(frameBits)
+  io.packed := UcieFrameFormat.default.pack(layout, io.in)
+  io.back := UcieFrameFormat.default.unpack(layout, io.packed)
+}
+
+// One TL A frame packed with `format`, payload from a UcieTLBundleA
+class UcieFrameRangesTest(format: UcieFrameFormat) extends Module {
+  val params = UcieTLParams()
+  val layout = UcieStreamLayout(
+    UcieTLProtocol.pools,
+    UcieFlowControl.Credits,
+    params.creditBits
+  )
+  val io = IO(new Bundle {
+    val a = Input(new UcieTLBundleA)
+    val beatValid = Input(Bool())
+    val creditValid = Input(Bool())
+    val credits = Input(Vec(2, UInt(params.creditBits.W)))
+    val packed = Output(UInt(format.frameBits(layout).W))
+  })
+  val x = Wire(new UcieFrameContents(layout))
+  x.channel := 0.U
+  x.beatValid := io.beatValid
+  x.creditValid := io.creditValid
+  x.credits := io.credits
+  x.payload := io.a.asUInt
+  io.packed := format.pack(layout, x)
+}
+
+object UcieTestFrameFormats {
+  import UcieFrameField._
+
+  // Tag on top at a fixed width, credits in byte slots, payload padded to 100 bits
+  val fixedSlot = UcieFrameFormat(
+    BeatValid, CreditValid, Pad(2), Tag(4), Credit(1, 8), Credit(0, 8), Payload(padTo = 100)
+  )
+
+  // Header below the payload, tag at the bottom
+  val headerLow = UcieFrameFormat(Payload(), Credits, CreditValid, BeatValid, Tag())
 }

@@ -135,7 +135,9 @@ verilator \\
     // which `-CFLAGS` does not reach. Its `rmapats.c` calls undeclared runtime
     // functions, an error since GCC 14. This flag makes it a warning again,
     // which VCS's `-w` silences. Older GCCs accept the flag too. `-Xcflags` is
-    // undocumented; only `$VCS_HOME/bin/vcs` describes it.
+    // undocumented; only `$VCS_HOME/bin/vcs` describes it. `-exitstatus` makes
+    // the simulation exit nonzero after `$fatal` or `$error`, so a failed run
+    // fails the test.
     os.write.over(
       path,
       s"""#!/bin/bash
@@ -155,7 +157,7 @@ vcs \\
   +define+layer$$Verification$$Cover$$Temporal \\
   +define+VCS +define+FSDB +define+RANDOMIZE_MEM_INIT +define+RANDOMIZE_REG_INIT +define+RANDOMIZE_GARBAGE_ASSIGN +define+RANDOMIZE_INVALID_ASSIGN \\
   -o simulation -Mdir=vcs-sources > >(tee -a vcs.out) 2> >(tee -a vcs.err >&2)
-./simulation +fsdbfile=waveform.fsdb > >(tee -a simulation.out) 2> >(tee -a simulation.err >&2)
+./simulation +fsdbfile=waveform.fsdb -exitstatus > >(tee -a simulation.out) 2> >(tee -a simulation.err >&2)
 """
     )
     path.toIO.setExecutable(true)
