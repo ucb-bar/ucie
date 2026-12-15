@@ -5,7 +5,8 @@ import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import org.chipsalliance.diplomacy.lazymodule._
 import freechips.rocketchip.diplomacy.BufferParams
-import freechips.rocketchip.tilelink.TLBundle
+import freechips.rocketchip.regmapper.RegField
+import freechips.rocketchip.tilelink.{TLBundle, TLRegisterNode}
 
 // Streaming protocols over UCIe. See docs/streaming-protocol.md.
 
@@ -279,7 +280,8 @@ class UcieStreamEngine(
     params: UcieTLParams,
     val pools: Seq[UcieCreditPool],
     val flowControl: UcieFlowControl,
-    val format: UcieFrameFormat
+    val format: UcieFrameFormat,
+    val bufferDepth: Int // Entries per rx buffer; with credits, also the partner's credits per pool
 ) extends Module {
   val layout = UcieStreamLayout(pools, flowControl, params.creditBits)
   format.check(layout)
@@ -309,7 +311,7 @@ class UcieStreamEngine(
     Module(
       new Queue(
         UInt((poolIdxBits(p) + poolPayloadBits(p)).W),
-        params.tlBufferDepth
+        bufferDepth
       )
     )
   }
@@ -410,7 +412,7 @@ class UcieStreamEngine(
 
     (0 until layout.nPools).map { p =>
       val counter = Module(
-        new CreditCounter(params.creditCounterSize, params.tlBufferDepth)
+        new CreditCounter(params.creditCounterSize, bufferDepth)
       )
       counter.io.used := layout.poolChannels(p).map(beatFire).reduce(_ || _)
       counter.io.ret.valid := io.rx.valid && rxFields.creditValid
@@ -464,6 +466,7 @@ class UcieStreamingProtocolIO(frameBits: Int, aGen: Bundle, dGen: Bundle) extend
   val creditRetEnable = Input(Bool())
   val rxOverflow = Output(Bool())
   val rxDropped = Output(UInt(32.W))
+  val txValid = Output(UInt(32.W)) // Valid-lane pattern for frames under PhyTest
 }
 
 abstract class UcieStreamingProtocol(val params: UcieTLParams)(implicit
@@ -472,22 +475,20 @@ abstract class UcieStreamingProtocol(val params: UcieTLParams)(implicit
   def pools: Seq[UcieCreditPool] // Order sets the channel tags, so it is part of the wire format
   def flowControl: UcieFlowControl = UcieFlowControl.Credits
   def frameFormat: UcieFrameFormat = params.frameFormat
+  def rxBufferDepth: Int = params.tlBufferDepth
+  def regNode: Option[TLRegisterNode] = None // Attached to the link's register port
 
   // Bundles for io.tl. TL defaults to its wire bundles.
   def tlPortGens: (Bundle, Bundle) = (new UcieTLBundleA, new UcieTLBundleD)
 
   // pools with UcieTLParams.wireBundles applied
-  def wirePools: Seq[UcieCreditPool] = {
-    val names = pools.flatMap(_.channels.map(_.name))
-    for (n <- params.wireBundles.keys)
-      require(names.contains(n), s"wireBundles names $n, which is not a channel (${names.mkString(", ")})")
+  def wirePools: Seq[UcieCreditPool] =
     pools.map { pool =>
       val chs = pool.channels.map { ch =>
         params.wireBundles.get(ch.name).fold(ch)(gen => ch.copy(gen = gen()))
       }
       UcieCreditPool(chs: _*)
     }
-  }
 
   // The following are only valid during module elaboration
   def layout: UcieStreamLayout =
@@ -501,7 +502,13 @@ abstract class UcieStreamingProtocol(val params: UcieTLParams)(implicit
 abstract class UcieStreamingProtocolImp(outer: UcieStreamingProtocol)
     extends LazyModuleImp(outer) {
   val engine = Module(
-    new UcieStreamEngine(outer.params, outer.wirePools, outer.flowControl, outer.frameFormat)
+    new UcieStreamEngine(
+      outer.params,
+      outer.wirePools,
+      outer.flowControl,
+      outer.frameFormat,
+      outer.rxBufferDepth
+    )
   )
   val io = IO({
     val (aGen, dGen) = outer.tlPortGens
@@ -514,14 +521,27 @@ abstract class UcieStreamingProtocolImp(outer: UcieStreamingProtocol)
   engine.io.creditRetEnable := io.creditRetEnable
   io.rxOverflow := engine.io.status.rxOverflow
   io.rxDropped := engine.io.status.rxDropped
+  io.txValid := UcieStreamingProtocol.defaultTxValid.U
+
+  def regmap: Seq[RegField.Map] = Nil // Offsets from the protocol's register base
 }
 
-// Set by UcieTLParams.protocol
+// Set by UcieTLParams.protocols. regBase is where the protocol's registers go,
+// None on a link without a register port.
 trait UcieProtocolFactory {
-  def build(params: UcieTLParams)(implicit p: Parameters): UcieStreamingProtocol
+  def build(params: UcieTLParams, regBase: Option[BigInt])(implicit p: Parameters): UcieStreamingProtocol
 }
 
 object UcieStreamingProtocol {
+  val defaultTxValid = BigInt(0xffff)
+
+  // Every wireBundles key must name a channel of some protocol
+  def checkWireBundles(params: UcieTLParams, protocols: Seq[UcieStreamingProtocol]): Unit = {
+    val names = protocols.flatMap(_.pools.flatMap(_.channels.map(_.name)))
+    for (n <- params.wireBundles.keys)
+      require(names.contains(n), s"wireBundles names $n, which is not a channel (${names.distinct.mkString(", ")})")
+  }
+
 
   // TL fields that are not carried, and D's sink, which is always 0 here
   val tlIgnore = Set("user", "echo")
@@ -581,7 +601,7 @@ object UcieTLProtocol extends UcieProtocolFactory {
     UcieCreditPool(UcieStreamChannel("d", new UcieTLBundleD, priority = 1))
   )
 
-  def build(params: UcieTLParams)(implicit p: Parameters) =
+  def build(params: UcieTLParams, regBase: Option[BigInt])(implicit p: Parameters) =
     new UcieTLProtocol(params)
 }
 

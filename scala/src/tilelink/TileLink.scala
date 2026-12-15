@@ -1425,6 +1425,7 @@ class UcieProtocolRegs(params: UcieTLParams, beatBytes: Int)(implicit p: Paramet
 object UcieProtocolRegs {
   val offset = 0x11000 // Above UcieTLParams.address, next to the clock registers
   val regionSize = 0x1000
+  def protocolOffset(i: Int): Int = 0x12000 + i * 0x1000 // Protocol i's own registers
   def selBits(params: UcieTLParams): Int = log2Up(params.protocols.size)
 }
 
@@ -2334,7 +2335,9 @@ class UcieTL(
   // Client node to reply to send and acquire traffic from partner die
   val clientNode = TLClientNode(Seq(UcieTL.clientPortParams(params)))
   require(params.protocols.nonEmpty, "a link needs at least one protocol")
-  val protocols = params.protocols.map(f => LazyModule(f.build(params)))
+  val protocols = params.protocols.zipWithIndex.map { case (f, i) =>
+    LazyModule(f.build(params, Some(params.address + UcieProtocolRegs.protocolOffset(i))))
+  }
   val protocolRegs = Option.when(protocols.size > 1)(
     LazyModule(new UcieProtocolRegs(params, UcieTL.regBeatBytes))
   )
@@ -2363,6 +2366,7 @@ class UcieTL(
     regXbar
   clkRegs.node := regXbar
   protocolRegs.foreach(_.node := regXbar)
+  protocols.foreach(_.regNode.foreach(_ := regXbar))
   val regNode: TLInwardNode =
     regXbar :=* TLFIFOFixer(TLFIFOFixer.all) :=*
       TLSourceShrinker(UcieTL.regsInFlight) :=* TLNameNode("regs")
@@ -2380,7 +2384,12 @@ class UcieTL(
       } ++
       protocolRegs.toSeq.flatMap(_.module.regmap.map { case (off, fields) =>
         (off + UcieProtocolRegs.offset) -> fields
-      })
+      }) ++
+      protocols.zipWithIndex.flatMap { case (p, i) =>
+        p.module.regmap.map { case (off, fields) =>
+          (off + UcieProtocolRegs.protocolOffset(i)) -> fields
+        }
+      }
     val io = IO(new UcieBumpsIO(params.numLanes, params.hasTxDebugLane))
 
     // PHY
@@ -2742,6 +2751,7 @@ class UcieTL(
         )
       // The selected protocol gets the TL ports and the frames. The others see
       // neither. An out-of-range protocolSel selects nothing.
+      UcieStreamingProtocol.checkWireBundles(params, protocols)
       val protocolSel = protocolRegs.map(_.module.io.protocolSel).getOrElse(0.U)
       val selected = protocols.indices.map(protocolSel === _.U)
       val protocolImps = protocols.map(_.module)
@@ -2810,7 +2820,7 @@ class UcieTL(
       // whenever the bus clock is faster than the packet clock, and every
       // frame would wait through all of it.
       txTlFifo.io.enq.valid := selMbTl && protocolTx.valid
-      txTlFifo.io.enq.bits.valid := "h0000ffff".U
+      txTlFifo.io.enq.bits.valid := Mux1H(selected, protocolImps.map(_.io.txValid))
       // Overwritten at the PHY end; see `tlTxWord`.
       txTlFifo.io.enq.bits.track := "h55555555".U
       txTlFifo.io.enq.bits.clkp := "h55555555".U
@@ -3056,7 +3066,7 @@ class UcieTLNoPhy(
     params.protocols.size == 1,
     "a link without a PHY has no register port to select a protocol, so it carries one"
   )
-  val protocol = LazyModule(params.protocols.head.build(params))
+  val protocol = LazyModule(params.protocols.head.build(params, None))
 
   override lazy val module = new UcieTLNoPhyImpl
   class UcieTLNoPhyImpl extends LazyModuleImp(this) {
@@ -3066,6 +3076,7 @@ class UcieTLNoPhy(
     val protocolImp = protocol.module
     val io = IO(new UciePacketIO(protocol.frameBits))
 
+    UcieStreamingProtocol.checkWireBundles(params, Seq(protocol))
     UcieStreamingProtocol.connectTL(protocolImp.io.tl, managerTl, clientTl)
     protocolImp.io.creditFlowEnable := true.B
     protocolImp.io.creditRetEnable := true.B

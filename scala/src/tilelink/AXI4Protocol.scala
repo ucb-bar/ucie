@@ -138,7 +138,7 @@ object UcieAXI4Protocol extends UcieProtocolFactory {
     )
   )
 
-  def build(params: UcieTLParams)(implicit p: Parameters) =
+  def build(params: UcieTLParams, regBase: Option[BigInt])(implicit p: Parameters) =
     new UcieAXI4Protocol(params)
 }
 
