@@ -141,6 +141,54 @@ class DccLaneIO extends Bundle {
   val status = Output(new DccStatusIO)
 }
 
+/** Every pin `dcc_cal` drives on its tile, as the cell names them, but the `_b`
+  * complements, which follow their pairs: nothing needs a pair apart.
+  */
+class DccRawPinsIO extends Bundle {
+  val en_n = UInt(Dcc.PullDownSwitches.W)
+  val en_p_b = UInt(Dcc.PullUpSwitches.W)
+  val cap_sel = UInt(2.W)
+  val sense_en = Bool()
+  val rdac_code = UInt(Dcc.RdacWidth.W)
+  val cmp_swap = Bool()
+  val cmp_clk = Bool()
+}
+
+object DccRawPinsIO {
+
+  /** What `dcc_cal` drives in mode 0 at code 0 from reset: every switch on,
+    * sensing off, the RDAC at mid-scale, the 8 GHz band.
+    */
+  def idle: DccRawPinsIO = (new DccRawPinsIO).Lit(
+    _.en_n -> ((BigInt(1) << Dcc.PullDownSwitches) - 1).U,
+    _.en_p_b -> 0.U,
+    _.cap_sel -> 3.U,
+    _.sense_en -> false.B,
+    _.rdac_code -> Dcc.RdacMid.U,
+    _.cmp_swap -> false.B,
+    _.cmp_clk -> false.B
+  )
+}
+
+/** A raw override: with `sel`, a macro's pins come from `pins` as written,
+  * bypassing the digital's decoding.
+  */
+class RawOverride[T <: Data](gen: => T) extends Bundle {
+  val sel = Bool()
+  val pins = gen
+}
+
+object RawOverride {
+
+  /** Off: the decoded pins drive the macro. */
+  def off[T <: Data](gen: => T): RawOverride[T] = {
+    val w = Wire(new RawOverride(gen))
+    w.sel := false.B
+    w.pins := DontCare
+    w
+  }
+}
+
 /** Which source `dcc_cal`, the controller beside each tile, comes from.
   *
   * The lanes instantiate it as a blackbox, so a physical design can swap the
@@ -221,11 +269,20 @@ object DccCal {
   )
 
   /** Puts a tile's controller, `dccCal`, in the tile's wrapper, with its own
-    * reset synchronizer, `dccRstSync`. Each output goes straight to the tile's
-    * pin of the same name. Each is a flop in `dcc_cal`, so with nothing between
-    * them a pin cannot glitch.
+    * reset synchronizer, `dccRstSync`. Each output goes to the tile's pin of
+    * the same name through one 2:1 mux, the tile's raw override (`raw`): with
+    * its select low, the pin is `dcc_cal`'s flop. The select is static while
+    * the pins are in use (it is set with the lane's clock stopped), and a mux
+    * with a still select passes its input without a hazard, so a pin cannot
+    * glitch. With it high, every pin is as written, each `_b` the complement of
+    * its pair.
     */
-  def attach(io: DccLaneIO, tile: Record, impl: DccCalImpl)(implicit
+  def attach(
+      io: DccLaneIO,
+      tile: Record,
+      impl: DccCalImpl,
+      raw: RawOverride[DccRawPinsIO]
+  )(implicit
       includeDefaultModels: Boolean
   ): Unit = {
     val rstSync = Module(new RstSync)
@@ -241,8 +298,23 @@ object DccCal {
     cal.io.band := io.ctl.band
     cal.io.target := io.target
     cal.io.vin_gated := io.vinGated
+    val r = raw.pins
+    val rawPins: Map[String, Data] = Map(
+      "en_n" -> r.en_n,
+      "en_p_b" -> r.en_p_b,
+      "cap_sel" -> r.cap_sel,
+      "cap_sel_b" -> ~r.cap_sel,
+      "rdac_code" -> r.rdac_code,
+      "cmp_swap" -> r.cmp_swap,
+      "cmp_swap_b" -> !r.cmp_swap,
+      "sense_en" -> r.sense_en,
+      "sense_en_b" -> !r.sense_en,
+      "cmp_clk" -> r.cmp_clk
+    )
     for (pin <- tilePins) {
-      tile.elements(pin) := cal.io.elements(pin)
+      val c = cal.io.elements(pin).asUInt
+      tile.elements(pin) := Mux(raw.sel, rawPins(pin).asUInt, c)
+        .asTypeOf(tile.elements(pin))
     }
     cal.io.cmp_q := tile.elements("cmp_q")
     io.status.calibrating := cal.io.calibrating

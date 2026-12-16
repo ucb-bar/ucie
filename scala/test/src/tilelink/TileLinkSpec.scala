@@ -339,8 +339,12 @@ endmodule
     )
 }
 
+/** `driver` on a [[TestHarness]]; `psij` gives its link the PSIJ tracker (RX
+  * data lane 4) and trainer PLL.
+  */
 class SimTop[T <: SVTestDriver](
-    driver: => T
+    driver: => T,
+    psij: Boolean = false
 )(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
@@ -350,7 +354,7 @@ class SimTop[T <: SVTestDriver](
   withClockAndReset(drv.digitalClock, drv.reset) {
     val harness = Module(
       LazyModule(
-        new TestHarness
+        new TestHarness(psij)
       ).module
     )
     harness.io.ucieBypassClock := drv.ucieBypassClock
@@ -367,8 +371,10 @@ object TestHarness {
   val beatBytes = 8
 }
 
-class TestHarness(implicit p: Parameters, includeDefaultModels: Boolean = true)
-    extends LazyModule {
+class TestHarness(psij: Boolean = false)(implicit
+    p: Parameters,
+    includeDefaultModels: Boolean = true
+) extends LazyModule {
 
   val clockNode = ClockSourceNode(Seq(ClockSourceParameters()))
   val tltReg = LazyModule(
@@ -390,7 +396,9 @@ class TestHarness(implicit p: Parameters, includeDefaultModels: Boolean = true)
       UcieTLParams(
         includeDefaultModels = includeDefaultModels,
         sim = true,
-        maxInflight = 1
+        maxInflight = 1,
+        psijTrackerLane = Option.when(psij)(4),
+        hasPsijPll = psij
       ),
       Seq(AddressSet(0x0, 0xffffL)),
       TestHarness.beatBytes,
@@ -1268,6 +1276,17 @@ endtask
   *
   * A point is open when every data lane is clean on at least one of its three
   * framings, since at an arbitrary phase the RX may frame a UI early or late.
+  *
+  * Every data lane slices at `VREF` 128, mid-scale, above the middle of the
+  * terminated eye (`set_rx_termination` leaves 80). The models have no noise,
+  * so at the swing's middle rising and falling edges cross the threshold at the
+  * same instant: a sample near a transition reads the bit a UI early or late,
+  * consistently, which the framing check accepts, and no phase reads as an
+  * error. Off the middle the two edges cross apart, and samples between them
+  * disagree. (Before `set_rx_termination` every lane sat at 128, the P clock
+  * lane too. That clock threshold spaced each lane's two samplers unevenly,
+  * which also showed the edges.) The test is about the phase shifter, not the
+  * threshold.
   */
 class EyeDiagramTestDriver extends SVTestDriver {
   setStimulus(
@@ -1281,6 +1300,7 @@ begin : eye
 
   setup_ucie();
   seed_lfsrs();
+  for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_rx_vref(l, 128);
 
   $display("Coarse eye at each rate, main clock on the analog bypass pin");
 
@@ -2643,6 +2663,11 @@ begin : train
 
   setup_ucie();
   seed_lfsrs();
+  // The phase sweeps slice at mid-scale, off the terminated eye's middle: in
+  // these noise-free models a threshold at the middle makes every phase read
+  // as some framing of the pattern (see `EyeDiagramTestDriver`). Sweep 3
+  // trains the threshold afterwards.
+  for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_rx_vref(l, 128);
 
   $display("Training %0d data lanes over MMIO, framing on valid (lane %0d)",
            `TRAIN_DATA_LANES, `TRAIN_VALID_LANE);
@@ -2787,7 +2812,9 @@ begin : train
   for (int l = 0; l < `TRAIN_DATA_LANES; l++) begin
     longest_run(vref_score[l], `TRAIN_VREF_CODES, run_start, run_len);
     trained_vref[l] = (run_start + run_len / 2) * `TRAIN_VREF_STEP;
-    if (run_len > 0 && run_len < `TRAIN_VREF_CODES)
+    // Bounded at both ends: a run that reaches the end of the ladder has its
+    // middle there, not at the eye's.
+    if (run_len > 0 && run_start > 0 && run_start + run_len < `TRAIN_VREF_CODES)
       bounded_vrefs = bounded_vrefs + 1;
     row = "";
     for (int i = 0; i < `TRAIN_VREF_CODES; i++)
@@ -2823,11 +2850,13 @@ begin : train
 
   // A sweep that never finds a wrong answer is not measuring anything. The
   // global line covers just over a UI, so its eye has to be bounded; the
-  // reference ladder has to run out at one end or both.
+  // reference ladder covers the DAC's whole range, past the swing at both
+  // rails, so every lane's reference eye has to be bounded at both ends.
   assert(bounded_global == 1)
     else $fatal(1, "The global delay eye is not bounded: every code works, so the sampling point is not being resolved");
-  assert(bounded_vrefs > 0)
-    else $fatal(1, "No lane has a bounded reference eye: every code works, so the slicer is not comparing against it");
+  assert(bounded_vrefs == `TRAIN_DATA_LANES)
+    else $fatal(1, "%0d of %0d lanes have a reference eye bounded at both ends: the slicer is not comparing against VREF, or the ladder does not reach past the swing",
+                bounded_vrefs, `TRAIN_DATA_LANES);
   // The models open about two thirds of a UI at 16 GT/s. Half a UI catches
   // anything that closes the eye by a sixth of one, which the bounded check
   // above lets through until a single code is left.

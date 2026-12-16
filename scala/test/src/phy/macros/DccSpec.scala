@@ -397,7 +397,7 @@ class DccSpec extends AnyFunSpec {
     }
 
     it(
-      "should put a dcc_cal beside each lane tile, its outputs straight on the tile's pins"
+      "should put a dcc_cal beside each lane tile, its outputs on the tile's pins through the raw override's mux alone"
     ) {
       for (
         (wrapper, tile) <- Seq(
@@ -412,17 +412,34 @@ class DccSpec extends AnyFunSpec {
         assert(body.contains("ucie_rst_sync dccRstSync ("), wrapper)
         val cal = connections(body, "dccCal")
         val pins = connections(body, tile)
-        for (pin <- DccCal.tilePins :+ "cmp_q") {
+        for (pin <- DccCal.tilePins) {
           val net = cal(pin)
-          assert(net.nonEmpty && pins(pin) == net, s"$wrapper.$pin")
-          // Only the two ports use the net: nothing between them.
+          // `dcc_cal`'s flop, or the raw override's pin while it is selected
+          assert(
+            net.nonEmpty && pins(pin).startsWith("io_dccRaw_sel ? ") &&
+              pins(pin).endsWith(s" : $net"),
+            s"$wrapper.$pin: ${pins(pin)}"
+          )
+          // Only the controller's port and the mux use the net
           assert(
             body
-              .split(java.util.regex.Pattern.quote(s"($net)"), -1)
+              .split("\n")
+              .filterNot(_.trim.startsWith("wire "))
+              .mkString("\n")
+              .split(java.util.regex.Pattern.quote(net) + "(?!\\w)", -1)
               .length == 3,
             s"$wrapper.$pin: $net goes elsewhere too"
           )
         }
+        // The comparator's output straight back
+        val q = cal("cmp_q")
+        assert(q.nonEmpty && pins("cmp_q") == q, s"$wrapper.cmp_q")
+        assert(
+          body
+            .split(java.util.regex.Pattern.quote(s"($q)"), -1)
+            .length == 3,
+          s"$wrapper.cmp_q: $q goes elsewhere too"
+        )
         assert(
           cal("rst_n") == connections(body, "dccRstSync")("rstbSync"),
           wrapper
