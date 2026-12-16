@@ -144,7 +144,7 @@ object UcieAXI4Protocol extends UcieProtocolFactory {
 
 class UcieAXI4ProtocolImp(outer: UcieAXI4Protocol)
     extends UcieStreamingProtocolImp(outer) {
-  import UcieStreamingProtocol.{tlIgnore, tlTruncate}
+  import UcieTLPortIO.{tlIgnore, tlTruncate}
   val axiIgnore = Set("user", "echo")
 
   def toWire(wire: DecoupledIO[Data], axi: ReadyValidIO[Bundle]): Unit = {

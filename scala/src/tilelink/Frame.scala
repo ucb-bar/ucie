@@ -13,9 +13,9 @@ import chisel3.util._
 object UcieTLFrame {
 
   /** The wire is a 32-byte TL bus: a beat's `mask` and `data` lanes are those
-    * of a 256-bit bus, so a byte at address `x` sits in lane `x % 32`. Both
-    * dies' TL ports must be this wide (`UcieStreamingProtocol.connectTL`
-    * checks); other widths would place bytes in different lanes.
+    * of a 256-bit bus, so a byte at address `x` sits in lane `x % 32`.
+    * Narrower TL ports ride zero-extended (`UcieTLPortIO.connect`), so both
+    * dies' ports must be the same width.
     */
   val dataBits = 256
   val beatBytes = dataBits / 8

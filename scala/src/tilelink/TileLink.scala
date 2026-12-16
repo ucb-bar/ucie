@@ -702,7 +702,7 @@ class UcieTL(
 
       // `params.managerBuffer` goes between the manager port and the protocol
       if (protocols.size == 1) {
-        UcieStreamingProtocol.connectTL(
+        UcieTLPortIO.connect(
           protocolImps.head.io.tl,
           managerPort,
           clientTl,
@@ -713,7 +713,7 @@ class UcieTL(
         val (ms, cs) = protocolImps.map { imp =>
           val m = WireDefault(chiselTypeOf(managerPort), DontCare)
           val c = WireDefault(chiselTypeOf(clientTl), DontCare)
-          UcieStreamingProtocol.connectTL(imp.io.tl, m, c, params.managerBuffer)
+          UcieTLPortIO.connect(imp.io.tl, m, c, params.managerBuffer)
           (m, c)
         }.unzip
         managerPort.a.ready := Mux1H(selected, ms.map(_.a.ready))
@@ -1028,7 +1028,7 @@ class UcieTLNoPhy(
     val io = IO(new UciePacketIO(protocol.frameBits))
 
     UcieStreamingProtocol.checkWireBundles(params, Seq(protocol))
-    UcieStreamingProtocol.connectTL(protocolImp.io.tl, managerTl, clientTl)
+    UcieTLPortIO.connect(protocolImp.io.tl, managerTl, clientTl)
     protocolImp.io.creditFlowEnable := true.B
     protocolImp.io.creditRetEnable := true.B
 

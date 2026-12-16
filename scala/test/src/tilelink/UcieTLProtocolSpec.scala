@@ -73,7 +73,7 @@ class UcieTLProtocolDie(
       val rx = Flipped(Valid(UInt(protocol.frameBits.W)))
       val creditRetEnable = Input(Bool())
     })
-    UcieStreamingProtocol.connectTL(protocolImp.io.tl, managerTl, clientTl)
+    UcieTLPortIO.connect(protocolImp.io.tl, managerTl, clientTl)
     io.tx <> protocolImp.io.tx
     protocolImp.io.rx := io.rx
     protocolImp.io.creditFlowEnable := true.B

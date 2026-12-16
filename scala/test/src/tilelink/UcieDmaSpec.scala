@@ -54,7 +54,7 @@ class UcieDmaTest(rxBufferDepth: Int)(implicit p: Parameters) extends LazyModule
     })
 
     val imp = dma.module
-    UcieStreamingProtocol.connectTL(imp.io.tl, managerNode.in(0)._1, clientNode.out(0)._1)
+    UcieTLPortIO.connect(imp.io.tl, managerNode.in(0)._1, clientNode.out(0)._1)
     imp.io.creditFlowEnable := true.B
     imp.io.creditRetEnable := true.B
     imp.io.tx.ready := true.B
