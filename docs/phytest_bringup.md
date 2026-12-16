@@ -589,7 +589,7 @@ reaches the clocking tile only at an apply (section 1.4).
 | `UCIE_CLK_GATE_EDGE_SEL` | `0x10120` | 1 | 0 | Applied. TX gate edge select (section 1.2). | 5, 9 |
 | `UCIE_CLK_PHASE_AUTO_APPLY` | `0x10128` | 1 | 0 | 1: a phase or delay write applies itself (section 1.4). | 9 |
 | `UCIE_PLL8_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10130`–`0x10158` | 1, 16, 16, 8, 20, 9 | 1, 8979, 1180, 72, `0x48000`, 374 | Applied. PLL8's loop settings and RDAC code, to the cell's pins of the same names. Change them with the PLL off. | 2 |
-| `UCIE_PLL12_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10160`–`0x10188` | as PLL8 | 1, 5734, 755, 72, `0x48000`, 374 | Applied. The same for PLL12. | 2 |
+| `UCIE_PLL12_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10160`–`0x10188` | as PLL8 | 1, 3053, 401, 72, `0x48000`, 142 | Applied. The same for PLL12. | 2 |
 | `UCIE_PLL8_DCOARSE` | `0x10190` | 6 | `0x3c` | Applied. PLL8's coarse frequency code. | 2 |
 | `UCIE_PLL8_CODE_FULL`, `_CODE_INT`, `UCIE_PLL12_CODE_FULL`, `_CODE_INT` | `0x10198`–`0x101B0` | 20, 8, 20, 8 | RO | Each PLL's loop state, from the cell. Sampled through two flops with no handshake, so a read can mix two consecutive values. | 2 |
 | `UCIE_CLK_CFG_GATE_DWELL` | `0x101B8` | 16 | 32 | Chip cycles an apply holds its gates shut before and after the switch (section 1.4). 0 acts as 1. | 2 |

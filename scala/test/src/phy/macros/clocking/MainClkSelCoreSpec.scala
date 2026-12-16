@@ -284,6 +284,118 @@ abstract class MainClkSelCoreHarnessBase(s2dBOk: Boolean) extends RawModule {
 class MainClkSelCoreHarness extends MainClkSelCoreHarnessBase(true)
 class MainClkSelCoreBadS2DHarness extends MainClkSelCoreHarnessBase(false)
 
+// `main_clk_sel_core` on the 12 GHz PLL model, as in `ClockingTile`: the PLL
+// locks from its reset settings, then the main clock (`mainClkSel` 0) is
+// divided /1, /2 and /4 on both outputs. Each must run at 12, 6 and 3 GHz,
+// 0.1 % (the PLL's bang-bang dither averaged over 1 us), with 50 +/- 5 % duty.
+class MainClkSelCorePll12Bench extends ExtModule {
+  val s = ClockingTile.pll12Settings
+  val clk_ref = IO(Output(Clock()))
+  val pll_reset = IO(Output(Bool()))
+  val Dbias = IO(Output(UInt(9.W)))
+  val mainClkSel = IO(Output(UInt(2.W)))
+  val TxClkSel = IO(Output(UInt(2.W)))
+  val TxClk = IO(Input(Clock()))
+  val TxClkQ = IO(Input(Clock()))
+
+  setInline(
+    "MainClkSelCorePll12Bench.sv",
+    s"""
+      module MainClkSelCorePll12Bench(
+        output reg clk_ref,
+        output reg pll_reset,
+        output reg [8:0] Dbias,
+        output [1:0] mainClkSel,
+        output reg [1:0] TxClkSel,
+        input TxClk,
+        input TxClkQ
+      );
+        timeunit 1ps;
+        timeprecision 1fs;
+        localparam real F_MAIN_MHZ = 12000.0;
+        assign mainClkSel = 2'd0;
+
+        initial clk_ref = 1'b0;
+        always #(5.0e3) clk_ref = ~clk_ref;  // 100 MHz
+
+        integer d_rises = 0, q_rises = 0;
+        real d_rise = -1.0, q_rise = -1.0, d_high = 0.0, q_high = 0.0;
+        always @(posedge TxClk) begin d_rises++; d_rise = $$realtime; end
+        always @(negedge TxClk) if (d_rise >= 0.0) d_high += $$realtime - d_rise;
+        always @(posedge TxClkQ) begin q_rises++; q_rise = $$realtime; end
+        always @(negedge TxClkQ) if (q_rise >= 0.0) q_high += $$realtime - q_rise;
+
+        task automatic check(input [1:0] sel, input integer div);
+          real f_d, f_q, f_exp, duty_d, duty_q;
+          TxClkSel = sel;
+          #(10000.0);
+          @(posedge TxClk);
+          d_rises = 0; q_rises = 0; d_high = 0.0; q_high = 0.0;
+          d_rise = -1.0; q_rise = -1.0;
+          #(1.0e6);
+          f_d = d_rises / 1.0;
+          f_q = q_rises / 1.0;
+          f_exp = F_MAIN_MHZ / div;
+          duty_d = d_high / (d_rises * 1.0e6 / f_d);
+          duty_q = q_high / (q_rises * 1.0e6 / f_q);
+          $$display("/%0d: TxClk %.1f MHz, %.1f %% high; TxClkQ %.1f MHz, %.1f %% high",
+                    div, f_d, 100.0 * duty_d, f_q, 100.0 * duty_q);
+          if (f_d < 0.999 * f_exp || f_d > 1.001 * f_exp || f_q < 0.999 * f_exp || f_q > 1.001 * f_exp)
+            $$fatal(1, "/%0d: expected %.1f MHz", div, f_exp);
+          if (duty_d < 0.45 || duty_d > 0.55 || duty_q < 0.45 || duty_q > 0.55)
+            $$fatal(1, "/%0d: duty cycle off 50 %%", div);
+        endtask
+
+        initial begin
+          pll_reset = 1'b1;
+          Dbias = 9'd0;
+          TxClkSel = 2'd2;
+          #(1.0e5);
+          Dbias = 9'd${s.dbias};
+          #(1.0e5);
+          pll_reset = 1'b0;
+          #(60.0e6);  // locks in 25-45 us
+          check(2'd1, 1);
+          check(2'd0, 2);
+          check(2'd3, 4);
+          $$display("TEST PASSED");
+          $$finish;
+        end
+      endmodule
+    """.trim
+  )
+}
+
+class MainClkSelCorePll12Harness extends RawModule {
+  implicit val includeDefaultModels: Boolean = true
+  val s = ClockingTile.pll12Settings
+  val pll = Module(new Pll12g)
+  val dut = Module(new MainClkSelCore)
+  val bench = Module(new MainClkSelCorePll12Bench)
+  pll.io.clk_ref := bench.clk_ref
+  pll.io.reset := bench.pll_reset
+  pll.io.auto_en := s.autoEn.B
+  pll.io.kp := s.kp.U
+  pll.io.ki := s.ki.U
+  pll.io.code_init := s.codeInit.U
+  pll.io.code_byp := s.codeByp.U
+  pll.io.Dbias := bench.Dbias
+  dut.io.PLLclk_8G := false.B.asClock
+  dut.io.PLLclk_12G := pll.io.clk_out
+  dut.io.clk_bypass := false.B.asClock
+  dut.io.mainClkSel := bench.mainClkSel
+  dut.io.TxClkSel := bench.TxClkSel
+  dut.io.TxClkQSel := bench.TxClkSel
+  dut.io.TxClkQDiv2PhaseSel := false.B
+  dut.io.TxClkQDiv2PhaseS2DSel := true.B
+  dut.io.TxClkQDiv2PhaseS2DSel_B := false.B
+  dut.io.TxClkQDiv4PhaseSel := 0.U
+  dut.io.TxClkQDiv4PhaseS2DSel := true.B
+  dut.io.TxClkQDiv4PhaseS2DSel_B := false.B
+  bench.TxClk := dut.io.TxClk
+  bench.TxClkQ := dut.io.TxClkQ
+}
+
 class MainClkSelCoreSpec extends AnyFunSpec {
   implicit val p: Parameters = Parameters.empty
 
@@ -295,6 +407,16 @@ class MainClkSelCoreSpec extends AnyFunSpec {
         new MainClkSelCoreHarness,
         Utils.writeVerilatorSimScript,
         Utils.buildRoot / "MainClkSelCore_should_select_divide_rotate"
+      )
+    }
+
+    it(
+      "should divide the locked 12 GHz PLL by 1, 2 and 4 using Verilator"
+    ) {
+      Utils.simulate(
+        new MainClkSelCorePll12Harness,
+        Utils.writeVerilatorSimScript,
+        Utils.buildRoot / "MainClkSelCore_pll12_divide"
       )
     }
 

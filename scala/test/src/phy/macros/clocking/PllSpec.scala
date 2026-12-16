@@ -216,11 +216,10 @@ object PllSpec {
   val pll8 =
     PllUnderTest("Pll8g", ClockingTile.pll8Settings, 80, 100.0, 0.8, true)
 
-  // The fine range, about 12.36-12.64 GHz, misses 120 x 100 MHz, so the
-  // loop is checked at 104 MHz (12.48 GHz, mid range) until the 12 GHz PLL's
-  // range or reference is settled.
+  // At its reset Dbias (142) the fine range, about 11.9-12.4 GHz, covers
+  // 120 x 100 MHz.
   val pll12 =
-    PllUnderTest("Pll12g", ClockingTile.pll12Settings, 120, 104.0, 2.0, false)
+    PllUnderTest("Pll12g", ClockingTile.pll12Settings, 120, 100.0, 3.85, false)
 }
 
 class PllSpec extends AnyFunSpec {

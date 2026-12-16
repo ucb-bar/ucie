@@ -1,9 +1,7 @@
 // 12 GHz bang-bang PLL (BBPD, PI controller, DSM-dithered DCO, /120 feedback) with optional DCO phase noise.
 module pll12g_top #(
-  parameter real F_MID_MHZ = 12500.0, // f at CODE_MID, Dbias 374
-  parameter real KDCO_MHZ  = 2.0,     // fine gain, MHz per code
-  parameter integer CODE_MID = 72,
-  parameter integer DBIAS_MIN = 96,  // below this the DCO does not start
+  parameter real F_SCALE = 1.0,      // scales the whole tuning table
+  parameter integer DBIAS_MIN = 82,  // below this the DCO does not start
   parameter real BBPD_RST_PS = 20.0, // PFD reset pulse
   parameter integer PN_EN = 0,          // 1 = DCO phase noise on
   parameter real PN_WHITE_DBC = -113.0, // dBc/Hz at 100 MHz (1/f^2)
@@ -44,7 +42,7 @@ module pll12g_top #(
   pll12g_dsm1_dither u_dsm (
     .clk(clk_dsm), .rst(reset), .din(code_frac), .din_clk(clk_ref_dig), .dout(dsm_enable));
 
-  pll12g_dco #(.F_MID_MHZ(F_MID_MHZ), .KDCO_MHZ(KDCO_MHZ), .CODE_MID(CODE_MID), .DBIAS_MIN(DBIAS_MIN),
+  pll12g_dco #(.F_SCALE(F_SCALE), .DBIAS_MIN(DBIAS_MIN),
               .PN_EN(PN_EN), .PN_WHITE_DBC(PN_WHITE_DBC),
               .PN_FLICKER_DBC(PN_FLICKER_DBC), .PN_SEED(PN_SEED)) u_dco (
     .Dbias(Dbias), .code(code_int),
@@ -230,10 +228,19 @@ module pll12g_dsm1_dither (
   end
 endmodule
 
-// DCO: f = F_MID + KDCO * (code + dsm_enable - CODE_MID). No coarse band.
-// Dbias (RDAC, Vbias = VDD * (511 - Dbias) / 512) scales f by dbias_scale():
-// flat above ~224, slowing toward the cutoff, off below DBIAS_MIN. reset does
-// not stop the DCO: during reset it runs at code_init.
+// DCO: no coarse band. f is linear in the fine code between the code-0 and
+// code-143 frequencies, f_lo(Dbias) and f_hi(Dbias):
+//   f = F_SCALE * (f_lo + (f_hi - f_lo) * (code + dsm_enable) / 143)
+// f_lo and f_hi are piecewise linear in Dbias (RDAC, Vbias = VDD * (511 -
+// Dbias) / 512), approximating simulation at nominal supply and typical
+// corner (coarsely rounded):
+//   - high Dbias: bias current saturated, about 12.3-12.6 GHz, which misses
+//     12.0 GHz from 100 MHz x 120;
+//   - Dbias ~136-150: the knee, where Dbias acts as a coarse tune; at Dbias
+//     142 the fine range is about 11.9-12.4 GHz, roughly 4 MHz per code, so
+//     12.0 GHz locks near code 40;
+//   - below the knee, f falls to a few GHz; off below DBIAS_MIN.
+// reset does not stop the DCO: during reset it runs at code_init.
 //
 // Phase noise (PN_EN = 1), on the edges that also clock the dividers, so the
 // loop sees it:
@@ -243,10 +250,8 @@ endmodule
 //     h = 2B / f0^2, made from first-order lowpassed noise sources with
 //     corners 1 kHz to 10 MHz, two per decade, each of variance h * ln(sqrt(10)).
 module pll12g_dco #(
-  parameter real F_MID_MHZ = 12500.0,
-  parameter real KDCO_MHZ = 2.0,
-  parameter integer CODE_MID = 72,
-  parameter integer DBIAS_MIN = 96,
+  parameter real F_SCALE = 1.0,
+  parameter integer DBIAS_MIN = 82,
   parameter integer PN_EN = 0,
   parameter real PN_WHITE_DBC = -113.0,
   parameter real PN_FLICKER_DBC = -6.0,
@@ -312,14 +317,32 @@ module pll12g_dco #(
     end
   endtask
 
-  // f(Dbias) / f(374): the 8 GHz DCO's approximate shape.
-  function automatic real dbias_scale(input [8:0] d);
-    real x;
-    x = $itor(d);
-    if (x < 128.0)      dbias_scale = 0.63 + (x - 96.0) / 32.0 * (0.995 - 0.63);
-    else if (x < 160.0) dbias_scale = 0.995 + (x - 128.0) / 32.0 * (0.999 - 0.995);
-    else if (x < 224.0) dbias_scale = 0.999 + (x - 160.0) / 64.0 * (1.0 - 0.999);
-    else                dbias_scale = 1.0;
+  // Code-0 and code-143 frequencies, MHz, against Dbias.
+  function automatic real f_lo(input real x);
+    if (x < 95.0) f_lo = 2450.0 + (x - 88.0) * 100.0;
+    else if (x < 102.0) f_lo = 3150.0 + (x - 95.0) * 121.4286;
+    else if (x < 108.0) f_lo = 4000.0 + (x - 102.0) * 141.6667;
+    else if (x < 122.0) f_lo = 4850.0 + (x - 108.0) * 185.7143;
+    else if (x < 136.0) f_lo = 7450.0 + (x - 122.0) * 232.1429;
+    else if (x < 142.0) f_lo = 10700.0 + (x - 136.0) * 191.6667;
+    else if (x < 149.0) f_lo = 11850.0 + (x - 142.0) * 50.0;
+    else if (x < 156.0) f_lo = 12200.0 + (x - 149.0) * 14.2857;
+    else if (x < 170.0) f_lo = 12300.0 + (x - 156.0) * 0.0;
+    else if (x < 204.0) f_lo = 12300.0 + (x - 170.0) * 1.4706;
+    else f_lo = 12350.0;
+  endfunction
+  function automatic real f_hi(input real x);
+    if (x < 95.0) f_hi = 2850.0 + (x - 88.0) * 114.2857;
+    else if (x < 102.0) f_hi = 3650.0 + (x - 95.0) * 135.7143;
+    else if (x < 108.0) f_hi = 4600.0 + (x - 102.0) * 166.6667;
+    else if (x < 122.0) f_hi = 5600.0 + (x - 108.0) * 207.1429;
+    else if (x < 136.0) f_hi = 8500.0 + (x - 122.0) * 235.7143;
+    else if (x < 142.0) f_hi = 11800.0 + (x - 136.0) * 100.0;
+    else if (x < 149.0) f_hi = 12400.0 + (x - 142.0) * 21.4286;
+    else if (x < 156.0) f_hi = 12550.0 + (x - 149.0) * 0.0;
+    else if (x < 170.0) f_hi = 12550.0 + (x - 156.0) * 3.5714;
+    else if (x < 204.0) f_hi = 12600.0 + (x - 170.0) * 0.0;
+    else f_hi = 12600.0;
   endfunction
 
   wire running = ({23'b0, Dbias} >= DBIAS_MIN) === 1'b1;  // X counts as off
@@ -330,8 +353,9 @@ module pll12g_dco #(
       clk_out = 1'b0;
       @(running);
     end else begin
-      f_mhz = (F_MID_MHZ + KDCO_MHZ * ($itor(code) + $itor(dsm_enable) - $itor(CODE_MID)))
-              * dbias_scale(Dbias);
+      f_mhz = F_SCALE * (f_lo($itor(Dbias)) + (f_hi($itor(Dbias)) - f_lo($itor(Dbias)))
+                         * ($itor(code) + $itor(dsm_enable)) / 143.0);
+      if (f_mhz < 500.0) f_mhz = 500.0;
       half_ps = 5.0e5 / f_mhz;
       if (PN_EN != 0) begin
         if (!clk_out) flicker_step();  // once per period
