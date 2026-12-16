@@ -18,6 +18,15 @@ import edu.berkeley.cs.uciedigital.phy.PhyBumpsIO
   * the P clock lane low at the far end, as an open trace would. `faultData` and
   * `faultValid` invert bumps for as long as they are held, for a glitch on the
   * package.
+  *
+  * A stimulus can also set, by hierarchical reference, run-time variables that
+  * are 0 unless set: `data_rj_ps` and `clk_rj_ps`, the rms of Gaussian random
+  * jitter added to each edge of every data, valid and track bump and of the P
+  * clock bump, drawn independently per lane and per edge; `clk_extra_ps`, extra
+  * delay on the P clock bump alone, for a slow drift of the clock path against
+  * the data paths; and `data_extra_ps` and `valid_extra_ps`, extra delay on the
+  * data bumps and on the valid bump, for valid skewed against the data either
+  * way.
   */
 class DieToDieChannel(numLanes: Int, delayPs: Double)
     extends BlackBox
@@ -76,16 +85,35 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
        |    sbRxClk = 0;
        |    sbRxData = 0;
        |  end
+       |  // Run-time jitter and drift (see the Scala doc), 0 until a stimulus
+       |  // sets them. Each lane draws its jitter from its own seed, so lanes
+       |  // are independent; lane ${numLanes} is valid, ${numLanes + 1} track.
+       |  real data_rj_ps = 0.0;
+       |  real clk_rj_ps = 0.0;
+       |  real clk_extra_ps = 0.0;
+       |  real data_extra_ps = 0.0;
+       |  real valid_extra_ps = 0.0;
+       |  integer seed [${numLanes + 3}];
+       |  initial for (int i = 0; i < ${numLanes + 3}; i++) seed[i] = 7919 * (i + 1);
+       |  function automatic real jittered(input integer lane, input real rj_ps);
+       |    real d;
+       |    d = ${delayPs};
+       |    if (rj_ps > 0.0) d = d + rj_ps * $$dist_normal(seed[lane], 0, 1000000) / 1.0e6;
+       |    return d < 0.0 ? 0.0 : d;
+       |  endfunction
        |  // A fault inverts its bump; a bump without one passes through as it
        |  // is, z included (z ^ 0 is x, and the RX tile reads z as the
-       |  // termination says but x as x).
-       |  always @(txData or faultData)
-       |    for (int i = 0; i < ${numLanes}; i++)
-       |      rxData[i] <= #(${delayPs}) faultData[i] ? ~txData[i] : txData[i];
+       |  // termination says but x as x). One process per lane, so a lane is
+       |  // rescheduled only by its own edges.
+       |  for (genvar i = 0; i < ${numLanes}; i++) begin : lane
+       |    always @(txData[i] or faultData[i])
+       |      rxData[i] <= #(jittered(i, data_rj_ps) + data_extra_ps) faultData[i] ? ~txData[i] : txData[i];
+       |  end
        |  always @(txValid or faultValid)
-       |    rxValid <= #(${delayPs}) faultValid ? ~txValid : txValid;
-       |  always @(txTrack) rxTrack <= #(${delayPs}) txTrack;
-       |  always @(txClkP or clkPBroken) rxClkP <= #(${delayPs}) txClkP & !clkPBroken;
+       |    rxValid <= #(jittered(${numLanes}, data_rj_ps) + valid_extra_ps) faultValid ? ~txValid : txValid;
+       |  always @(txTrack) rxTrack <= #(jittered(${numLanes + 1}, data_rj_ps)) txTrack;
+       |  always @(txClkP or clkPBroken)
+       |    rxClkP <= #(jittered(${numLanes + 2}, clk_rj_ps) + clk_extra_ps) txClkP & !clkPBroken;
        |  always @(txClkN) rxClkN <= #(${delayPs}) txClkN;
        |  always @(sbTxClk) sbRxClk <= #(${delayPs}) sbTxClk;
        |  always @(sbTxData) sbRxData <= #(${delayPs}) sbTxData;
@@ -244,6 +272,14 @@ abstract class TwoDieTestDriver extends TestDriver {
     */
   def bypassHalfPeriodPs: Double = 62.5
 
+  /** Half period of the PLL reference, in ps: 5000 is 100 MHz. Both dies share
+    * the reference (UCIe sec 5.1.1).
+    */
+  def refHalfPeriodPs: Double = 5000.0
+
+  /** Half period of the PHY test clock's bypass pin, in ps: 625 is 800 MHz. */
+  def digitalBypassHalfPeriodPs: Double = 625.0
+
   /** How long after die A's clocks die B's start, in ps: a phase offset. The
     * two dies share a reference clock (UCIe sec 5.1.1), so the offset holds.
     */
@@ -400,17 +436,17 @@ ${Codegen.indent(topItems)}
   // Die A's analog bypass: the main clock it divides. 8 GHz unless the driver
   // says otherwise.
   always #${bypassHalfPeriodPs} ucieBypassClock = ~ucieBypassClock;
-  always #625 ucieDigitalBypassClock = ~ucieDigitalBypassClock;
+  always #${digitalBypassHalfPeriodPs} ucieDigitalBypassClock = ~ucieDigitalBypassClock;
   always #625 ucieSidebandBypassClock = ~ucieSidebandBypassClock;
-  always #5000 ucieRefClock = ~ucieRefClock;
+  always #${refHalfPeriodPs} ucieRefClock = ~ucieRefClock;
   // Die B's clocks: the same, ${
           if (dieBPhasePs == 0.0) "in step with die A's"
           else s"$dieBPhasePs ps behind die A's"
         }.
 ${dieBClock("ucieBypassClockB", bypassHalfPeriodPs)}
-${dieBClock("ucieDigitalBypassClockB", 625.0)}
+${dieBClock("ucieDigitalBypassClockB", digitalBypassHalfPeriodPs)}
 ${dieBClock("ucieSidebandBypassClockB", 625.0)}
-${dieBClock("ucieRefClockB", 5000.0)}
+${dieBClock("ucieRefClockB", refHalfPeriodPs)}
 
 
   initial begin
@@ -658,33 +694,30 @@ class TwoDieSimTop[T <: TwoDieTestDriver](
   }
 }
 
-/** UCIe's MBINIT.REPAIRCLK between two dies, with the repair this PHY offers:
-  * an RX whose forwarded clock fails runs on its own die's TX clock instead.
+/** UCIe's MBINIT.REPAIRCLK between two dies: detecting which clock lanes work.
+  * This PHY has no N clock receiver and no redundant clock lane, so a failed
+  * lane is reported, not repaired; under the controller it ends in TRAINERROR,
+  * as UCIe asks of a Standard Package.
   *
   * Both dies run at 4 GT/s, the rate UCIe trains MBINIT at: the 8 GHz main
   * clock divided by 4, a 2 GHz forwarded clock. Each step runs on both dies at
   * once, as in UCIe both partners train together:
   *
   *   1. Each RX moves onto its own die's TX clock (`rxClkFromTxQ`), since the
-  *      forwarded clock is what is on trial, and arms its capture to start on
-  *      the first word with a one on track or the P clock lane
-  *      (`RxStartMode.clkRepair`). 2. Each TX sends 128 iterations of the clock
-  *      repair pattern (16 clock cycles, then 8 cycles low: 48 UI) on its P
-  *      clock lane and track, from its pattern SRAM (`txClkPFromSram`).
-  *      Everything else stays low. 3. Software reads each RX's capture of the P
-  *      clock lane and track and looks for 16 iterations in a row, at any
-  *      alignment, as UCIe asks. 4. The repair: an RX whose P clock lane passed
-  *      goes back onto the forwarded clock; one whose lane failed stays on its
-  *      own TX clock. 5. LFSR traffic both ways, scored by each RX, shows both
-  *      links work.
+  *      forwarded clock is what is on trial and cannot sample itself, and arms
+  *      its capture to start on the first word with a one on track or the P
+  *      clock lane (`RxStartMode.clkRepair`). 2. Each TX sends 128 iterations
+  *      of the clock repair pattern (16 clock cycles, then 8 cycles low: 48 UI)
+  *      on its P clock lane and track, from its pattern SRAM
+  *      (`txClkPFromSram`). Everything else stays low. 3. Software reads each
+  *      RX's capture of the P clock lane and track and looks for 16 iterations
+  *      in a row, at any alignment, as UCIe asks.
   *
-  * Run twice: with both links whole, then with die A's P clock trace to die B
-  * open. The second time die B must fail RCKP, pass RTRK, stay on its own TX
-  * clock and still receive clean traffic. The channel delays every bump, so no
-  * die samples its partner in the phase a loopback would give.
-  *
-  * The PHY has no N clock receiver and no redundant clock lane, so only RCKP
-  * and RTRK are checked, and a failed track lane is reported, not repaired.
+  * Run twice. With both links whole, every lane must pass; each RX then goes
+  * back onto the forwarded clock, and LFSR traffic both ways, scored by each
+  * RX, shows it did. With die A's P clock trace to die B open, only die B's
+  * RCKP must fail. The channel delays every bump, so no die samples its partner
+  * in the phase a loopback would give.
   */
 class RepairClkTestDriver extends TwoDieTestDriver {
   setStimulus(
@@ -708,8 +741,8 @@ begin : repair_clk
   assert(a_p && a_t && b_p && b_t)
     else $fatal(1, "a whole link failed clock repair: A RCKP %0d RTRK %0d, B RCKP %0d RTRK %0d",
                 a_p, a_t, b_p, b_t);
-  apply_repair(a_p, b_p);
-  traffic(0, 0);
+  back_on_fwd_clk();
+  traffic();
 
   $display("== Die A's P clock trace to die B open ==");
   clkPBrokenAtoB = 1'b1;
@@ -717,8 +750,7 @@ begin : repair_clk
   assert(a_p && a_t && !b_p && b_t)
     else $fatal(1, "expected only B's RCKP to fail: A RCKP %0d RTRK %0d, B RCKP %0d RTRK %0d",
                 a_p, a_t, b_p, b_t);
-  apply_repair(a_p, b_p);
-  traffic(0, 1);
+  // Reported, not repaired: with no redundant clock lane the link is down
 end
     """.trim,
     dieItems = RepairClkTestDriver.dieItems,
@@ -904,14 +936,13 @@ task automatic arm_lfsr(input longint packets);
 endtask
 
 // Scores the far TX's LFSR run on this die's RX.
-task automatic check_lfsr(input string die, input longint packets, input bit on_tx_clk);
+task automatic check_lfsr(input string die, input longint packets);
   reg [63:0] got, errored, bits0;
   wait_received(packets, got);
   `READ_UCIE(regDrv, `RX_LANE_ERRORED, errored);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, bits0);
-  $display("  die %s RX on %s: %0d of %0d packets, lanes errored 0x%0x, lane 0 bit errors %0d",
-           die, on_tx_clk ? "its own TX clock" : "the forwarded clock",
-           got, packets, errored, bits0);
+  $display("  die %s RX: %0d of %0d packets, lanes errored 0x%0x, lane 0 bit errors %0d",
+           die, got, packets, errored, bits0);
   assert(got == packets && errored == 0)
     else $fatal(1, "die %s: traffic not clean", die);
 endtask
@@ -959,21 +990,16 @@ task automatic repairclk(output bit a_p, output bit a_t, output bit b_p, output 
   join
 endtask
 
-// The repair: each RX back onto the forwarded clock if its RCKP passed,
-// otherwise left on its own TX clock.
-task automatic apply_repair(input bit a_p, input bit b_p);
-  $display("  repair: die A RX on %s, die B RX on %s",
-           a_p ? "the forwarded clock" : "its own TX clock",
-           b_p ? "the forwarded clock" : "its own TX clock");
+// Each RX back onto the forwarded clock after REPAIRCLK.
+task automatic back_on_fwd_clk();
   fork
-    dieA.set_rx_clk_src(!a_p);
-    dieB.set_rx_clk_src(!b_p);
+    dieA.set_rx_clk_src(0);
+    dieB.set_rx_clk_src(0);
   join
 endtask
 
-// LFSR traffic both ways at once, scored by each RX. `a_tx`/`b_tx` say which
-// RX runs on its own TX clock, for the report.
-task automatic traffic(input bit a_tx, input bit b_tx);
+// LFSR traffic both ways at once, scored by each RX.
+task automatic traffic();
   fork
     dieA.arm_lfsr(TRAFFIC_PACKETS);
     dieB.arm_lfsr(TRAFFIC_PACKETS);
@@ -983,8 +1009,8 @@ task automatic traffic(input bit a_tx, input bit b_tx);
     dieB.tx_go();
   join
   fork
-    dieA.check_lfsr("A", TRAFFIC_PACKETS, a_tx);
-    dieB.check_lfsr("B", TRAFFIC_PACKETS, b_tx);
+    dieA.check_lfsr("A", TRAFFIC_PACKETS);
+    dieB.check_lfsr("B", TRAFFIC_PACKETS);
   join
 endtask
 """
@@ -993,13 +1019,13 @@ endtask
 class RepairClkSpec extends AnyFunSpec {
   describe("Two dies") {
     it(
-      "should run MBINIT.REPAIRCLK at 4 GT/s and repair an open P clock lane using Xcelium"
+      "should run MBINIT.REPAIRCLK at 4 GT/s and detect an open P clock lane using Xcelium"
     ) {
       implicit val p = Parameters.empty
       Utils.simulate(
         new TwoDieSimTop(new RepairClkTestDriver, channelDelayPs = 40.0),
         Utils.writeXrunSimScript,
-        Utils.buildRoot / "TwoDie_should_run_MBINIT_REPAIRCLK_and_repair_an_open_P_clock_lane_using_Xcelium"
+        Utils.buildRoot / "TwoDie_should_run_MBINIT_REPAIRCLK_and_detect_an_open_P_clock_lane_using_Xcelium"
       )
     }
   }

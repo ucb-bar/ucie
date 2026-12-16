@@ -48,10 +48,50 @@ object PadDriverCtlIO {
   )
 }
 
+/** Every control pin of a pad driver, as the cell names them. */
+class PadDriverRawPinsIO extends Bundle {
+  val pu_ctl = UInt(PadDriver.DriverSegments.W)
+  val pd_ctlb = UInt(PadDriver.DriverSegments.W)
+  val en = Bool()
+  val en_b = Bool()
+}
+
+object PadDriverRawPinsIO {
+
+  /** The pins a [[PadDriverCtlIO]] decodes to: each count expanded to a
+    * thermometer, the pull-down's inverted.
+    */
+  def apply(c: PadDriverCtlIO): PadDriverRawPinsIO = {
+    val w = Wire(new PadDriverRawPinsIO)
+    w.pu_ctl := PadDriver.thermometer(c.pu_ctl)
+    w.pd_ctlb := ~PadDriver.thermometer(c.pd_ctl)
+    w.en := c.en
+    w.en_b := c.en_b
+    w
+  }
+
+  /** The pins of [[PadDriverCtlIO.off]] and [[PadDriverCtlIO.full]]. */
+  def off: PadDriverRawPinsIO = (new PadDriverRawPinsIO).Lit(
+    _.pu_ctl -> 0.U,
+    _.pd_ctlb -> ((BigInt(1) << PadDriver.DriverSegments) - 1).U,
+    _.en -> false.B,
+    _.en_b -> true.B
+  )
+  def full: PadDriverRawPinsIO = (new PadDriverRawPinsIO).Lit(
+    _.pu_ctl -> ((BigInt(1) << PadDriver.DriverSegments) - 1).U,
+    _.pd_ctlb -> 0.U,
+    _.en -> true.B,
+    _.en_b -> false.B
+  )
+}
+
 class PadDriverIO extends Bundle {
   val din = Input(Bool())
   val dout = Output(Bool())
   val ctl = Input(new PadDriverCtlIO)
+
+  /** The driver's pins as written, in place of `ctl` while selected. */
+  val raw = Input(new RawOverride(new PadDriverRawPinsIO))
 }
 
 /** A pad output driver, nominally 50 ohms, used wherever a signal leaves the
@@ -67,10 +107,11 @@ class PadDriver(implicit includeDefaultModels: Boolean = false)
   val verilogBlackBox = Module(new VerilogPadDriver)
   verilogBlackBox.io.din := io.din
   io.dout := verilogBlackBox.io.dout
-  verilogBlackBox.io.pu_ctl := PadDriver.thermometer(io.ctl.pu_ctl)
-  verilogBlackBox.io.pd_ctlb := ~PadDriver.thermometer(io.ctl.pd_ctl)
-  verilogBlackBox.io.en := io.ctl.en
-  verilogBlackBox.io.en_b := io.ctl.en_b
+  val pins = Mux(io.raw.sel, io.raw.pins, PadDriverRawPinsIO(io.ctl))
+  verilogBlackBox.io.pu_ctl := pins.pu_ctl
+  verilogBlackBox.io.pd_ctlb := pins.pd_ctlb
+  verilogBlackBox.io.en := pins.en
+  verilogBlackBox.io.en_b := pins.en_b
 }
 
 class VerilogPadDriver(implicit includeDefaultModels: Boolean = false)

@@ -91,6 +91,71 @@ object DccPinsIO {
   )
 }
 
+/** Every pin of one lane's corrector, as the cell names them, but the `_b`
+  * complements: the tile wrappers drive each from its pair, since nothing needs
+  * a pair apart.
+  */
+class DccRawPinsIO extends Bundle {
+  val en_n = UInt(Dcc.PullDownSwitches.W)
+  val en_p_b = UInt(Dcc.PullUpSwitches.W)
+  val cap_sel = UInt(2.W)
+  val sense_en = Bool()
+  val rdac_code = UInt(Dcc.RdacWidth.W)
+  val cmp_swap = Bool()
+  val cmp_clk = Bool()
+}
+
+object DccRawPinsIO {
+
+  /** The pins `DccPinsIO.idle` decodes to: every switch on, sensing off, the
+    * RDAC at mid-scale, the 8 GHz band.
+    */
+  def idle: DccRawPinsIO = (new DccRawPinsIO).Lit(
+    _.en_n -> ((BigInt(1) << Dcc.PullDownSwitches) - 1).U,
+    _.en_p_b -> 0.U,
+    _.cap_sel -> 3.U,
+    _.sense_en -> false.B,
+    _.rdac_code -> Dcc.RdacMid.U,
+    _.cmp_swap -> false.B,
+    _.cmp_clk -> false.B
+  )
+
+  /** The pins for a code, band and sensing state: what the controller and the
+    * per-lane registers drive unless the lane's raw override is on.
+    */
+  def apply(p: DccPinsIO): DccRawPinsIO = {
+    val (enN, enPB, capSel) = Dcc.decode(p.code, p.band)
+    val w = Wire(new DccRawPinsIO)
+    w.en_n := enN
+    w.en_p_b := enPB
+    w.cap_sel := capSel
+    w.sense_en := p.senseEn
+    w.rdac_code := p.rdac
+    w.cmp_swap := p.swap
+    w.cmp_clk := p.cmpClk
+    w
+  }
+}
+
+/** A raw override: with `sel`, a macro's pins come from `pins` as written,
+  * bypassing the digital's decoding.
+  */
+class RawOverride[T <: Data](gen: => T) extends Bundle {
+  val sel = Bool()
+  val pins = gen
+}
+
+object RawOverride {
+
+  /** Off: the decoded pins drive the macro. */
+  def off[T <: Data](gen: => T): RawOverride[T] = {
+    val w = Wire(new RawOverride(gen))
+    w.sel := false.B
+    w.pins := DontCare
+    w
+  }
+}
+
 /** What the controller does. */
 object DccMode {
   val Width = 2

@@ -136,6 +136,9 @@ class TxLaneIO extends Bundle {
   /** The tile's duty-cycle corrector. */
   val dcc = Input(new DccPinsIO)
 
+  /** The corrector's pins as written, in place of `dcc` while selected. */
+  val dccRaw = Input(new RawOverride(new DccRawPinsIO))
+
   /** The corrector's comparator decision, asynchronous. */
   val cmpQ = Output(Bool())
 }
@@ -149,7 +152,9 @@ class TxLaneIO extends Bundle {
   * into its even and odd bits sends it bit 0 first, in plain order.
   *
   * Control reaches the tile's pins unchanged, so what the register file holds
-  * is what the driver sees. The corrector's code and band are decoded here.
+  * is what the driver sees. The corrector's code and band are decoded here,
+  * unless its raw override is selected, which drives every corrector pin as
+  * written.
   */
 class TxLane(implicit includeDefaultModels: Boolean = false) extends RawModule {
   val io = IO(new TxLaneIO)
@@ -172,17 +177,17 @@ class TxLane(implicit includeDefaultModels: Boolean = false) extends RawModule {
   bb.ENN_EQ := io.ctl.ENN_EQ
   bb.Dctrl := io.ctl.Dctrl
 
-  val (enN, enPB, capSel) = Dcc.decode(io.dcc.code, io.dcc.band)
-  bb.en_n := enN
-  bb.en_p_b := enPB
-  bb.cap_sel := capSel
-  bb.cap_sel_b := ~capSel
-  bb.sense_en := io.dcc.senseEn
-  bb.sense_en_b := !io.dcc.senseEn
-  bb.rdac_code := io.dcc.rdac
-  bb.cmp_swap := io.dcc.swap
-  bb.cmp_swap_b := !io.dcc.swap
-  bb.cmp_clk := io.dcc.cmpClk
+  val dcc = Mux(io.dccRaw.sel, io.dccRaw.pins, DccRawPinsIO(io.dcc))
+  bb.en_n := dcc.en_n
+  bb.en_p_b := dcc.en_p_b
+  bb.cap_sel := dcc.cap_sel
+  bb.cap_sel_b := ~dcc.cap_sel
+  bb.sense_en := dcc.sense_en
+  bb.sense_en_b := !dcc.sense_en
+  bb.rdac_code := dcc.rdac_code
+  bb.cmp_swap := dcc.cmp_swap
+  bb.cmp_swap_b := !dcc.cmp_swap
+  bb.cmp_clk := dcc.cmp_clk
   io.cmpQ := bb.cmp_q
 }
 

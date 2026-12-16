@@ -68,6 +68,16 @@ class CodegenSpec extends AnyFunSpec {
     }
   }
 
+  describe("SystemVerilogFormatter values") {
+    val f = new SystemVerilogFormatter
+    it("should format a print of values in decimal") {
+      assert(
+        f.formatPrintValues("rx_lane", Seq("tag", "l")) ==
+          "$display(\"rx_lane %0d %0d\", tag, l);\n"
+      )
+    }
+  }
+
   describe("CFormatter") {
     val f = new CFormatter
     it("should format long values") {
@@ -156,6 +166,12 @@ class CodegenSpec extends AnyFunSpec {
     it("should format print statement") {
       assert(f.formatPrintStmt("hello") == "printf(\"hello\\n\");\n")
     }
+    it("should format a print of values with PRIu64") {
+      assert(
+        f.formatPrintValues("rx_lane", Seq("tag", "l")) ==
+          "printf(\"rx_lane %\" PRIu64 \" %\" PRIu64 \"\\n\", (uint64_t)(tag), (uint64_t)(l));\n"
+      )
+    }
   }
 
   describe("Codegen with SystemVerilogFormatter") {
@@ -184,6 +200,29 @@ class CodegenSpec extends AnyFunSpec {
         result.contains("`EXPECT_UCIE_MSG(regDrv, `RX_PACKETS_RECEIVED, 64'h0")
       )
       assert(result.contains("endtask"))
+    }
+    it("should move VREF with the termination it sets") {
+      val result = codegen.formatSetRxTerminationFn()
+      assert(result.contains("task set_rx_termination("))
+      assert(result.contains("write_rxctl(lane, `RXCTL_RES_ON_OFS, legs);"))
+      assert(
+        result.contains(
+          "set_rx_vref(lane, (legs != 64'h0) ? `RX_VREF_TERMINATED : `RX_VREF_UNTERMINATED);"
+        )
+      )
+      assert(Codegen.rxVrefTerminated == 80)
+      assert(Codegen.rxVrefUnterminated == 128)
+    }
+    it("should terminate through set_rx_termination in both setups") {
+      for (
+        result <- Seq(
+          codegen.formatSetupUcieFn(),
+          codegen.formatSetupUcieDigitalFn()
+        )
+      ) {
+        assert(result.contains("set_rx_termination(lane, `RX_TERMINATION);"))
+        assert(!result.contains("`RXCTL_RES_ON_OFS"))
+      }
     }
     it("should format full output") {
       println(codegen.formatAll())
@@ -228,6 +267,19 @@ class CodegenSpec extends AnyFunSpec {
       )
       assert(!result.contains("endtask"))
       assert(!result.contains("`"))
+    }
+    it("should move VREF with the termination it sets") {
+      val result = codegen.formatSetRxTerminationFn()
+      assert(
+        result.contains(
+          "static inline void set_rx_termination(uintptr_t base, uint64_t lane, uint64_t legs)"
+        )
+      )
+      assert(
+        result.contains(
+          "set_rx_vref(base, lane, (legs != 0x0ULL) ? UCIE_RX_VREF_TERMINATED : UCIE_RX_VREF_UNTERMINATED);"
+        )
+      )
     }
     it("should format full output") {
       println(codegen.formatAll())

@@ -28,6 +28,7 @@ object SbDriver {
     driver.io.in.d0 := d0
     driver.io.in.d1 := d1
     driver.io.ctl := PadDriverCtlIO.full
+    driver.io.raw := RawOverride.off(new PadDriverRawPinsIO)
     driver.io.out
   }
 }
@@ -50,6 +51,9 @@ class SbDriverIO extends Bundle {
   val in = Input(new SbSerialIO)
   val ctl = Input(new PadDriverCtlIO)
 
+  /** The driver's pins as written, in place of `ctl` while selected. */
+  val raw = Input(new RawOverride(new PadDriverRawPinsIO))
+
   /** Sideband bump. */
   val out = Output(Bool())
 }
@@ -68,10 +72,11 @@ class SbDriver(implicit includeDefaultModels: Boolean = false)
   verilogBlackBox.io.d1 := io.in.d1
   io.out := verilogBlackBox.io.out
 
-  verilogBlackBox.io.pu_ctl := PadDriver.thermometer(io.ctl.pu_ctl)
-  verilogBlackBox.io.pd_ctlb := ~PadDriver.thermometer(io.ctl.pd_ctl)
-  verilogBlackBox.io.en := io.ctl.en
-  verilogBlackBox.io.en_b := io.ctl.en_b
+  val pins = Mux(io.raw.sel, io.raw.pins, PadDriverRawPinsIO(io.ctl))
+  verilogBlackBox.io.pu_ctl := pins.pu_ctl
+  verilogBlackBox.io.pd_ctlb := pins.pd_ctlb
+  verilogBlackBox.io.en := pins.en
+  verilogBlackBox.io.en_b := pins.en_b
 }
 
 class VerilogSbDriver(implicit includeDefaultModels: Boolean = false)

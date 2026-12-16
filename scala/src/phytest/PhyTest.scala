@@ -211,8 +211,9 @@ class PhyTestRegsIO(
   // levels: see `TxClkGater` and `txClkParkAlternate`). After a high park,
   // the clock goes low `PhyTest.ClkPreconditionUi` UI before it runs again:
   // the 1 to 8 UI of differential low UCIe asks for before the first edge.
-  // Every gap has exactly the postamble's edges. The UCIe controller uses
-  // these settings once it negotiates strobe mode.
+  // Every gap has exactly the postamble's edges. The UCIe controller doesn't
+  // use them: it makes its own clock and idle words (`MainbandClockWaveform`,
+  // a fixed postamble), bypassing `TxClkGater`.
   //
   // Rules:
   //   - After resetting the partner's RX datapath, run the clock a few
@@ -309,7 +310,9 @@ class PhyTestRegsIO(
   // A bit error on valid in the cycle the RX aligns shifts every comparison
   // by a UI, so the nominal count sits near half the bits received. The
   // framing that reads clean then gives the real count: `rxBitErrorsLate`
-  // after a spurious valid bit, `rxBitErrorsEarly` after a dropped one.
+  // after a spurious valid bit, `rxBitErrorsEarly` after a dropped one. It can
+  // read one error per lane more: its window reaches one bit past the run (the
+  // first for the late count, the last for the early).
   val rxBitErrorsEarly =
     Output(Vec(PhyTest.numTestLanes(numLanes), UInt(bitCounterWidth.W)))
   val rxBitErrorsLate =
@@ -550,6 +553,26 @@ class DebugBumpsIO(hasTxDebugLane: Boolean = true) extends Bundle {
   val txData = Option.when(hasTxDebugLane)(Output(Bool()))
 }
 
+/** Raw overrides of the tester's analog macro pins: its debug pad drivers and
+  * its own tiles' correctors and resets. See `PhyRawIO`.
+  */
+class PhyTestRawIO extends Bundle {
+  val debugDriver =
+    Vec(PhyTest.NumDebugDrivers, new RawOverride(new PadDriverRawPinsIO))
+
+  /** The debug muxes' `sel`, as the cell takes it (Gray coded). */
+  val debugMux =
+    Vec(PhyTest.NumDebugDrivers, new RawOverride(UInt(ClkMux.selWidth.W)))
+  val loopbackTxDcc = new RawOverride(new DccRawPinsIO)
+  val debugTxDcc = new RawOverride(new DccRawPinsIO)
+  val loopbackRxDcc = new RawOverride(new DccRawPinsIO)
+
+  /** Reset pins of the loopback TX, debug TX and loopback RX tiles, from bit 0,
+    * active high.
+    */
+  val rst = new RawOverride(UInt(3.W))
+}
+
 class PhyTestIO(
     bufferDepthPerLane: Int = 10,
     numLanes: Int = 2,
@@ -580,6 +603,7 @@ class PhyTestIO(
   // not from this module; see `UcieClkRegs`.
   val txDividerRstb = Input(AsyncReset())
   val rxDividerRstb = Input(AsyncReset())
+  val raw = Input(new PhyTestRawIO)
   val txDatapathRst = Output(Bool())
   val rxDatapathRst = Output(Bool())
 
@@ -919,10 +943,14 @@ class PhyTest(
     val mux = Module(new ClkMux)
     mux.suggestName(s"mux$i")
     val muxOut = mux.connect(debugMuxIns(i), io.regs.debugMuxSel(i))
+    when(io.raw.debugMux(i).sel) {
+      mux.io.sel := io.raw.debugMux(i).pins
+    }
     val driver = Module(new PadDriver)
     driver.suggestName(s"mux${i}_driver")
     driver.io.din := muxOut.asBool
     driver.io.ctl := io.regs.driverctl(i)
+    driver.io.raw := io.raw.debugDriver(i)
     debugBumps(i) := driver.io.dout
   }
 
@@ -936,16 +964,23 @@ class PhyTest(
   def txTestLane(
       name: String,
       ctl: TxLaneDigitalCtlIO,
+      dccRaw: RawOverride[DccRawPinsIO],
+      rstRaw: Bool,
       clk: Clock,
       feeding: Bool
   ): (DecoupledIO[UInt], TxLane, Bool) = {
     val lane = Module(new TxLane)
     lane.suggestName(name)
     // The tile's divider reset is active high, `txDividerRstb` active low.
-    lane.io.rst := (!txDividerRstb.asBool).asAsyncReset
+    lane.io.rst := Mux(
+      io.raw.rst.sel,
+      rstRaw,
+      !txDividerRstb.asBool
+    ).asAsyncReset
     lane.io.clk := clk
     lane.io.ctl := ctl.tile
     lane.io.dcc := ctl.dcc
+    lane.io.dccRaw := dccRaw
 
     // Words are handed over on the TX divided clock, whose divider leaves
     // reset with the tile's, rather than on the tile's own divided clock.
@@ -1023,7 +1058,14 @@ class PhyTest(
     )
 
     val (txDebugEnq, txDebugLane, txDebugUnderflow) =
-      txTestLane("txdebug", io.regs.txctl, io.debug.testTxLaneClk(0), true.B)
+      txTestLane(
+        "txdebug",
+        io.regs.txctl,
+        io.raw.debugTxDcc,
+        io.raw.rst.pins(1),
+        io.debug.testTxLaneClk(0),
+        true.B
+      )
     io.bumps.txData.get := txDebugLane.io.dout
     io.regs.txDebugUnderflow := txDebugUnderflow
     io.regs.txDebugDccCmpQ := txDebugLane.io.cmpQ
@@ -1098,6 +1140,8 @@ class PhyTest(
     txTestLane(
       "txloopback",
       io.regs.loopbackTxctl,
+      io.raw.loopbackTxDcc,
+      io.raw.rst.pins(0),
       io.debug.testTxLaneClk(1),
       txLoopbackFeeding
     )
@@ -1108,13 +1152,15 @@ class PhyTest(
   rxLoopbackLane.suggestName("rxloopback")
   rxLoopbackLane.io.ctl := io.regs.loopbackRxctl.tile
   rxLoopbackLane.io.dcc := io.regs.loopbackRxctl.dcc
+  rxLoopbackLane.io.dccRaw := io.raw.loopbackRxDcc
   io.regs.loopbackRxDccCmpQ := rxLoopbackLane.io.cmpQ
   rxLoopbackLane.io.din := txLoopbackLane.io.dout
   // Sampled with the clock that shifted the data out, the way a mainband RX
   // lane is sampled with the RX forwarded clock from the partner die's TX.
   rxLoopbackLane.io.clk := io.debug.testTxLaneClk(2)
   // The tile's divider reset is active high, `rxDividerRstb` active low.
-  rxLoopbackLane.io.rst := (!rxDividerRstb.asBool).asAsyncReset
+  rxLoopbackLane.io.rst :=
+    Mux(io.raw.rst.sel, io.raw.rst.pins(2), !rxDividerRstb.asBool).asAsyncReset
 
   val rxLoopbackShuffler = Module(new Shuffler(Phy.SerdesRatio))
   rxLoopbackShuffler.suggestName("rxloopback_shuffler")
