@@ -381,10 +381,9 @@ class PhyRegsIO(numLanes: Int = 16) extends Bundle {
     Input(Vec(Phy.numRxDataLanes(numLanes), UInt(Phy.uiDelayWidth.W)))
 
   // DUTY-CYCLE CORRECTORS
-  // The RDAC code every tile's controller calibrates to.
-  val dccTarget = Input(UInt(Dcc.RdacWidth.W))
-  // Each tile's controller status, in lane order, `txctl` and `rxctl`; RX has
-  // no entry for the N clock bump, the last.
+  // Each tile's controller settings are the `dcc` field of its `txctl`/`rxctl`
+  // entry, the RDAC target among them. Each tile's controller status, in lane
+  // order, `txctl` and `rxctl`; RX has no entry for the N clock bump, the last.
   val txDcc = Output(Vec(Phy.numTxLanes(numLanes), new DccStatusIO))
   val rxDcc = Output(Vec(Phy.numRxLanes(numLanes), new DccStatusIO))
 }
@@ -556,7 +555,6 @@ class Phy(
     dcc.clk := io.clkRst.phyTestClk
     dcc.rst := io.clkRst.phyTestRst
     dcc.ctl := ctl
-    dcc.target := io.regs.dccTarget
     dcc.vinGated := vinGated
   }
   val txDccVinGated = Module(new DccVinGated)
