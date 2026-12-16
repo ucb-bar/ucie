@@ -1,0 +1,49 @@
+# SpyGlass CDC constraints for LogicalPhy with separate divided clocks.
+current_design LogicalPhy
+
+clock -name clock -domain ctrl
+clock -name io_clkRst_txDivClk -domain txdiv
+clock -name io_clkRst_rxDivClk -domain rxdiv
+clock -name io_analog_sidebandLink_in_fwClock -domain sbrx
+
+# reset is synchronous to clock. The sideband receiver also uses it as an
+# async clear, since the remote's clock only runs while a packet arrives.
+reset -name reset -value 1 -sync
+input -name reset -clock clock
+reset -name io_clkRst_txDivRst -value 1
+reset -name io_clkRst_rxDivRst -value 1
+reset -name LogicalPhy.logPhySidebandChannel.linkSideReset -value 1 -async
+reset -name LogicalPhy.logPhySidebandChannel.linkNode.deserializer.rxAssemblyReset -value 1 -async
+reset -name LogicalPhy.logPhySidebandChannel.linkNode.deserializer.rxFramingArm -value 1 -async
+
+# The chip top synchronizes the PLL status to clock.
+input -name "io_ctrl_*" -clock clock
+input -name io_analog_phy_pllLock -clock clock
+input -name io_rdi_lpStateReq -clock clock
+input -name io_rdi_lpLinkError -clock clock
+input -name io_rdi_lpStallAck -clock clock
+input -name io_rdi_lpClkAck -clock clock
+input -name io_rdi_lpWakeReq -clock clock
+input -name io_rdi_lpCfg -clock clock
+input -name io_rdi_lpCfgVld -clock clock
+input -name io_rdi_lpCfgCrd -clock clock
+input -name io_rdi_lpIrdy -clock io_clkRst_txDivClk
+input -name io_rdi_lpValid -clock io_clkRst_txDivClk
+input -name io_rdi_lpData -clock io_clkRst_txDivClk
+input -name io_analog_mainband_tx_ready -clock io_clkRst_txDivClk
+input -name "io_analog_mainband_rx_*" -clock io_clkRst_rxDivClk
+input -name io_analog_sidebandLink_in_bits -clock io_analog_sidebandLink_in_fwClock
+
+# Pattern window requests hold from one arming to the next.
+quasi_static -name "LogicalPhy.patternReaderCross.reqBits_*"
+quasi_static -name "LogicalPhy.patternReaderCross.io_cross_remoteFuncLanes_REG*"
+quasi_static -name "LogicalPhy.patternWriterCross.reqBits_*"
+
+# The raw arm of Sync3.setAsync. No Valid arrives while it rises.
+cdc_false_path -from LogicalPhy.mainbandRx_io_ctrl_mainbandActive_REG -from_type data -to io_clkRst_rxDivClk -to_type clock
+# The raw arms of Sync3.parkable, read only while rxDivClk is parked.
+cdc_false_path -from LogicalPhy.patternReaderCross.armToggle -from_type data -to io_clkRst_rxDivClk -to_type clock
+cdc_false_path -from LogicalPhy.patternReaderCross.doneToggle -from_type data -to io_clkRst_rxDivClk -to_type clock
+cdc_false_path -from LogicalPhy.patternReaderCross.rxParked -from_type data -to io_clkRst_rxDivClk -to_type clock
+# Sampled into one flop at a packet's first bit and first read at bit 5.
+cdc_false_path -from LogicalPhy.logPhySidebandChannel_io_link_ctrl_rxMode_REG -from_type data -to io_analog_sidebandLink_in_fwClock -to_type clock

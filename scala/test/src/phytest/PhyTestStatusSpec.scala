@@ -2,11 +2,11 @@ package edu.berkeley.cs.uciedigital.phytest
 
 import chisel3._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 
 /** The two sticky queue flags, on their own. */
@@ -25,7 +25,7 @@ class QueueFlags extends Module {
 /** Counters and flags PhyTest keeps whatever mode it is in. */
 class PhyTestStatusSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   val numLanes = 4
 

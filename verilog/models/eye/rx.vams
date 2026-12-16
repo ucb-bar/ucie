@@ -17,8 +17,9 @@
 // the offset the auto-zeroing exists to cancel, the finite gain of the slicing
 // inverters, and the charge the sampling switches kick back onto the pad. None
 // of that is here. What is kept is the handover those halves perform, because
-// it is the digital AFE controller's job to drive it and a lane that is handed
-// a bad `a_en`/`a_pc`/`b_en`/`b_pc`/`sel_a` sequence should still go deaf.
+// the tile's sequencer drives it (`rx_afe_sequencer` in `common/rx.sv`) and a
+// lane that is handed a bad `a_en`/`a_pc`/`b_en`/`b_pc`/`sel_a` sequence should
+// still go deaf.
 //
 // `VOS` is the slicer's input-referred offset, which the auto-zeroing at the
 // lower level exists to remove. `rx_afe` passes it through and it defaults to

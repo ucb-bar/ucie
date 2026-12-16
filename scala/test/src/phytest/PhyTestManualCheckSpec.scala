@@ -2,18 +2,18 @@ package edu.berkeley.cs.uciedigital.phytest
 
 import chisel3._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
 /** Scoring a manual pattern against this die's own TX pattern SRAM. */
 class PhyTestManualCheckSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   val numLanes = 4
   val numTestLanes = PhyTest.numTestLanes(numLanes)

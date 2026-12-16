@@ -2,11 +2,11 @@ package edu.berkeley.cs.uciedigital.phytest
 
 import chisel3._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
@@ -15,7 +15,7 @@ import edu.berkeley.cs.uciedigital.phy.Phy
   */
 class PhyTestBurstSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   import PhyTestRegLoopback._
 
@@ -387,6 +387,21 @@ class PhyTestBurstSpec extends AnyFunSpec with ChiselSim {
         c.io.regs.txValidLaneSel.poke(Phy.trackValidLaneSel(numLanes).U)
         val sent = record(c, 8)
         assert(sent.forall(_.track == validWord))
+      }
+    }
+  }
+
+  describe("PhyTest valid lane select") {
+    it("should send the valid lane's own LFSR with valid moved onto track") {
+      simulate(new PhyTestRegLoopback(numLanes)) { c =>
+        // The valid lane seeded as data lane 0, so the two streams must match
+        val validLane = PhyTest.validLane(numLanes)
+        setupLfsr(c, txSeed = l => seed(if (l == validLane) 0 else l))
+        c.io.regs.txValidLaneSel.poke(Phy.trackValidLaneSel(numLanes).U)
+        val sent = record(c, 8)
+        assert(sent.forall(_.track == validWord), "valid on track")
+        assert(sent.map(_.valid) == sent.map(_.data(0)), "valid lane's stream")
+        assert(followsLfsr(sent.map(_.valid)))
       }
     }
   }

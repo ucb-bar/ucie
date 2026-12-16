@@ -2,14 +2,18 @@ package edu.berkeley.cs.uciedigital.phytest
 
 import chisel3._
 import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
-import edu.berkeley.cs.uciedigital.phy.macros.TxLaneCtlIO
+import edu.berkeley.cs.uciedigital.phy.macros.{
+  DccCtlIO,
+  RxDataLane,
+  TxLaneCtlIO
+}
 import chisel3.util._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
@@ -71,8 +75,6 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
   val laneClk = RegInit(false.B)
   laneClk := !laneClk
   dut.io.debug.testTxLaneClk.foreach(_ := laneClk.asClock)
-  dut.io.debug.txClk.foreach(_ := laneClk.asClock)
-  dut.io.debug.rxClk.foreach(_ := false.B.asClock)
   // The tile no longer brings out its own divided clock, so the harness
   // supplies the one the tester hands words over on. Like the PHY's global TX
   // divider it is held by the same reset as the lane serdes, so the two come up
@@ -93,8 +95,10 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
     dut.io.debug.sbTxDataD1
   ).foreach(_ := false.B)
   dut.io.debug.rxDivClk := false.B.asClock
+  dut.io.debug.phyTestClk := clock
   Seq(
     dut.io.debug.txClkQDiv16,
+    dut.io.debug.psijPllDiv16,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
     dut.io.debug.refClk,
@@ -103,6 +107,8 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
   ).flatten.foreach(_ := false.B.asClock)
   dut.io.debug.rxDataLsb := false.B
   dut.io.debug.txDataLsb := false.B
+  // The correctors stay in bypass, which ignores it.
+  dut.io.debug.txDccVinGated := false.B
   // The sideband tester stays in reset below, so its serializer's clock is the
   // main one.
   dut.io.sbTxClock := clock
@@ -151,22 +157,23 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
   dut.io.regs.sb.rxPop := false.B
   dut.io.regs.sb.rxRst := false.B
 
-  // Tree-cancelling shufflers and an enabled driver on the loopback
-  // transmitter, so a word comes back in the order it went out.
+  // Identity shufflers, as the register file's reset values, and an enabled
+  // driver on the loopback transmitter, so a word comes back in the order it
+  // went out.
   dut.io.regs.loopbackTxctl.tile := TxLaneCtlIO.full
   for (i <- 0 until Phy.SerdesRatio) {
-    // Both tiles go through a tree, the RX one the mirror image of the TX one.
-    // Undoing it at each end puts the word on the wire in plain bit order and
-    // reads it back unchanged. This is what the register file's reset values
-    // do too.
-    dut.io.regs.loopbackTxctl.shuffler(i) := Phy.treeBitOrder(i).U
-    dut.io.regs.loopbackRxctl.shuffler(i) := Phy.treeBitOrder(i).U
+    dut.io.regs.loopbackTxctl.shuffler(i) := i.U
+    dut.io.regs.loopbackRxctl.shuffler(i) := i.U
   }
   dut.io.regs.loopbackTxctl.sample_negedge := io.txSampleNegedge
   dut.io.regs.loopbackRxctl.sample_negedge := io.rxSampleNegedge
-  dut.io.regs.loopbackRxctl.afeBypassEn := false.B
-  dut.io.regs.loopbackRxctl.afeOpCycles := 16.U
-  dut.io.regs.loopbackRxctl.afeOverlapCycles := 2.U
+  dut.io.regs.loopbackRxctl.tile.Dctrl := 0.U
+  dut.io.regs.loopbackRxctl.tile.RES_ON := 0.U
+  dut.io.regs.loopbackRxctl.tile.VREF := RxDataLane.VrefMid.U
+  // Every corrector at its reset value: bypass at code 0.
+  dut.io.regs.loopbackTxctl.dcc := DccCtlIO.bypass
+  dut.io.regs.loopbackRxctl.dcc := DccCtlIO.bypass
+  dut.io.regs.txctl.dcc := DccCtlIO.bypass
   // The debug lane stays off so it cannot disturb the loopback pair.
   dut.io.regs.txctl.tile := TxLaneCtlIO.off
 
@@ -216,7 +223,9 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
 
 class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.timed(Utils.timedVerilatorSettings)
+  // The main clock's period, 1 ns, which the tile models' delays fit inside.
+  val period = UcieSimBackend.timedPeriod
 
   val numLanes = 2
   val loopbackLane = numLanes + 2
@@ -254,9 +263,9 @@ class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
         c.io.rxDataLane.poke(0.U)
         c.io.rxDataOffset.poke(0.U)
         c.io.repeatPeriod.poke(words.length.U)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.serdesRstb.poke(true.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
 
         // The loopback lane sits in the last group, at the lane's own slot
         // within it.
@@ -265,23 +274,23 @@ class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
           c.io.txDataOffset.poke(offset.U)
           c.io.chunkIn.poke((word << (32 * (loopbackLane % 4))).U)
           c.io.writeChunk.poke(true.B)
-          c.clock.step()
+          c.clock.step(1, period)
           c.io.writeChunk.poke(false.B)
-          c.clock.step()
+          c.clock.step(1, period)
         }
 
         c.io.fsmRst.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.fsmRst.poke(false.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
 
         c.io.execute.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.execute.poke(false.B)
 
         // Both async queues have to carry their far sides out of reset before
         // anything moves, and each lane word takes a full divided cycle.
-        c.clock.step(64 * divCycle)
+        c.clock.step(64 * divCycle, period)
 
         assert(
           c.io.state.peek() == TxTestState.run,
@@ -302,7 +311,7 @@ class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
         c.io.rxDataLane.poke(loopbackLane.U)
         val captured = (0 until words.length).map { offset =>
           c.io.rxDataOffset.poke(offset.U)
-          c.clock.step(2)
+          c.clock.step(2, period)
           c.io.rxDataChunk.peek().litValue
         }
 
@@ -367,17 +376,17 @@ class PhyTestLoopbackSpec extends AnyFunSpec with ChiselSim {
         c.io.rxDataLane.poke(0.U)
         c.io.rxDataOffset.poke(0.U)
         c.io.repeatPeriod.poke(0.U)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.serdesRstb.poke(true.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.fsmRst.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.fsmRst.poke(false.B)
-        c.clock.step(4)
+        c.clock.step(4, period)
         c.io.execute.poke(true.B)
-        c.clock.step()
+        c.clock.step(1, period)
         c.io.execute.poke(false.B)
-        c.clock.step(64 * divCycle)
+        c.clock.step(64 * divCycle, period)
         result = LfsrRun(
           c.io.rxPacketsReceived.peek().litValue,
           Seq(c.io.rxBitErrors, c.io.rxBitErrorsEarly, c.io.rxBitErrorsLate)

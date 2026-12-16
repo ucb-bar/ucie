@@ -46,8 +46,6 @@ class PhyTestRegLoopback(
   // Only the debug bumps and the tester's own lanes watch these, and nothing
   // here exercises either.
   dut.io.debug.testTxLaneClk.foreach(_ := false.B.asClock)
-  dut.io.debug.txClk.foreach(_ := false.B.asClock)
-  dut.io.debug.rxClk.foreach(_ := false.B.asClock)
   dut.io.debug.txDivClk := false.B.asClock
   Seq(
     dut.io.debug.sbTxClkD0,
@@ -56,8 +54,10 @@ class PhyTestRegLoopback(
     dut.io.debug.sbTxDataD1
   ).foreach(_ := false.B)
   dut.io.debug.rxDivClk := false.B.asClock
+  dut.io.debug.phyTestClk := clock
   Seq(
     dut.io.debug.txClkQDiv16,
+    dut.io.debug.psijPllDiv16,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
     dut.io.debug.refClk,
@@ -66,6 +66,8 @@ class PhyTestRegLoopback(
   ).flatten.foreach(_ := false.B.asClock)
   dut.io.debug.rxDataLsb := false.B
   dut.io.debug.txDataLsb := false.B
+  // The correctors stay in bypass, which ignores it.
+  dut.io.debug.txDccVinGated := false.B
   dut.io.sbTxClock := clock
   dut.io.sbTxReset := reset.asBool
   dut.io.sb.rxClk := false.B.asClock
@@ -90,7 +92,8 @@ class PhyTestRegLoopback(
   gater.io.fill := 0.U.asTypeOf(gater.io.fill)
   gater.io.fill.track := Mux(
     io.regs.txTrackClk &&
-      io.regs.txValidLaneSel =/= Phy.trackValidLaneSel(numLanes).U,
+      !(io.regs.txTestMode === TxTestMode.lfsr &&
+        io.regs.txValidLaneSel === Phy.trackValidLaneSel(numLanes).U),
     io.regs.txTrackWord,
     0.U
   )
@@ -152,6 +155,8 @@ class PhyTestRegLoopback(
   }
   dut.io.rx.bits.valid := received(numLanes)
   dut.io.rx.bits.track := received(numLanes + 1)
+  // The RX P clock lane is only captured, and nothing here reads it.
+  dut.io.rx.bits.clkp := 0.U
 }
 
 object PhyTestRegLoopback {

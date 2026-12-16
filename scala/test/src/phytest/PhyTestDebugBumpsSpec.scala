@@ -3,11 +3,11 @@ package edu.berkeley.cs.uciedigital.phytest
 import chisel3._
 import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 import edu.berkeley.cs.uciedigital.phy.macros.clocking.ClkMux
@@ -58,16 +58,11 @@ class PhyTestDebugBumpsHarness(
   dut.io.regs.txValidLaneSel := Phy.defaultValidLaneSel(numLanes).U
   dut.io.regs.rxValidLaneSel := Phy.defaultValidLaneSel(numLanes).U
 
-  // The pad drivers are enabled, as bring-up would leave them.
-  for (i <- 0 until PhyTest.NumDebugDrivers) {
-    dut.io.regs.driverctl(i).pu_ctl := 63.U
-    dut.io.regs.driverctl(i).pd_ctl := 63.U
-    dut.io.regs.driverctl(i).en := true.B
-    dut.io.regs.driverctl(i).en_b := false.B
-  }
   dut.io.regs.debugMuxSel := io.debugMuxSel
 
   dut.io.debug.testTxLaneClk.foreach(_ := false.B.asClock)
+  // The correctors stay in bypass, which ignores it.
+  dut.io.debug.txDccVinGated := false.B
   for ((name, i) <- PhyTest.DebugMuxInputs.zipWithIndex) {
     dut.io.debug.elements(name) match {
       case c: Clock  => c := io.taps(i).asClock
@@ -105,10 +100,13 @@ class PhyTestDebugBumpsHarness(
 }
 
 class PhyTestDebugBumpsSpec extends AnyFunSpec with ChiselSim {
-  // The tester instantiates analog macros, whose behavioral models Verilator
-  // lints at.
+  // The tester instantiates analog macros. The observation mux's model takes
+  // 65 ps and sets a 1 fs precision, so the simulation is timed and each step
+  // is a whole nanosecond: at the default timescale a Verilator step is a few
+  // femtoseconds and a bump would be read before the mux passes anything.
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.timed(Utils.timedVerilatorSettings)
+  val period = UcieSimBackend.timedPeriod
 
   val numLanes = 4
   val inputs = PhyTest.DebugMuxInputs
@@ -125,7 +123,7 @@ class PhyTestDebugBumpsSpec extends AnyFunSpec with ChiselSim {
   def setup(c: PhyTestDebugBumpsHarness): Unit = {
     for (i <- inputs.indices) c.io.taps(i).poke(false.B)
     for (m <- 0 until PhyTest.NumDebugDrivers) c.io.debugMuxSel(m).poke(0.U)
-    c.clock.step()
+    c.clock.step(1, period)
   }
 
   describe("PhyTest observation bumps") {
@@ -141,7 +139,7 @@ class PhyTestDebugBumpsSpec extends AnyFunSpec with ChiselSim {
         ) {
           c.io.debugMuxSel(mux).poke(sel.U)
           drive(c, sel, level)
-          c.clock.step()
+          c.clock.step(1, period)
           withClue(s"mux$mux sel $sel ($name) at $level: ") {
             assert(bump(c, mux) == level)
           }
@@ -158,7 +156,7 @@ class PhyTestDebugBumpsSpec extends AnyFunSpec with ChiselSim {
         c.io.debugMuxSel(1).poke(b.U)
         for (level <- Seq(true, false)) {
           drive(c, a, level)
-          c.clock.step()
+          c.clock.step(1, period)
           withClue(s"${inputs(a)} at $level, ${inputs(b)} at ${!level}: ") {
             assert(bump(c, 0) == level)
             assert(bump(c, 1) == !level)
@@ -176,7 +174,7 @@ class PhyTestDebugBumpsSpec extends AnyFunSpec with ChiselSim {
           sel <- inputs.length until ClkMux.numInputs
         ) {
           c.io.debugMuxSel(mux).poke(sel.U)
-          c.clock.step()
+          c.clock.step(1, period)
           assert(!bump(c, mux), s"mux$mux sel $sel")
         }
       }
@@ -192,7 +190,7 @@ class PhyTestDebugBumpsSpec extends AnyFunSpec with ChiselSim {
         c.io.debugMuxSel(1).poke(sel.U)
         for (level <- Seq(true, false)) {
           drive(c, sel, level)
-          c.clock.step()
+          c.clock.step(1, period)
           assert(bump(c, 1) == level, s"txDataLsb at $level")
         }
       }

@@ -554,13 +554,14 @@ object UcieStreamingProtocol {
       client: TLBundle,
       managerBuffer: BufferParams = BufferParams.none
   ): Unit = {
-    // TODO: width converter instead of requiring the wire's data width
+    // A narrower port's data and mask ride zero-extended. Both dies need the
+    // same port width.
     val wireDataBits = port.managerA.bits.elements("data").getWidth
     for ((name, tl) <- Seq("manager" -> manager, "client" -> client))
       require(
-        tl.params.dataBits == wireDataBits,
+        tl.params.dataBits <= wireDataBits,
         s"UCIe TL $name port is ${tl.params.dataBits / 8} bytes wide; the " +
-          s"wire format needs ${wireDataBits / 8}"
+          s"wire format carries at most ${wireDataBits / 8}"
       )
     val aGen = chiselTypeOf(port.managerA.bits)
     val dGen = chiselTypeOf(port.managerD.bits)

@@ -2,9 +2,10 @@ package edu.berkeley.cs.uciedigital.loopback
 
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
+import edu.berkeley.cs.uciedigital.common._
 import edu.berkeley.cs.uciedigital.d2dadapter.LinkInitState
-import edu.berkeley.cs.uciedigital.interfaces._
-import edu.berkeley.cs.uciedigital.logphy._
+import edu.berkeley.cs.uciedigital.fdi._
+import edu.berkeley.cs.uciedigital.rdi._
 import org.scalatest.funspec.AnyFunSpec
 import scala.collection.mutable.ArrayBuffer
 
@@ -24,6 +25,13 @@ class UcieDigitalStagedBringupTest extends AnyFunSpec with ChiselSim {
 
   // The LTSM asserts on substates the link passes through on its way up.
   private val firtoolOpts = Array[String]()
+
+  // Both dies come out of a reset several cycles long, as a chip's is. With
+  // ChiselSim's single cycle, a sideband serializer's state from before reset
+  // can put one forwarded clock edge on the partner's bump after the
+  // partner's receiver has left reset, which strands it mid-word until its
+  // deserializer timeout latches.
+  private val chipResetCycles = 8
 
   private val resetWait = 3200000
   private val trainCycles = 3000000
@@ -107,14 +115,14 @@ class UcieDigitalStagedBringupTest extends AnyFunSpec with ChiselSim {
       acc | (BigInt(half & 0xffff) << (i * 16))
     }
 
-  /** Drive each die's beats out of its chip-facing TX while draining both RX
-    * sides, then keep draining through a quiet tail. Returns what each die
-    * received, in arrival order.
+  /** Drive each die's beats out of its chip-facing TX while collecting both RX
+    * sides, then keep collecting through a quiet tail. FDI has no receive
+    * backpressure, so every valid cycle is a delivered beat. Returns what each
+    * die received, in arrival order.
     */
   private def exchange(h: H, words: Seq[Seq[BigInt]]): Seq[Seq[BigInt]] = {
     val pending = words.map(_.to(ArrayBuffer))
     val got = Seq.fill(2)(ArrayBuffer.empty[BigInt])
-    for (die <- 0 until 2) h.io.rxReady.get(die).poke(true.B)
 
     var quiet = 0
     var left = dataCycles
@@ -145,10 +153,7 @@ class UcieDigitalStagedBringupTest extends AnyFunSpec with ChiselSim {
       if (pending.forall(_.isEmpty)) quiet += 1
     }
 
-    for (die <- 0 until 2) {
-      h.io.txValid.get(die).poke(false.B)
-      h.io.rxReady.get(die).poke(false.B)
-    }
+    for (die <- 0 until 2) h.io.txValid.get(die).poke(false.B)
     assert(
       pending.forall(_.isEmpty),
       s"the chip-facing TX never accepted every beat: ${states(h)}"
@@ -177,25 +182,28 @@ class UcieDigitalStagedBringupTest extends AnyFunSpec with ChiselSim {
   describe("UCIe digital stack bring-up") {
 
     it("Stage 1: acknowledges the RDI wake request") {
-      simulate(new UcieDigitalLoopbackHarness(), firtoolOpts = firtoolOpts) {
-        h =>
-          for (die <- 0 until 2) {
-            h.io.swStartLinkTraining(die).poke(false.B)
-            h.io.pwrGood(die).poke(true.B)
-            h.io.protoCtrl(die).poke(ProtoCtrl.word().U)
-          }
-          // The adapter holds lp_wake_req from reset, so the PHY has to answer
-          // without waiting out the reset minimum.
-          stepUntil(h, flagCycles, "RDI wake ack")(
-            bothDies(flag(h, _, DieFlag.rdiPlWakeAck))
-          )
-          for (die <- 0 until 2) {
-            h.io
-              .ltsmState(die)
-              .expect(LTSMState.sRESET, "training has not begun")
-            h.io.rdiState(die).expect(RDIState.reset)
-            assert(!flag(h, die, DieFlag.rdiInbandPres))
-          }
+      simulate(
+        new UcieDigitalLoopbackHarness(),
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
+      ) { h =>
+        for (die <- 0 until 2) {
+          h.io.swStartLinkTraining(die).poke(false.B)
+          h.io.pwrGood(die).poke(true.B)
+          h.io.protoCtrl(die).poke(ProtoCtrl.word().U)
+        }
+        // The adapter holds lp_wake_req from reset, so the PHY has to answer
+        // without waiting out the reset minimum.
+        stepUntil(h, flagCycles, "RDI wake ack")(
+          bothDies(flag(h, _, DieFlag.rdiPlWakeAck))
+        )
+        for (die <- 0 until 2) {
+          h.io
+            .ltsmState(die)
+            .expect(LTSMState.sRESET, "training has not begun")
+          h.io.rdiState(die).expect(RDIState.reset)
+          assert(!flag(h, die, DieFlag.rdiInbandPres))
+        }
       }
     }
 
@@ -203,140 +211,165 @@ class UcieDigitalStagedBringupTest extends AnyFunSpec with ChiselSim {
     // here, so the clock and stall handshakes and the cfg credits are hardware
     // rather than testbench pokes.
     it("Stage 2: trains to ACTIVE with a real adapter") {
-      simulate(new UcieDigitalLoopbackHarness(), firtoolOpts = firtoolOpts) {
-        h =>
-          coldStart(h)
-          stepUntil(h, trainCycles, "RDI active")(
-            bothDies(die =>
-              h.io.rdiState(die).peek().litValue == RDIState.active.litValue
-            )
+      simulate(
+        new UcieDigitalLoopbackHarness(),
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
+      ) { h =>
+        coldStart(h)
+        stepUntil(h, trainCycles, "RDI active")(
+          bothDies(die =>
+            h.io.rdiState(die).peek().litValue == RDIState.active.litValue
           )
-          // The RDI goes active while the LTSM is still in LINKINIT, so ACTIVE
-          // is a separate wait rather than something to assert right here.
-          stepUntil(h, handshakeCycles, "LTSM ACTIVE")(
-            bothDies(die =>
-              h.io.ltState(die).peek().litValue == LTState.sACTIVE.litValue
-            )
+        )
+        // The RDI goes active while the LTSM is still in LINKINIT, so ACTIVE
+        // is a separate wait rather than something to assert right here.
+        stepUntil(h, handshakeCycles, "LTSM ACTIVE")(
+          bothDies(die =>
+            h.io.ltState(die).peek().litValue == LTState.sACTIVE.litValue
           )
-          for (die <- 0 until 2) {
-            h.io.ltsmState(die).expect(LTSMState.sACTIVE)
-            assert(!flag(h, die, DieFlag.phyTrainError))
-            assert(!flag(h, die, DieFlag.phyTimedout))
-            assert(
-              !flag(h, die, DieFlag.phyRecenter),
-              "recentering must be done"
-            )
-            assert(
-              !flag(h, die, DieFlag.rdiStallReq),
-              "no stall may be pending"
-            )
-            assert(flag(h, die, DieFlag.rdiInbandPres))
-          }
+        )
+        for (die <- 0 until 2) {
+          h.io.ltsmState(die).expect(LTSMState.sACTIVE)
+          assert(!flag(h, die, DieFlag.phyTrainError))
+          assert(!flag(h, die, DieFlag.phyTimedout))
+          assert(
+            !flag(h, die, DieFlag.phyRecenter),
+            "recentering must be done"
+          )
+          assert(
+            !flag(h, die, DieFlag.rdiStallReq),
+            "no stall may be pending"
+          )
+          assert(flag(h, die, DieFlag.rdiInbandPres))
+          assert(
+            flag(h, die, DieFlag.repairClkSwitched),
+            "REPAIRCLK passed without the clock-detect switch"
+          )
+        }
       }
     }
 
     // The advertised capability payload is hardcoded, so nothing is really
     // negotiated yet. This checks the exchange completes and presence follows.
     it("Stage 3: exchanges ADV_CAP") {
-      simulate(new UcieDigitalLoopbackHarness(), firtoolOpts = firtoolOpts) {
-        h =>
-          coldStart(h)
-          stepUntil(h, trainCycles, "FDI inband presence")(
-            bothDies(flag(h, _, DieFlag.fdiInbandPres))
+      simulate(
+        new UcieDigitalLoopbackHarness(),
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
+      ) { h =>
+        coldStart(h)
+        stepUntil(h, trainCycles, "FDI inband presence")(
+          bothDies(flag(h, _, DieFlag.fdiInbandPres))
+        )
+        for (die <- 0 until 2) {
+          assert(
+            h.io.adapterLinkInit(die).peek().litValue !=
+              LinkInitState.INIT_START.litValue,
+            s"die $die never left the initial link-init state"
           )
-          for (die <- 0 until 2) {
-            assert(
-              h.io.adapterLinkInit(die).peek().litValue !=
-                LinkInitState.INIT_START.litValue,
-              s"die $die never left the initial link-init state"
-            )
-          }
+        }
       }
     }
 
     it("Stage 4: latches the negotiated protocol") {
-      simulate(new UcieDigitalLoopbackHarness(), firtoolOpts = firtoolOpts) {
-        h =>
-          coldStart(h)
-          stepUntil(h, trainCycles, "negotiated protocol")(
-            bothDies(flag(h, _, DieFlag.negotiatedProto))
-          )
-          for (die <- 0 until 2) {
-            assert(flag(h, die, DieFlag.fdiProtocolVld))
-          }
+      simulate(
+        new UcieDigitalLoopbackHarness(),
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
+      ) { h =>
+        coldStart(h)
+        stepUntil(h, trainCycles, "negotiated protocol")(
+          bothDies(flag(h, _, DieFlag.negotiatedProto))
+        )
+        for (die <- 0 until 2) {
+          assert(flag(h, die, DieFlag.fdiProtocolVld))
+        }
       }
     }
 
     it("Stage 5: requests FDI Active") {
-      simulate(new UcieDigitalLoopbackHarness(), firtoolOpts = firtoolOpts) {
-        h =>
-          coldStart(h)
-          stepUntil(h, trainCycles, "RDI active")(
-            bothDies(die =>
-              h.io.rdiState(die).peek().litValue == RDIState.active.litValue
-            )
+      simulate(
+        new UcieDigitalLoopbackHarness(),
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
+      ) { h =>
+        coldStart(h)
+        stepUntil(h, trainCycles, "RDI active")(
+          bothDies(die =>
+            h.io.rdiState(die).peek().litValue == RDIState.active.litValue
           )
-          for (die <- 0 until 2) {
-            h.io.protoCtrl(die).poke(ProtoCtrl.word(reqActive = true).U)
-          }
-          stepUntil(h, handshakeCycles, "REQ_ACTIVE crossing")(
-            bothDies(flag(h, _, DieFlag.actReqRcvd))
+        )
+        for (die <- 0 until 2) {
+          h.io.protoCtrl(die).poke(ProtoCtrl.word(reqActive = true).U)
+        }
+        stepUntil(h, handshakeCycles, "REQ_ACTIVE crossing")(
+          bothDies(flag(h, _, DieFlag.actReqRcvd))
+        )
+        for (die <- 0 until 2) {
+          assert(
+            flag(h, die, DieFlag.fdiLpReqActive),
+            "the FDI request must be held"
           )
-          for (die <- 0 until 2) {
-            assert(
-              flag(h, die, DieFlag.fdiLpReqActive),
-              "the FDI request must be held"
-            )
-            assert(flag(h, die, DieFlag.actReqSent))
-          }
-          stepUntil(h, handshakeCycles, "adapter transition to active")(
-            bothDies(flag(h, _, DieFlag.transitionToActive))
-          )
+          assert(flag(h, die, DieFlag.actReqSent))
+        }
+        stepUntil(h, handshakeCycles, "Active Entry handshake")(
+          bothDies(flag(h, _, DieFlag.activeEntryDone))
+        )
       }
     }
 
     it("Stage 6: reports the receiver alive") {
-      simulate(new UcieDigitalLoopbackHarness(), firtoolOpts = firtoolOpts) {
-        h =>
-          bringUpToActive(h)
-          for (die <- 0 until 2) {
-            assert(flag(h, die, DieFlag.fdiRxActiveReq))
-            assert(flag(h, die, DieFlag.fdiRxActiveSts))
-            assert(!flag(h, die, DieFlag.rxOverflow))
-          }
+      simulate(
+        new UcieDigitalLoopbackHarness(),
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
+      ) { h =>
+        bringUpToActive(h)
+        for (die <- 0 until 2) {
+          assert(flag(h, die, DieFlag.fdiRxActiveReq))
+          assert(flag(h, die, DieFlag.fdiRxActiveSts))
+          assert(!flag(h, die, DieFlag.protoRxError))
+        }
       }
     }
 
     it("Stage 7: reaches FDI active") {
-      simulate(new UcieDigitalLoopbackHarness(), firtoolOpts = firtoolOpts) {
-        h =>
-          bringUpToActive(h)
-          for (die <- 0 until 2) {
-            h.io.fdiState(die).expect(FDIState.active)
-            h.io.rdiState(die).expect(RDIState.active)
-            assert(flag(h, die, DieFlag.fdiInbandPres))
-            assert(flag(h, die, DieFlag.fdiProtocolVld))
-            assert(flag(h, die, DieFlag.rdiLpReqActive))
-            // The protocol layer drops back to nop once the FDI leaves reset,
-            // which re-arms the edge the adapter needs for the next bring-up.
-            assert(
-              !flag(h, die, DieFlag.fdiLpReqActive),
-              s"die $die still holds the FDI Active request after reaching active"
-            )
-            assert(!flag(h, die, DieFlag.protoStalled))
-            assert(!flag(h, die, DieFlag.rxOverflow))
-          }
+      simulate(
+        new UcieDigitalLoopbackHarness(),
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
+      ) { h =>
+        bringUpToActive(h)
+        for (die <- 0 until 2) {
+          h.io.fdiState(die).expect(FDIState.active)
+          h.io.rdiState(die).expect(RDIState.active)
+          assert(flag(h, die, DieFlag.fdiInbandPres))
+          assert(flag(h, die, DieFlag.fdiProtocolVld))
+          assert(flag(h, die, DieFlag.rdiLpReqActive))
+          // The protocol layer holds Active while the status is Active, so
+          // a PM request from the partner is answered with PMNAK
+          assert(
+            flag(h, die, DieFlag.fdiLpReqActive),
+            s"die $die dropped the FDI Active request in Active"
+          )
+          assert(!flag(h, die, DieFlag.protoStalled))
+          assert(!flag(h, die, DieFlag.protoRxError))
+        }
       }
     }
 
     it("Stage 8: opens the chip interface") {
       simulate(
         new UcieDigitalLoopbackHarness(exposeDataPath = true),
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
-        stepUntil(h, flagCycles, "chip TX ready")(
-          bothDies(flag(h, _, DieFlag.chipTxReady))
+        // The chip's TX has no buffer, so its ready waits for a beat. With
+        // none offered, the interface is open once the Adapter's pl_trdy is.
+        stepUntil(h, flagCycles, "FDI pl_trdy")(
+          bothDies(flag(h, _, DieFlag.fdiPlTrdy))
         )
         // Touching the state for one cycle is not the same as holding the link.
         h.clock.step(20000)
@@ -352,7 +385,8 @@ class UcieDigitalStagedBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 9: carries one protocol beat each way") {
       simulate(
         new UcieDigitalLoopbackHarness(exposeDataPath = true),
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
         val sent = Seq(
@@ -374,7 +408,8 @@ class UcieDigitalStagedBringupTest extends AnyFunSpec with ChiselSim {
     it("Stage 10: carries simultaneous bursts") {
       simulate(
         new UcieDigitalLoopbackHarness(exposeDataPath = true),
-        firtoolOpts = firtoolOpts
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
       ) { h =>
         bringUpToActive(h)
         val sent = Seq(
@@ -386,22 +421,25 @@ class UcieDigitalStagedBringupTest extends AnyFunSpec with ChiselSim {
         checkDelivery(from = 1, sent = sent(1), received = got(0))
         for (die <- 0 until 2) {
           h.io.fdiState(die).expect(FDIState.active, "the link did not hold")
-          assert(!flag(h, die, DieFlag.rxOverflow))
+          assert(!flag(h, die, DieFlag.protoRxError))
           assert(!flag(h, die, DieFlag.phyTrainError))
         }
       }
     }
 
     it("Stage 11: carries adapter sideband traffic") {
-      simulate(new UcieDigitalLoopbackHarness(), firtoolOpts = firtoolOpts) {
-        h =>
-          bringUpToActive(h)
-          for (die <- 0 until 2; (bit, name) <- DieFlag.sbFaults) {
-            assert(
-              !flag(h, die, bit),
-              s"die $die latched a sideband $name fault during link init"
-            )
-          }
+      simulate(
+        new UcieDigitalLoopbackHarness(),
+        firtoolOpts = firtoolOpts,
+        additionalResetCycles = chipResetCycles
+      ) { h =>
+        bringUpToActive(h)
+        for (die <- 0 until 2; (bit, name) <- DieFlag.sbFaults) {
+          assert(
+            !flag(h, die, bit),
+            s"die $die latched a sideband $name fault during link init"
+          )
+        }
       }
     }
   }

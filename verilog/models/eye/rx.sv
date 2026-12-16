@@ -4,7 +4,7 @@
 // slicer, which is analog; this is the sampler handover around it, which is
 // not, and a Verilog-AMS module is one or the other.
 
-// The half of the front end that the AFE controller sequences: each of the two
+// The half of the front end that the tile's sequencer drives: each of the two
 // samplers follows the slicer while it is enabled and not precharging, and
 // holds its last decision otherwise, and `sel_a` picks which one drives the
 // lane.

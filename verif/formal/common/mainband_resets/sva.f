@@ -1,0 +1,1 @@
+common/mainband_resets/MainbandResets_checker.sv

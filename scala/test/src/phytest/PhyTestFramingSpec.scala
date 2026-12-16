@@ -4,11 +4,11 @@ import chisel3._
 import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
 import chisel3.util._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
@@ -106,8 +106,6 @@ class PhyTestLfsrLoopback(
   // Only the debug bumps and the tester's own lanes watch these, and this test
   // exercises neither.
   dut.io.debug.testTxLaneClk.foreach(_ := false.B.asClock)
-  dut.io.debug.txClk.foreach(_ := false.B.asClock)
-  dut.io.debug.rxClk.foreach(_ := false.B.asClock)
   dut.io.debug.txDivClk := false.B.asClock
   Seq(
     dut.io.debug.sbTxClkD0,
@@ -116,8 +114,10 @@ class PhyTestLfsrLoopback(
     dut.io.debug.sbTxDataD1
   ).foreach(_ := false.B)
   dut.io.debug.rxDivClk := false.B.asClock
+  dut.io.debug.phyTestClk := clock
   Seq(
     dut.io.debug.txClkQDiv16,
+    dut.io.debug.psijPllDiv16,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
     dut.io.debug.refClk,
@@ -126,6 +126,8 @@ class PhyTestLfsrLoopback(
   ).flatten.foreach(_ := false.B.asClock)
   dut.io.debug.rxDataLsb := false.B
   dut.io.debug.txDataLsb := false.B
+  // The correctors stay in bypass, which ignores it.
+  dut.io.debug.txDccVinGated := false.B
   // The sideband tester is never sent anything, so its serializer's clock is
   // the main one.
   dut.io.sbTxClock := clock
@@ -175,6 +177,8 @@ class PhyTestLfsrLoopback(
     Mux(io.inject.valid, io.inject.bits, linkDelayed(dut.io.tx.bits.valid))
   dut.io.rx.bits.track :=
     Mux(io.inject.valid, 0.U, delayed(linkDelayed(dut.io.tx.bits.track)))
+  // The RX P clock lane is only captured, and nothing here reads it.
+  dut.io.rx.bits.clkp := 0.U
   for (lane <- 0 until numLanes) {
     dut.io.rx.bits.data(lane) := Mux(
       io.inject.valid,
@@ -194,7 +198,7 @@ class PhyTestFramingSpec extends AnyFunSpec with ChiselSim {
   // The tester instantiates analog macros, whose behavioral models Verilator
   // lints at.
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   val numLanes = 4
   val packets = 256
@@ -421,8 +425,8 @@ class PhyTestFramingSpec extends AnyFunSpec with ChiselSim {
     }
 
     it("should frame on the valid lane for a select code past track") {
-      // The TX sends valid on no extra lane for these codes, so the RX must
-      // frame on the valid lane. A run straddling two words checks that both
+      // The TX sends valid on the valid lane for these codes, as for 16, so
+      // the RX must frame there too. A run straddling two words checks that both
       // words come from that lane.
       val codes = Phy.trackValidLaneSel(numLanes) + 1 until
         (1 << Phy.validLaneSelWidth(numLanes))

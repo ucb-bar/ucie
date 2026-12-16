@@ -1,0 +1,6 @@
+interfaces/D2CHost_props.sv
+interfaces/D2CStep_props.sv
+interfaces/LtsmToMBTrain_props.sv
+interfaces/MBTrainToLtsm_props.sv
+interfaces/TrainerIntf_props.sv
+logphy/linktraining/mbtrain/MBTrainSM_checker.sv

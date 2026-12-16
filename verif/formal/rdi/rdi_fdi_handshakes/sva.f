@@ -1,0 +1,2 @@
+interfaces/ReqAckHandshake_props.sv
+rdi/rdi_fdi_handshakes/RdiFdiHandshakes_checker.sv

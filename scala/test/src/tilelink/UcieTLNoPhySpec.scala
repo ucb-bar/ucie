@@ -158,7 +158,8 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
       timeout: Int = 50000,
       frameFormat: UcieFrameFormat = UcieFrameFormat.default,
       wireBundles: Map[String, () => Bundle] = Map.empty,
-      protocol: UcieProtocolFactory = UcieTLProtocol
+      protocol: UcieProtocolFactory = UcieTLProtocol,
+      beatBytes: Int = UcieTLFrame.beatBytes
   ): Unit = {
     implicit val p: Parameters = Parameters.empty
     val dut = LazyModule(
@@ -168,7 +169,8 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
         seed = 1,
         frameFormat = frameFormat,
         wireBundles = wireBundles,
-        protocol = protocol
+        protocol = protocol,
+        beatBytes = beatBytes
       )
     )
     simulate(dut.module) { c =>
@@ -244,8 +246,11 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
         wireBundles = Map("a" -> (() => new UcieTestWireA), "d" -> (() => new UcieTestWireD))
       )
     }
-    it("refuses TL ports narrower than the 32-byte wire format") {
-      expectElabError("wire format")(new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, beatBytes = 8)(_))
+    it("carries two-way traffic over 8-byte TL ports") {
+      run(UcieNoPhyLink.Delayed(40), beatBytes = 8)
+    }
+    it("refuses TL ports wider than the 32-byte wire format") {
+      expectElabError("wire format")(new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, beatBytes = 64)(_))
     }
     it("refuses a wire field narrower than the TL field") {
       expectElabError("narrower")(

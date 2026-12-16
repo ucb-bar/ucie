@@ -1,38 +1,87 @@
 `timescale 1ps/100fs
 
-// Shim matching the `TX` blackbox in `phy/macros/Tx.scala`, so a design
-// emitted from Chisel can be simulated against the tile model below. The port
-// widths are fixed here rather than taken from `constants.vams` because they
-// have to track `TxLane` on the Chisel side.
+// Shim matching the `TX_EDIT4_DCC` blackbox in `phy/macros/Tx.scala`, so a
+// design emitted from Chisel can be simulated against the tile model below.
+// The port widths are fixed here rather than taken from `constants.vams`
+// because they have to track `TxLane` on the Chisel side.
+//
+// The real tile sends `O_ST5[0]`, `E_ST5[0]`, `O_ST5[1]`, ... in that
+// order, bit 0 of the word first. `txdata_tile` sends its `DataIN` through a
+// bit-reversing tree, so the shim hands it the word through `shuffle`, which
+// undoes the tree. `CLK16` is the tree's slowest clock: the tree takes its word
+// on the rising edge, as the tile does.
+//
+// The duty-cycle corrector is the `dcc` model, on the clock ahead of the
+// tile as in the tile model. It passes the clock unchanged and gives
+// `cmp_q` for the calibration controller.
 //
 // VDDQ, VDD, and VSS are pins on the tile; this shim ties them off so the
 // digital-only flow does not have to route supplies.
-module TX (
-  input [31:0] DataIN,
-  input CK,
+module TX_EDIT4_DCC (
+  input CLK_IN_TX,
+  input RESET,
+  input [15:0] O_ST5,
+  input [15:0] E_ST5,
+  output CLK16,
+  output D2D_TX,
   input [31:0] Dctrl,
   input [8:0] ENP,
   input [8:0] ENN,
   input [3:0] ENP_EQ,
   input [3:0] ENN_EQ,
-  input RST_async,
-  // Picks the clock edge the tile synchronizes `RST_async` on, which the tile
-  // model below does not resolve.
-  input Edge_Sel,
-  output D2D_TX
+  input [82:0] en_n,
+  input [78:0] en_p_b,
+  input [1:0] cap_sel,
+  input [1:0] cap_sel_b,
+  input sense_en,
+  input sense_en_b,
+  input [6:0] rdac_code,
+  input cmp_swap,
+  input cmp_swap_b,
+  input cmp_clk,
+  output cmp_q
 );
+  import ucie_serdes_order::shuffle;
+
+  // The word in the order it goes out on the wire.
+  logic [31:0] word;
+  always_comb begin
+    for (int k = 0; k < 16; k++) begin
+      word[2 * k] = O_ST5[k];
+      word[2 * k + 1] = E_ST5[k];
+    end
+  end
+
+  wire clk;
+  dcc corrector (
+    .vin(CLK_IN_TX),
+    .vout(clk),
+    .en_n(en_n),
+    .en_p_b(en_p_b),
+    .cap_sel(cap_sel),
+    .cap_sel_b(cap_sel_b),
+    .sense_en(sense_en),
+    .sense_en_b(sense_en_b),
+    .rdac_code(rdac_code),
+    .cmp_swap(cmp_swap),
+    .cmp_swap_b(cmp_swap_b),
+    .cmp_clk(cmp_clk),
+    .cmp_q(cmp_q)
+  );
+
   txdata_tile_intf intf();
-  assign intf.DataIN = DataIN;
-  assign intf.CK = CK;
+  assign intf.DataIN = shuffle(word);
+  assign intf.CK = clk;
   assign intf.Dctrl = Dctrl;
   assign intf.ENP = ENP;
   assign intf.ENN = ENN;
   assign intf.ENP_EQ = ENP_EQ;
   assign intf.ENN_EQ = ENN_EQ;
-  assign intf.RST_async = RST_async;
+  assign intf.RST_async = RESET;
   assign intf.vddq = 1'b1;
   assign intf.vdd = 1'b1;
   assign intf.vss = 1'b0;
+  assign CLK16 = intf.divclk;
   txdata_tile tile(
     .intf(intf),
     .D2D_TX(D2D_TX)
@@ -40,21 +89,18 @@ module TX (
 
 endmodule
 
-module pad_driver (
-  input din,
-  output dout,
-  input en,
-  input en_b,
-  input [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl,
-  input [`PAD_DRIVER_SEGMENTS-1:0] pd_ctlb
+// Shim matching the `High_Speed_Driver` blackbox in `phy/macros/PadDriver.scala`:
+// a pad driver with no enable or impedance control.
+//
+// VDD and VSS are pins on the cell; this shim ties them off so the
+// digital-only flow does not have to route supplies.
+module High_Speed_Driver (
+  input IN,
+  output IO_signal
 );
   pad_driver_cell drv (
-      .din(din),
-      .pu_ctl(pu_ctl),
-      .pd_ctlb(pd_ctlb),
-      .en(en),
-      .enb(en_b),
-      .dout(dout),
+      .din(IN),
+      .dout(IO_signal),
       .vdd(1'b1),
       .vss(1'b0)
   );
@@ -75,6 +121,9 @@ interface txdata_tile_intf;
     logic [`TX_DRIVER_SEGMENTS-1:0] ENP, ENN;
     logic [`TX_DRIVER_EQ_SEGMENTS-1:0] ENP_EQ, ENN_EQ;
     logic [`TX_DCDL_TAPS-1:0] Dctrl;
+    // The serializer's slowest clock. The tree takes `DataIN` on its rising
+    // edge.
+    logic divclk;
     // VDDQ supplies the output driver, VDD the pre-driver and digital logic.
     wire vddq, vdd, vss;
 endinterface
@@ -116,6 +165,7 @@ module txdata_tile (
             );
         end
     endgenerate
+    assign intf.divclk = serclk[`SERDES_STAGES-1];
     wire serdout;
     tree_ser ser(
         .din(intf.DataIN),
@@ -137,72 +187,82 @@ module txdata_tile (
 endmodule
 
 // Sideband bump driver: the 2:1 serializer and the pad driver as one cell,
-// matching the `sb_driver` blackbox in `phy/macros/SbDriver.scala`.
+// matching the `SIDEBAND_TX` blackbox in `phy/macros/SbDriver.scala`.
 //
 // VDD and VSS are pins on the cell; this shim ties them off so the
 // digital-only flow does not have to route supplies.
-module sb_driver (
-  input clk,
-  input d0,
-  input d1,
-  input [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl,
-  input [`PAD_DRIVER_SEGMENTS-1:0] pd_ctlb,
-  input en,
-  input en_b,
-  output out
+module SIDEBAND_TX (
+  input CLK,
+  input EVEN,
+  input ODD,
+  output IO_signal
 );
   wire serdout;
-  ser21 ser (
-      .din({d1, d0}),
-      .clk(clk),
+  sb_ser ser (
+      .clk(CLK),
+      .even(EVEN),
+      .odd(ODD),
       .dout(serdout)
   );
   pad_driver_cell drv (
       .din(serdout),
-      .pu_ctl(pu_ctl),
-      .pd_ctlb(pd_ctlb),
-      .en(en),
-      .enb(en_b),
-      .dout(out),
+      .dout(IO_signal),
       .vdd(1'b1),
       .vss(1'b0)
   );
 endmodule
 
 interface sb_driver_tile_intf;
-    // Half rate bits and the clock to serialize them on.
+    // Half rate bits and the clock to serialize them on. `d0` goes out first.
     logic clk, d0, d1;
-    logic [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl, pd_ctlb;
-    logic en, enb;
     wire vdd, vss;
 endinterface
 
-// The tile behind `sb_driver`: a 2:1 serializer feeding a pad driver. Its bump
-// is a pin for the same reason `txdata_tile`'s is.
+// The tile behind `SIDEBAND_TX`: its 2:1 serializer feeding a pad driver. Its
+// bump is a pin for the same reason `txdata_tile`'s is.
 module sb_driver_tile (
     sb_driver_tile_intf intf,
     output out
 );
     wire serdout;
-    ser21 ser (
-        .din({intf.d1, intf.d0}),
+    sb_ser ser (
         .clk(intf.clk),
+        .even(intf.d1),
+        .odd(intf.d0),
         .dout(serdout)
     );
     pad_driver_cell drv (
         .din(serdout),
-        .pu_ctl(intf.pu_ctl),
-        .pd_ctlb(intf.pd_ctlb),
-        .en(intf.en),
-        .enb(intf.enb),
         .dout(out),
         .vdd(intf.vdd),
         .vss(intf.vss)
     );
 endmodule
 
-// 2:1 double data rate serializer, shared by the mainband serializer tree and
-// the sideband bump drivers.
+// The 2:1 serializer in `SIDEBAND_TX`. Two flops take `even` and `odd` on the
+// rising edge of `clk`, and a third retakes `even` on the falling edge. A mux
+// passes that third flop while `clk` is high and `odd` while it is low, so of
+// a pair taken on one rising edge, `odd` goes out first.
+module sb_ser (
+    input logic clk,
+    input logic even,
+    input logic odd,
+    output logic dout
+);
+    // Zero before the first edges, so an idle bump does not start at X.
+    logic even_q = 1'b0, odd_q = 1'b0, even_neg = 1'b0;
+
+    always @(posedge clk) begin
+        even_q <= even;
+        odd_q <= odd;
+    end
+
+    always @(negedge clk) even_neg <= even_q;
+
+    assign dout = clk ? even_neg : odd_q;
+endmodule
+
+// 2:1 double data rate serializer, the cell of the mainband serializer tree.
 module ser21 (
     input logic [1:0] din,
     input logic clk,
@@ -254,9 +314,9 @@ endmodule
 //   D1 D17 D9 D25 D5 D21 D13 D29 D3 D19 D11 D27 D7 D23 D15 D31
 //
 // rather than D0 D1 D2 D3. `tree_des` reverses the same way, so a tree at each
-// end of a link cancels once the word boundaries line up; against anything else
-// the digital side has to undo it (that is what the per-lane shuffler in front
-// of the tile is for).
+// end of a link cancels once the word boundaries line up. The real tile
+// sends in plain order, so the `TX_EDIT4_DCC` shim undoes the tree with
+// `shuffle`.
 module tree_ser #(
     parameter integer STAGES = `SERDES_STAGES
 )(

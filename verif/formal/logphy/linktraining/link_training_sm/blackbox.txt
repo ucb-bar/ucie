@@ -1,0 +1,11 @@
+# Event sources whose own targets prove them
+MBInitSM
+MBTrainSM
+TxD2CPointTestRequester
+TxD2CPointTestResponder
+TxD2CEyeWidthSweepRequester
+TxD2CEyeWidthSweepResponder
+RxD2CPointTestRequester
+RxD2CPointTestResponder
+RxD2CEyeWidthSweepRequester
+RxD2CEyeWidthSweepResponder

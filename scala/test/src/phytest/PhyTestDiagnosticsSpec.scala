@@ -2,11 +2,11 @@ package edu.berkeley.cs.uciedigital.phytest
 
 import chisel3._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
@@ -15,7 +15,7 @@ import edu.berkeley.cs.uciedigital.phy.Phy
   */
 class PhyTestDiagnosticsSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   import PhyTestRegLoopback._
 
@@ -158,6 +158,52 @@ class PhyTestDiagnosticsSpec extends AnyFunSpec with ChiselSim {
           withClue(s"lane $l: ") {
             assert(errors(c, PhyTest.NominalFraming)(l) == 0)
           }
+        }
+      }
+    }
+  }
+
+  describe("PhyTest valid lane select") {
+    // Valid on track, so the valid lane carries its own LFSR like a data lane
+    def moveValidToTrack(c: PhyTestRegLoopback): Unit = {
+      val track = Phy.trackValidLaneSel(numLanes).U
+      c.io.regs.txValidLaneSel.poke(track)
+      c.io.regs.rxValidLaneSel.poke(track)
+      resetFsms(c)
+    }
+    val validLane = PhyTest.validLane(numLanes)
+
+    it("should count an error on the valid lane with valid moved off it") {
+      simulate(new PhyTestRegLoopback(numLanes)) { c =>
+        setupLfsr(c)
+        moveValidToTrack(c)
+        c.io.regs.txInjectLane.poke(validLane.U)
+        strobe(c, c.io.regs.txInjectError)
+        run(c)
+        assert(packetsReceived(c) > 0)
+        val e = errors(c, PhyTest.NominalFraming)
+        for (l <- scoredLanes) {
+          withClue(s"lane $l: ") {
+            assert(e(l) == (if (l == validLane) 1 else 0))
+          }
+        }
+      }
+    }
+
+    it(
+      "should score the valid lane against its own seed with valid moved off"
+    ) {
+      simulate(new PhyTestRegLoopback(numLanes)) { c =>
+        setupLfsr(c, rxSeed = l => seed(if (l == validLane) 0 else l))
+        moveValidToTrack(c)
+        run(c)
+        val received = packetsReceived(c)
+        assert(received > 0)
+        val e = errors(c, PhyTest.NominalFraming)
+        // The wrong stream reads about half wrong; every other lane is clean
+        assert(e(validLane) > received * Phy.SerdesRatio / 4)
+        for (l <- scoredLanes.filter(_ != validLane)) {
+          withClue(s"lane $l: ") { assert(e(l) == 0) }
         }
       }
     }

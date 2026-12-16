@@ -66,8 +66,9 @@ business.
 ### `models/circuit`
 
 The front end as it is built: the auto-zeroing switched-capacitor sampler out
-of switches, capacitors and inverters; the drivers as counts of unit segments,
-with the TX equalizer branch reaching the bump through its series capacitor;
+of switches, capacitors and inverters; the TX tile's driver as counts of unit
+segments, with its equalizer branch reaching the bump through its series
+capacitor, and the pad driver as its fixed impedance;
 the delay line and the distribution network with their white and flicker phase
 noise. Treat the current models as the floor of this level rather than the
 finished article -- `bbpll.vams` and `s2d.vams` are here too, and neither is
@@ -85,7 +86,7 @@ pins:
 | cell | pins |
 |---|---|
 | `tx_tile_driver` | `din`, `ENP`, `ENN`, `ENP_EQ`, `ENN_EQ`, `dout`, `vddq`, `vss` |
-| `pad_driver_cell` | `din`, `pu_ctl`, `pd_ctlb`, `en`, `enb`, `dout`, `vdd`, `vss` |
+| `pad_driver_cell` | `din`, `dout`, `vdd`, `vss` |
 | `termination` | `vin`, `en`, `zctl`, `vss` |
 | `rdac` | `out`, `sel`, `vdd`, `vss` |
 | `rx_afe` | `vref`, `din`, `a_en`, `a_pc`, `b_en`, `b_pc`, `sel_a`, `dout`, `vdd`, `vss` |
@@ -121,7 +122,8 @@ their bumps as pins, and everything else on those tiles stays in the interface.
 A bench wires two tiles together by handing the same `wire` to both, rather than
 by assigning one interface member to another.
 
-The blackbox shims (`TX`, `rx_data_lane`, `rx_clock_lane`, `sb_driver`) are
+The blackbox shims (`TX_EDIT4_DCC`, `RX_EDIT_DCC`, `RX_CKP`,
+`SIDEBAND_TX`, `High_Speed_Driver`) are
 the exception and cannot be fixed: their ports are `Bool()` on the Chisel side,
 so a design emitted from Chisel digitizes its bumps at the tile boundary no
 matter what. A full-stack AMS simulation therefore has an eye whose edge rate
@@ -129,8 +131,18 @@ comes from the connect modules configured in `xcelium/amscf.scs` (`tr`/`tf`) and
 a rail-to-rail swing. Both training axes still work there -- which is what
 `TrainMainbandTestDriver` in `scala/test/src/tilelink/TileLinkSpec.scala`
 exercises -- but the level a lane slices against is the supply rather than the
-divider, so `rxctl_<lane>_vrefSel` centres near the middle of the ladder rather
+divider, so `rxctl_<lane>_vref` centres near the middle of the ladder rather
 than near the bottom of it.
+
+The shims also stand in for what the real tiles do that the tile models
+leave to their benches. The tiles send and receive bit 0 first, so the shims
+cancel the models' bit-reversing serdes trees with `shuffle`
+(`common/serdes_order_pkg.sv`). The RX tile runs its own front-end handover, so
+the RX shims drive the models' `a_en`/`a_pc`/`b_en`/`b_pc`/`sel_a` from
+`rx_afe_sequencer`. `RES_ON` (six legs to VSS) becomes the termination's enable
+and a count of legs on, and `VREF` is the reference code. Each tile's
+duty-cycle corrector is the `dcc` model from `scala/resources/vsrc`, which passes the clock unchanged
+and answers the calibration controller on `cmp_q`.
 
 ## Where the sampling point lands
 
@@ -145,11 +157,11 @@ the RX tree, and each `rxdata_tile` puts its data through a
 late; `verilog/common/rx_replica_tb.sv` times both at every level. The fixed
 delay adds a quarter period on top, to put the clock in the middle of the eye.
 
-Two delays on the RX data have no counterpart on the clock: the lane's delay
-line, which sits behind the replica and costs `DCDL_DELAY_OFS` with no taps on,
-and the deserializer's own input delay, `DES_IN_DELAY`. Together they are 40
-ps, most of a UI, that the quarter period was never sized for, so an untrained
-lane does not sample in the middle of one; the edge rates of the connect
+Two delays in the RX tile have no counterpart on the other path: the lane's
+delay line, on the clock between the arm and the deserializer, which costs
+`DCDL_DELAY_OFS` with no taps on, and the deserializer's own input delay on the
+data, `DES_IN_DELAY`. The quarter period was never sized for either, so an
+untrained lane does not sample in the middle of a UI; the edge rates of the connect
 modules and the latches' setup and hold move it again, and the spread between
 each arm and its replica moves every lane a little either side of that. Where
 the sampling edge lands also moves when the models underneath do.
@@ -165,8 +177,8 @@ The sweep has to be on the global line. A lane's own delay line only trims it
 against the spread of the clock trees -- between the TX arms on one side, and
 between each RX arm and its replica on the other -- with `TX_DCDL_TAPS` taps
 of `DCDL_DELAY_STEP`, a fraction of a UI in all, where the global line covers a little
-over a UI. The RX lane's line is on the data, so more taps there move the
-sampling point earlier in the UI rather than later.
+over a UI. The RX lane's line is on the clock, as on the real tile, so
+more taps there move the sampling point later in the UI, as on the TX side.
 
 ## Running
 
@@ -198,5 +210,5 @@ with `None` (the default) selecting the behavioral models out of
 Xcelium needs a real Spectre ahead of Liberate's stub on `PATH`:
 
 ```bash
-PATH=/tools/cadence/SPECTRE/SPECTRE251/bin:$PATH cargo test
+PATH=<spectre install>/bin:$PATH cargo test
 ```

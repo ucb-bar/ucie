@@ -2,18 +2,18 @@ package edu.berkeley.cs.uciedigital.phytest
 
 import chisel3._
 import chisel3.simulator.HasSimulator
-import chisel3.simulator.HasSimulator.simulators.verilator
 import chisel3.simulator.scalatest.ChiselSim
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.UcieSimBackend
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.Phy
 
 /** What starts the RX, what it runs under, and what the capture SRAM keeps. */
 class PhyTestCaptureSpec extends AnyFunSpec with ChiselSim {
   implicit val sim: HasSimulator =
-    verilator(verilatorSettings = Utils.quietVerilatorSettings)
+    UcieSimBackend.orVerilator(Utils.quietVerilatorSettings)
 
   val numLanes = 4
   val wordMask = (BigInt(1) << Phy.SerdesRatio) - 1
@@ -239,6 +239,77 @@ class PhyTestCaptureSpec extends AnyFunSpec with ChiselSim {
           }
         }
       }
+    }
+  }
+
+  /** Drives one packet per `(track, clkp)` pair straight into the RX port, with
+    * `valid` on the valid lane and `word` on the data lanes.
+    */
+  def driveClk(
+      c: PhyTest,
+      words: Seq[(BigInt, BigInt)],
+      valid: BigInt,
+      base: Int
+  ): Unit = {
+    for (((track, clkp), p) <- words.zipWithIndex) {
+      for (lane <- 0 until numLanes) {
+        c.io.rx.bits.data(lane).poke(word(base + p, lane).U)
+      }
+      c.io.rx.bits.valid.poke(valid.U)
+      c.io.rx.bits.track.poke(track.U)
+      c.io.rx.bits.clkp.poke(clkp.U)
+      c.io.rx.valid.poke(true.B)
+      c.clock.step()
+    }
+    c.io.rx.valid.poke(false.B)
+    c.clock.step(PhyTestRegLoopback.outputDelay)
+  }
+
+  describe("PhyTest RX clock repair start") {
+    val clkPLane = PhyTest.clkPSramLane(numLanes)
+    val trackLane = PhyTest.trackLane(numLanes)
+
+    /** Quiet words with ones on valid, which must not start it, then `run`:
+      * each lane must be captured from the first word of `run`, unshifted.
+      */
+    def check(run: Seq[(BigInt, BigInt)]): Unit =
+      simulate(new PhyTest(numLanes = numLanes)(true)) { c =>
+        setup(c, BandMode.manual)
+        c.io.regs.rxStartMode.poke(RxStartMode.clkRepair)
+        val quiet = 3
+        driveClk(c, Seq.fill(quiet)((BigInt(0), BigInt(0))), wordMask, 0)
+        assert(packetsReceived(c) == 0)
+        driveClk(c, run, wordMask, quiet)
+        assert(packetsReceived(c) == run.length)
+        for (((track, clkp), p) <- run.zipWithIndex) {
+          withClue(s"packet $p: ") {
+            assert(chunk(c, clkPLane, p) == clkp)
+            assert(chunk(c, trackLane, p) == track)
+            assert(chunk(c, 0, p) == word(quiet + p, 0))
+          }
+        }
+      }
+
+    it("should capture from the first word with a one on the P clock lane") {
+      check(
+        Seq(
+          (BigInt(0), BigInt("00000100", 16)),
+          (BigInt(0), BigInt("55555555", 16)),
+          (BigInt(0), BigInt("00005555", 16)),
+          (BigInt(0), BigInt(0)),
+          (BigInt(0), BigInt("aaaaaaaa", 16))
+        )
+      )
+    }
+
+    it("should capture from the first word with a one on track") {
+      check(
+        Seq(
+          (BigInt("80000000", 16), BigInt(0)),
+          (BigInt("55555555", 16), BigInt("aaaaaaaa", 16)),
+          (BigInt(0), BigInt("0000ffff", 16))
+        )
+      )
     }
   }
 }

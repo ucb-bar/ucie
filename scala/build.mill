@@ -3,6 +3,7 @@ package build
 import mill._
 import scalalib._
 import publish._
+import mill.api.BuildCtx
 
 trait UcieModule extends ScalaModule {
   def scalaVersion = "2.13.18"
@@ -63,6 +64,77 @@ object `package` extends UcieModule, PublishModule {
       mvn"io.github.ucb-substrate::rocketchip:0.1.1",
       mvn"io.github.ucb-substrate::rocketchip-blocks:0.1.1",
     )
+  }
+
+  // Spec-view wrappers and formal targets. Kept out of the main module so
+  // none of it ships with the RTL. See verif/ at the repo root.
+  object verif extends UcieModule {
+    def verifRoot = BuildCtx.workspaceRoot / os.up / "verif"
+
+    def moduleDeps = Seq(build)
+    def sources = Task.Sources(verifRoot / "chisel")
+
+    // Read at startup, since Mill needs the names before compiling anything.
+    def targetNames = BuildCtx.watchValue(
+      os.read.lines(verifRoot / "targets.txt").map(_.trim).filter(_.nonEmpty)
+    )
+
+    object target extends Cross[VerifTarget](targetNames)
+    trait VerifTarget extends Cross.Module[String] {
+      def rtl = Task {
+        verif.runner().run(
+          Seq(crossValue, Task.dest.toString),
+          mainClass = "edu.berkeley.cs.uciedigital.verif.VerifElab"
+        )
+        PathRef(Task.dest)
+      }
+
+      def formalInputs =
+        Task.Sources(verifRoot / "formal")
+      // jg comes from the caller's PATH. Mill's daemon keeps the env it
+      // started with, so pass the current one through.
+      def toolPath = Task.Input { Task.env.get("PATH") }
+
+      // A failing run throws, so only clean results are cached.
+      def formal = Task {
+        formalInputs()
+        run(rtl().path, Task.dest, toolPath(), Seq.empty)
+        PathRef(Task.dest)
+      }
+
+      // Opens the Jasper GUI on the same setup. It is never cached.
+      def debug() = Task.Command {
+        run(rtl().path, Task.dest, toolPath(), Seq("--gui"))
+      }
+
+      private def run(
+          elab: os.Path,
+          work: os.Path,
+          path: Option[String],
+          extra: Seq[String]
+      )(implicit ctx: mill.api.TaskCtx): Unit = {
+        val script = verifRoot / "formal" / "flow" / "run_formal.sh"
+        val res = os.proc(script, crossValue, elab, work, extra).call(
+          env = path.map("PATH" -> _).toMap,
+          stdout = os.Inherit,
+          stderr = os.Inherit,
+          check = false
+        )
+        if (res.exitCode != 0) Task.fail(s"$crossValue failed, see $work")
+      }
+    }
+
+    object sim extends ScalaTests, TestModule.ScalaTest {
+      def sources = Task.Sources(verifRoot / "sim")
+      def mvnDeps = Seq(mvn"org.scalatest::scalatest:3.2.19")
+      def testParallelism = false
+      def shellPath = Task.Input { Task.env.get("PATH") }
+      def javaHomePathForkEnv = Task {
+        val javaHomeBin =
+          (javaHome().fold(os.Path(sys.props("java.home")))(_.path) / "bin").toString
+        Map("PATH" -> shellPath().fold(javaHomeBin)(p => s"$javaHomeBin:$p"))
+      }
+    }
   }
 
   object test extends ScalaTests, TestModule.ScalaTest {

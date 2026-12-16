@@ -102,6 +102,19 @@ class CodegenSpec extends AnyFunSpec {
     it("should generate the header with no name defined twice") {
       GenUcieHeader.render()
     }
+    it("should give a link with the PSIJ macros the same register layout") {
+      def layout(params: UcieTLParams) =
+        Codegen.regmapFor(params).map { case (offset, fields) =>
+          offset -> fields.map(f => (f.width, f.desc.map(_.name)))
+        }
+      val psij = UcieTLParams(psijTrackerLane = Some(4), hasPsijPll = true)
+      assert(layout(psij) == layout(UcieTLParams()))
+      assert(
+        Codegen
+          .regmapFor(psij)
+          .exists(_._2.exists(_.desc.exists(_.name == "psijPllMon")))
+      )
+    }
     it("should format function calls") {
       assert(f.formatFnCall("foo") == "foo(base);\n")
       assert(f.formatFnCall("foo", Seq("a", "b")) == "foo(base, a, b);\n")

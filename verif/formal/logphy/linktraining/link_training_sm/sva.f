@@ -1,0 +1,14 @@
+interfaces/LtsmToScramblerReset_props.sv
+interfaces/LtsmToMBTrain_props.sv
+interfaces/MBTrainToLtsm_props.sv
+interfaces/LtsmToMBInit_props.sv
+interfaces/MBInitToLtsm_props.sv
+interfaces/PatternReaderRequest_props.sv
+interfaces/PatternReaderClient_props.sv
+interfaces/PatternWriterClient_props.sv
+interfaces/PatternWriterHost_props.sv
+interfaces/D2CQuiet_props.sv
+interfaces/D2CClaim_props.sv
+interfaces/D2CStep_props.sv
+interfaces/TrainerIntf_props.sv
+logphy/linktraining/link_training_sm/LinkTrainingSM_checker.sv

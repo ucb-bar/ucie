@@ -97,12 +97,6 @@ class TxLaneCtlSpec extends AnyFunSpec {
           TxLane.DelayTaps,
           b => TxLaneCtlIO.raw(0, 0, 0, 0, BigInt(1) << b),
           _.Dctrl.litValue
-        ),
-        (
-          "Edge_Sel",
-          1,
-          _ => TxLaneCtlIO.raw(0, 0, 0, 0, 0, edgeSel = true),
-          _.Edge_Sel.litValue
         )
       )
       val seen = scala.collection.mutable.Set[BigInt]()
@@ -117,14 +111,5 @@ class TxLaneCtlSpec extends AnyFunSpec {
       }
     }
 
-    it("should keep Edge_Sel off and in the word's top bit") {
-      // Off by default, so lanes keep their reset edge unless software asks.
-      assert(TxLaneCtlIO.off.Edge_Sel.litValue == 0)
-      assert(TxLaneCtlIO.full.Edge_Sel.litValue == 0)
-      // The MSB, so the other control bits keep their positions.
-      val width = (new TxLaneCtlIO).getWidth
-      val edge = TxLaneCtlIO.raw(0, 0, 0, 0, 0, edgeSel = true).litValue
-      assert(edge == (BigInt(1) << (width - 1)))
-    }
   }
 }

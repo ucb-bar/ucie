@@ -1,0 +1,3 @@
+interfaces/PatternWriterEngine_props.sv
+interfaces/PatternWriterHost_props.sv
+logphy/patterns/pattern_writer_cross/PatternWriterCross_checker.sv
