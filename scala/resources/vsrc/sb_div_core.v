@@ -71,6 +71,13 @@ module sb_div_core(
 `else
   localparam bit CHECK_BYPASS_RATE = 1'b1;
 `endif
+  // A test that sweeps the pins one bit at a time (UCIE_PIN_SWEEP) passes
+  // through settings the cell can't use; it reports them instead of stopping.
+`ifdef UCIE_PIN_SWEEP
+  localparam bit RULES_FATAL = 1'b0;
+`else
+  localparam bit RULES_FATAL = 1'b1;
+`endif
   realtime t_byp = 0, t_byp_period = 0;
   always @(posedge clk_bypass) begin
     if (t_byp > 0) t_byp_period = $realtime - t_byp;
@@ -81,12 +88,18 @@ module sb_div_core(
       if (sb_sel == 2'd2) begin
         if (CHECK_BYPASS_RATE && t_byp_period > 0 &&
             (t_byp_period < 0.95 * T_SB_PS || t_byp_period > 1.05 * T_SB_PS))
-          $fatal(1, "sb_div_core: bypass (sb_sel 10) with a %.1f ps clk_bypass is invalid for 800 MHz SbClk; clk_bypass must be 800 MHz",
-                 t_byp_period);
+          if (RULES_FATAL)
+            $fatal(1, "sb_div_core: bypass (sb_sel 10) with a %.1f ps clk_bypass is invalid for 800 MHz SbClk; clk_bypass must be 800 MHz",
+                   t_byp_period);
+          else
+            $display("sb_div_core: bypass with a %.1f ps clk_bypass (invalid, pin sweep)", t_byp_period);
       end else if (!((PLL_sel == 1'b1 && sb_sel == 2'd1) || (PLL_sel == 1'b0 && sb_sel == 2'd3)))
-        $fatal(1, "sb_div_core: PLL_sel %0d, sb_sel %b (%0s / %0d) is invalid for 800 MHz SbClk; use PLL_sel 1, sb_sel 01 (8 GHz / 10) or PLL_sel 0, sb_sel 11 (12 GHz / 15)",
-               PLL_sel, sb_sel, PLL_sel ? "8 GHz" : "12 GHz",
-               (sb_sel == 2'd0) ? 5 : (sb_sel == 2'd1) ? 10 : 15);
+        if (RULES_FATAL)
+          $fatal(1, "sb_div_core: PLL_sel %0d, sb_sel %b (%0s / %0d) is invalid for 800 MHz SbClk; use PLL_sel 1, sb_sel 01 (8 GHz / 10) or PLL_sel 0, sb_sel 11 (12 GHz / 15)",
+                 PLL_sel, sb_sel, PLL_sel ? "8 GHz" : "12 GHz",
+                 (sb_sel == 2'd0) ? 5 : (sb_sel == 2'd1) ? 10 : 15);
+        else
+          $display("sb_div_core: PLL_sel %0d, sb_sel %b (invalid, pin sweep)", PLL_sel, sb_sel);
     end
   end
 endmodule

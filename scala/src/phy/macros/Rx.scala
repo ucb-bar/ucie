@@ -51,6 +51,10 @@ class RxDataLaneIO extends Bundle {
 
   /** The controller of the tile's duty-cycle corrector. */
   val dcc = new DccLaneIO
+
+  /** The corrector's pins as written, in place of `dccCal`'s while selected.
+    */
+  val dccRaw = Input(new RawOverride(new DccRawPinsIO))
 }
 
 /** One UCIe RX data tile: termination, a front end with its own offset loop,
@@ -113,7 +117,7 @@ object RxDataLane {
     bb.RES_ON := io.ctl.RES_ON
     bb.VREF := io.ctl.VREF
 
-    DccCal.attach(io.dcc, bb, dccCalImpl)
+    DccCal.attach(io.dcc, bb, dccCalImpl, io.dccRaw)
   }
 }
 
@@ -223,6 +227,11 @@ class RxPsijLaneIO extends RxDataLaneIO {
   val psijRefClk = Input(Clock())
   val psijCfg = Input(new PsijTrackerCfgIO)
   val psijStatus = Output(new PsijTrackerStatusIO)
+
+  /** The tracker's manual code as written, in place of the `Dctrl` count while
+    * selected.
+    */
+  val psijCodeRaw = Input(new RawOverride(UInt(PsijTracker.codeWidth.W)))
 }
 
 /** An RX data tile with the PSIJ tracker built in. The tracker drives the
@@ -249,8 +258,11 @@ class RxPsijLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
   bb.psij_digital_gain := io.psijCfg.gain
   bb.psij_digital_early_invert := io.psijCfg.earlyInvert
   val taps = PopCount(io.ctl.Dctrl)
-  bb.psij_digital_code_manual :=
+  bb.psij_digital_code_manual := Mux(
+    io.psijCodeRaw.sel,
+    io.psijCodeRaw.pins,
     Mux(taps > PsijTracker.maxCode.U, PsijTracker.maxCode.U, taps)
+  )
   io.psijStatus.code := bb.psij_digital_code_monitor
   io.psijStatus.early := bb.bbpd_early_out
 }

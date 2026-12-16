@@ -1,0 +1,2197 @@
+package edu.berkeley.cs.uciedigital.tilelink
+
+import org.scalatest.funspec.AnyFunSpec
+import org.chipsalliance.cde.config.Parameters
+import edu.berkeley.cs.uciedigital.{AmsLevel, Utils}
+import edu.berkeley.cs.uciedigital.phy.Phy
+
+/** One line rate as bring-up software sets it with the direct registers:
+  * `mainClkSel` `src` (0 PLL8, 1 PLL12, 2 PLL8's X2 clock) divided by `div`
+  * (`txClkDiv`: 0 for /1, 1 for /2, 2 for /4), off a shared `refMhz` reference.
+  *
+  * `refMhz` other than 100 is NOT an intended operating point: the 12 GHz PLL's
+  * model runs about 12.36-12.64 GHz at its reset settings, which misses 120 x
+  * 100 MHz, so the PLL12 rates run off 104 MHz (12.48 GHz main clock) as a
+  * workaround until the PLL's range (or its model) is fixed.
+  */
+case class BringupRate(src: Int, div: Int, refMhz: Double = 100.0) {
+  require(src >= 0 && src <= 2 && div >= 0 && div <= 2)
+  def mainGhz: Double = src match {
+    case 0 => 0.08 * refMhz
+    case 1 => 0.12 * refMhz
+    case _ => 0.16 * refMhz
+  }
+  def gtps: Double = 2.0 * mainGhz / (1 << div)
+  def uiPs: Double = 1000.0 / gtps
+  def source: String = Seq("PLL8", "PLL12", "PLL8_X2")(src)
+  def name: String = f"${gtps}%.2f_GT_s_off_${source}_div_${1 << div}"
+    .replace('.', 'p')
+
+  /** The coarse phase step: half a main clock period. */
+  def coarseStepPs: Double = 500.0 / mainGhz
+
+  /** The packet clock, `txDivClk`, in MHz: the lane rate over 32. */
+  def packetMhz: Double = gtps * 1000.0 / 32.0
+
+  /** The sweep a bring-up uses to find the eye: (coarse phase, global delay
+    * taps) points in order of the delay they give, `BringupRate.tapPs` a tap.
+    * Undivided, the global delay line alone spans more than a UI at every rate,
+    * so the sweep is the line at coarse phase 0. Divided, the coarse phase
+    * steps half a main clock period, which spans the divided clock's period
+    * (two UI) in `2 << div` steps, and the line fills each step with evenly
+    * spaced points.
+    */
+  def sweep: Seq[(Int, Int)] =
+    if (div == 0) (0 until 64 by 2).map(t => (0, t))
+    else {
+      // Finer than an edge is wide with little jitter (the sampler's
+      // aperture, about 6 ps), or a sweep can step over both edges and read
+      // every point clean.
+      val perCoarse =
+        math.ceil(coarseStepPs / (fineStepTaps * BringupRate.tapPs)).toInt
+      for (c <- 0 until (2 << div); i <- 0 until perCoarse)
+        yield (c, i * fineStepTaps)
+    }
+
+  /** The global delay taps between a divided sweep's points. */
+  def fineStepTaps: Int = 4
+
+  /** The nominal delay of a sweep point, in ps. */
+  def delayPs(c: Int, t: Int): Double =
+    c * coarseStepPs + t * BringupRate.tapPs
+
+  /** Divided, the coarse phase's span is two UI and wraps; undivided the sweep
+    * is a line segment and does not.
+    */
+  def wraps: Boolean = div != 0
+
+  /** The best worst-case margin a sample can have: half a UI, or divided by 4,
+    * where the TX clock and its quadrature clock are related only to within
+    * half a UI (`SampleCheck`), a quarter of one.
+    */
+  def bestMarginPs: Double = if (div == 2) uiPs / 4.0 else uiPs / 2.0
+}
+
+object BringupRate {
+
+  /** The global delay line's tap in the behavioral model. */
+  val tapPs = 1.6
+
+  /** Every rate the clocking gives, once each: 4, 8, 16 GT/s off PLL8, about 6,
+    * 12, 25 GT/s off PLL12 (104 MHz reference, a workaround, see
+    * [[BringupRate]]), and 32 GT/s off PLL8's X2 clock.
+    */
+  val all: Seq[BringupRate] = Seq(
+    BringupRate(0, 2),
+    BringupRate(0, 1),
+    BringupRate(0, 0),
+    BringupRate(1, 2, 104.0),
+    BringupRate(1, 1, 104.0),
+    BringupRate(1, 0, 104.0),
+    BringupRate(2, 0)
+  )
+}
+
+/** Per-die steps the bring-up measurements share. */
+object BringupMeasurementDriver {
+
+  def dieItems: String = """
+// PhyTest's lanes the measurements score: the data lanes, valid and track.
+localparam int SCORED_LANES = `TRACK_LANE + 1;
+
+// The rate, as software moves it onto a PLL with its own lock detection
+// (the generated `set_main_clk_locked`).
+task automatic bm_set_rate(input [63:0] src, input [63:0] div);
+  reg [63:0] busy;
+  set_main_clk_locked(src, div);
+  `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
+  if (busy != 0) $fatal(1, "the rate apply never finished: a PLL never locked");
+endtask
+
+// The forwarded clock's phase on this die's TX: coarse phase and global delay
+// taps, each applied.
+task automatic bm_set_phase(input [63:0] coarse, input [63:0] taps);
+  set_tx_phase(coarse);
+  set_global_delay(taps);
+endtask
+
+// A clock meter in MHz against the 500 MHz chip clock, after two windows.
+task automatic bm_meter(input [63:0] reg_addr, output real mhz);
+  reg [63:0] v;
+  repeat (4 * `CLK_METER_WINDOW_CYCLES) @(posedge digitalClock);
+  `READ_UCIE(regDrv, reg_addr, v);
+  mhz = v * 500.0 / `CLK_METER_WINDOW_CYCLES;
+endtask
+
+// Whether the last run scored `n` packets with no nominal error on any
+// scored lane, read under `rxPauseCounters`.
+task automatic bm_clean(input [63:0] n, output bit clean);
+  reg [63:0] pk, e;
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
+  `READ_UCIE(regDrv, `RX_PACKETS_RECEIVED, pk);
+  clean = pk >= n;
+  for (int l = 0; l < SCORED_LANES && clean; l++) begin
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, e);
+    if (e != 0) clean = 0;
+  end
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
+endtask
+
+// Whether the last run scored `n` packets with every data lane clean in at
+// least one of its three framings: a run framed a UI off on a marginal valid
+// still measures the data lanes.
+task automatic bm_min_clean(input [63:0] n, output bit clean);
+  reg [63:0] pk, e0, e1, e2;
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
+  `READ_UCIE(regDrv, `RX_PACKETS_RECEIVED, pk);
+  clean = pk >= n;
+  for (int l = 0; l < `VALID_LANE && clean; l++) begin
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, e0);
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS_EARLY + l * `RX_BIT_ERRORS_EARLY_WIDTH, e1);
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS_LATE + l * `RX_BIT_ERRORS_LATE_WIDTH, e2);
+    if (e0 != 0 && e1 != 0 && e2 != 0) clean = 0;
+  end
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
+endtask
+
+// The track counters, read under `trackCntHold`.
+task automatic bm_track(output longint ones, output longint zeros, output longint even);
+  reg [63:0] v;
+  `WRITE_UCIE(regDrv, `TRACK_CNT_HOLD, 64'h1);
+  `READ_UCIE(regDrv, `TRACK_ONES, v);
+  ones = v;
+  `READ_UCIE(regDrv, `TRACK_ZEROS, v);
+  zeros = v;
+  `READ_UCIE(regDrv, `TRACK_ONES_EVEN, v);
+  even = v;
+  `WRITE_UCIE(regDrv, `TRACK_CNT_HOLD, 64'h0);
+endtask
+
+// Every data lane's and valid's RX delay to `data` taps, track's to `track`.
+task automatic bm_set_rx_lanes(input [63:0] data, input [63:0] track);
+  for (int l = 0; l <= `VALID_LANE; l++) set_rx_delay(l, data);
+  set_rx_delay(`TRACK_LANE, track);
+endtask
+
+// The last run's bit errors over the data lanes and valid, each lane the
+// least of its three framings; all of a lane's bits if it got short.
+task automatic bm_min_errors(input [63:0] n, output longint total);
+  reg [63:0] pk, e0, e1, e2;
+  total = 0;
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
+  `READ_UCIE(regDrv, `RX_PACKETS_RECEIVED, pk);
+  for (int l = 0; l <= `VALID_LANE; l++) begin
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, e0);
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS_EARLY + l * `RX_BIT_ERRORS_EARLY_WIDTH, e1);
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS_LATE + l * `RX_BIT_ERRORS_LATE_WIDTH, e2);
+    if (e1 < e0) e0 = e1;
+    if (e2 < e0) e0 = e2;
+    total += e0;
+  end
+  if (pk < n) total += (n - pk) * 32 * (`VALID_LANE + 1);
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
+endtask
+
+// The bring-up guide's manual pattern word for a row and lane (valid carries
+// its framing waveform, the loopback lane's slot is zero).
+function automatic [31:0] bm_pattern(input int row, input int lane);
+  if (lane == `VALID_LANE) return `DEFAULT_VALID;
+  if (lane == `LOOPBACK_LANE) return 32'h0;
+  return (row + 1) * 32'h9e3779b9 + 7 * lane;
+endfunction
+
+// `rows` rows of the pattern into the TX pattern SRAM, which this die's RX
+// also scores the partner's copy against under `rxManualCheck`. The SRAM
+// takes writes only with the TX FSM idle, so the FSMs reset first (after a
+// run it sits in done).
+task automatic bm_load_pattern(input int rows);
+  reg [31:0] d[4];
+  reset_fsms();
+  for (int r = 0; r < rows; r++)
+    for (int g = 0; g <= `LOOPBACK_LANE / 4; g++) begin
+      for (int k = 0; k < 4; k++)
+        d[k] = 4 * g + k < `NUM_TEST_LANES ? bm_pattern(r, 4 * g + k) : 32'h0;
+      write_tx_data_chunk(g, r, d[0], d[1], d[2], d[3]);
+    end
+  `WRITE_UCIE(regDrv, `TX_MANUAL_REPEAT_PERIOD, rows);
+endtask
+
+// Both halves of a finite run of `n` packets in `mode`, to start with
+// `bm_tx_go`.
+task automatic bm_arm(input [63:0] mode, input [63:0] n);
+  `WRITE_UCIE(regDrv, `TEST_TARGET, `TEST_TARGET_MAINBAND);
+  `WRITE_UCIE(regDrv, `TX_TEST_MODE, mode);
+  `WRITE_UCIE(regDrv, `TX_DATA_MODE, `DATA_MODE_FINITE);
+  `WRITE_UCIE(regDrv, `RX_DATA_MODE, `DATA_MODE_FINITE);
+  `WRITE_UCIE(regDrv, `TX_PACKETS_TO_SEND, n);
+  `WRITE_UCIE(regDrv, `RX_PACKETS_TO_RECEIVE, n);
+  reset_fsms();
+endtask
+
+task automatic bm_tx_go();
+  `WRITE_UCIE(regDrv, `TX_EXECUTE, 64'h1);
+endtask
+
+// Every scored lane's nominal count and the FIFO flags after a run that
+// should be clean; fails on any error.
+task automatic bm_expect_clean(input string what, input [63:0] n);
+  reg [63:0] pk, e, ovf;
+  int bad;
+  bad = 0;
+  rx_wait_packets(n);
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
+  `READ_UCIE(regDrv, `RX_PACKETS_RECEIVED, pk);
+  for (int l = 0; l < SCORED_LANES; l++) begin
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, e);
+    if (e != 0) begin
+      $display("    %s: lane %0d, %0d bit errors", what, l, e);
+      bad++;
+    end
+  end
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
+  `READ_UCIE(regDrv, `RX_TEST_FIFO_OVERFLOW, ovf);
+  $display("    %s: %0d of %0d packets, %0d lanes with errors, RX FIFO overflow %0d", what, pk, n, bad, ovf);
+  if (pk < n || bad != 0 || ovf != 0) $fatal(1, "%s is not clean", what);
+endtask
+"""
+
+  /** The widest run of clean sweep points, as SystemVerilog: in `clean`, over
+    * `np` points in delay order, circular when `wraps`. Sets `run_start` and
+    * `run_len`.
+    */
+  def widestRun: String = """
+task automatic bm_widest_run(input bit clean[], input int np, input bit wraps,
+                             output int run_start, output int run_len);
+  int len, start;
+  run_start = 0;
+  run_len = 0;
+  // Every point clean: one run of all of them
+  len = 0;
+  for (int s = 0; s < np; s++) if (clean[s]) len++;
+  if (len == np) begin
+    run_len = np;
+    return;
+  end
+  for (int s = 0; s < np; s++) begin
+    // A run starts at a clean point whose predecessor is not clean (or the
+    // first point, when the sweep does not wrap).
+    if (!clean[s]) continue;
+    if (wraps ? clean[(s + np - 1) % np] && run_len < np : s > 0 && clean[s - 1]) continue;
+    len = 0;
+    while (len < np && clean[(s + len) % np] && (wraps || s + len < np)) len++;
+    if (len > run_len) begin
+      run_len = len;
+      run_start = s;
+    end
+  end
+endtask
+"""
+}
+
+/** Each rate the clocking gives, brought up between two dies under PhyTest as
+  * bring-up software would: clocks moved onto the PLL with software lock
+  * detection and metered, the forwarded clock phase swept both ways at once
+  * with short LFSR runs, each direction's widest clean window found and its TX
+  * phase centred in it (divided by 4, a quarter of a UI in from the window's
+  * start, clear in either half of the divide-by-4 uncertainty), then a manual
+  * pattern and an LFSR run checked clean on every data lane, valid and track
+  * both ways, with the data samples' margin to the pad edges checked by the
+  * bench.
+  */
+class BringupRateTestDriver(r: BringupRate, val packets: Int = 16)
+    extends TwoDieTestDriver {
+  override def desiredName: String = s"BringupRate_${r.name}"
+  override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
+  // Faster than the 1 GHz packet clock at 32 GT/s (bring-up guide 1.3)
+  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def timeoutCycles: Int = BringupRateTestDriver.timeoutCycles
+
+  private val points = r.sweep
+  private val np = points.length
+  private def arr(xs: Seq[String]): String = xs.mkString("'{", ", ", "}")
+
+  // The fraction of the best margin the centred phase must leave on every
+  // monitored lane: the sweep's resolution and the sampler's aperture cost
+  // the rest.
+  private val minFrac = 0.6
+
+  // The BER run's packets: about 10 us of line time, at most 4096.
+  private val berPackets: Int =
+    math.min(4096, math.round(1.0e7 / (32 * r.uiPs)).toInt)
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : bringup_rate
+  localparam int NP = $np;
+  int pc[NP] = ${arr(points.map(_._1.toString))};
+  int pt[NP] = ${arr(points.map(_._2.toString))};
+  real pd[NP] = ${arr(points.map { case (c, t) => f"${r.delayPs(c, t)}%.2f" })};
+  bit clean_a[NP], clean_b[NP];
+  int start_a, len_a, start_b, len_b, ca, ta, cb, tb;
+  real meter, want, target;
+  string row_a, row_b;
+
+  $$display("== ${r.name}: %0.2f GT/s, UI %0.1f ps, main clock %0.2f GHz off ${r.source} (reference ${r.refMhz} MHz${
+        if (r.refMhz != 100.0) ", a workaround: see BringupRate" else ""
+      })",
+            ${r.gtps}, ${r.uiPs}, ${r.mainGhz});
+  // The sweep crosses the data edges on purpose; the bench judges only the
+  // centred phase.
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(${r.src}, ${r.div});
+    dieB.bm_set_rate(${r.src}, ${r.div});
+  join
+
+  // Clocks first: this die's packet clock and the partner's, which arrives
+  // as this die's RX divided clock.
+  want = ${r.packetMhz};
+  foreach (meter_regs[i]) begin
+    dieA.bm_meter(meter_regs[i], meter);
+    $$display("  A %s meter: %0.1f MHz (want %0.1f)", meter_names[i], meter, want);
+    if (meter < want * 0.98 || meter > want * 1.02) $$fatal(1, "A's %s clock is not at the packet rate", meter_names[i]);
+    dieB.bm_meter(meter_regs[i], meter);
+    $$display("  B %s meter: %0.1f MHz (want %0.1f)", meter_names[i], meter, want);
+    if (meter < want * 0.98 || meter > want * 1.02) $$fatal(1, "B's %s clock is not at the packet rate", meter_names[i]);
+  end
+
+  // The sweep, both directions at once: each die's TX phase moves its
+  // forwarded clock, scored at the partner.
+  for (int p = 0; p < NP; p++) begin
+    fork
+      dieA.bm_set_phase(pc[p], pt[p]);
+      dieB.bm_set_phase(pc[p], pt[p]);
+    join
+    fork
+      dieA.rx_arm_lfsr($packets);
+      dieB.rx_arm_lfsr($packets);
+    join
+    fork
+      dieA.tx_send_lfsr($packets);
+      dieB.tx_send_lfsr($packets);
+    join
+    fork
+      dieA.rx_wait_packets($packets);
+      dieB.rx_wait_packets($packets);
+    join
+    fork
+      dieA.bm_clean($packets, clean_a[p]);
+      dieB.bm_clean($packets, clean_b[p]);
+    join
+  end
+  row_a = "";
+  row_b = "";
+  for (int p = 0; p < NP; p++) begin
+    row_b = {row_b, clean_b[p] ? "#" : "."};
+    row_a = {row_a, clean_a[p] ? "#" : "."};
+  end
+  $$display("  A->B (A's phase, scored at B): %s", row_b);
+  $$display("  B->A (B's phase, scored at A): %s", row_a);
+  bm_widest_run(clean_b, NP, ${if (r.wraps) "1" else "0"}, start_b, len_b);
+  bm_widest_run(clean_a, NP, ${if (r.wraps) "1" else "0"}, start_a, len_a);
+  if (len_b == 0 || len_a == 0) $$fatal(1, "a direction has no clean phase");
+  if (len_b == NP || len_a == NP) $$fatal(1, "every phase is clean: the sweep is not resolving the eye");
+  pick(start_b, len_b, ca, ta);
+  pick(start_a, len_a, cb, tb);
+  $$display("  centred: A coarse %0d taps %0d, B coarse %0d taps %0d", ca, ta, cb, tb);
+  fork
+    dieA.bm_set_phase(ca, ta);
+    dieB.bm_set_phase(cb, tb);
+  join
+
+  // From here the bench judges the samples. A manual pattern one way at a
+  // time: the checking RX reads its own TX pattern SRAM, through the port
+  // its TX sends from, so that die's TX must not be sending one too. Its TX
+  // test mode is manual all the same (armed, not started): the RX scores
+  // against the pattern SRAM only then.
+  data_sampling_hold = 1'b0;
+  fork
+    dieA.bm_load_pattern(4);
+    dieB.bm_load_pattern(4);
+  join
+  `WRITE_UCIE(dieB.regDrv, `RX_MANUAL_CHECK, 64'h1);
+  fork
+    dieB.bm_arm(`TX_TEST_MODE_MANUAL, 64);
+    dieA.bm_arm(`TX_TEST_MODE_MANUAL, 64);
+  join
+  dieA.bm_tx_go();
+  dieB.bm_expect_clean("A->B manual pattern", 64);
+  `WRITE_UCIE(dieB.regDrv, `RX_MANUAL_CHECK, 64'h0);
+  `WRITE_UCIE(dieA.regDrv, `RX_MANUAL_CHECK, 64'h1);
+  fork
+    dieA.bm_arm(`TX_TEST_MODE_MANUAL, 64);
+    dieB.bm_arm(`TX_TEST_MODE_MANUAL, 64);
+  join
+  dieB.bm_tx_go();
+  dieA.bm_expect_clean("B->A manual pattern", 64);
+  `WRITE_UCIE(dieA.regDrv, `RX_MANUAL_CHECK, 64'h0);
+  fork
+    begin
+      `WRITE_UCIE(dieA.regDrv, `TX_MANUAL_REPEAT_PERIOD, 64'h0);
+      dieA.bm_arm(`TX_TEST_MODE_LFSR, 256);
+    end
+    begin
+      `WRITE_UCIE(dieB.regDrv, `TX_MANUAL_REPEAT_PERIOD, 64'h0);
+      dieB.bm_arm(`TX_TEST_MODE_LFSR, 256);
+    end
+  join
+  fork
+    dieA.bm_tx_go();
+    dieB.bm_tx_go();
+  join
+  fork
+    dieA.bm_expect_clean("B->A LFSR", 256);
+    dieB.bm_expect_clean("A->B LFSR", 256);
+  join
+  data_sampling_hold = 1'b1;
+
+  // BER at the centred phase: light random jitter on both channels and a
+  // long run each way, through the generated helpers (whose printed counts
+  // are what a lab script reads), with no error allowed. Zero errors in N
+  // bits bounds a lane's BER below 3 / N at 95 % confidence.
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = 0.5;
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = 0.5;
+  TwoDieSimTop.harness.channelBtoA.data_rj_ps = 0.5;
+  TwoDieSimTop.harness.channelBtoA.clk_rj_ps = 0.5;
+  fork
+    dieA.rx_arm_lfsr($berPackets);
+    dieB.rx_arm_lfsr($berPackets);
+  join
+  fork
+    dieA.tx_send_lfsr($berPackets);
+    dieB.tx_send_lfsr($berPackets);
+  join
+  fork
+    dieA.bm_expect_clean("B->A BER run", $berPackets);
+    dieB.bm_expect_clean("A->B BER run", $berPackets);
+  join
+  fork
+    dieB.rx_report_errors(1);
+    dieA.rx_report_errors(2);
+  join
+  $$display("  BER run: no errors in ${berPackets.toLong * 32} bits a lane each way: BER below %0.1e a lane (95 %%)",
+            3.0 / ${berPackets.toLong * 32});
+  check_centred(${r.bestMarginPs * minFrac}, ${r.bestMarginPs});
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = BringupMeasurementDriver.widestRun + s"""
+reg [63:0] meter_regs[2] = '{`CLK_METER_TX_DIV, `CLK_METER_RX_DIV};
+string meter_names[2] = '{"TX divided", "RX divided"};
+
+// The phase for a clean run of sweep points: its middle, or divided by 4 a
+// quarter of a UI from its start, which stays clear of the edges in either
+// half of the divide-by-4 uncertainty (`SampleCheck`).
+int pc_all[$np] = ${arr(points.map(_._1.toString))};
+int pt_all[$np] = ${arr(points.map(_._2.toString))};
+task automatic pick(input int start, input int len, output int c, output int t);
+  real pdl[$np] = ${arr(points.map { case (cc, tt) =>
+        f"${r.delayPs(cc, tt)}%.2f"
+      })};
+  real period, d0, d1, d;
+  period = ${if (r.wraps) f"${(2 << r.div) * r.coarseStepPs}%.4f" else "1.0e9"};
+  d0 = pdl[start];
+  d1 = pdl[(start + len - 1) % $np];
+  if (d1 < d0) d1 = d1 + period;
+  d = ${
+        if (r.div == 2)
+          f"d0 + ${r.uiPs / 4.0}%.4f - ${r.fineStepTaps * BringupRate.tapPs / 2.0}%.4f"
+        else "(d0 + d1) / 2.0"
+      };
+  if (d >= period) d = d - period;
+  // The swept point nearest that phase: software applies only codes it has
+  // tried, never a coarse and fine pair worked out from the nominal tap.
+  begin
+    int best;
+    real bd, dd;
+    best = 0;
+    bd = 1.0e9;
+    for (int i = 0; i < $np; i++) begin
+      dd = pdl[i] - d;
+      if (dd < 0) dd = -dd;
+      if (${if (r.wraps) "period - dd < dd" else "0"}) dd = period - dd;
+      if (dd < bd) begin
+        bd = dd;
+        best = i;
+      end
+    end
+    c = pc_all[best];
+    t = pt_all[best];
+  end
+  $$display("  window %0.1f to %0.1f ps (%0d points), phase at %0.1f ps", d0, d1, len, d);
+endtask
+
+// Every monitored lane's worst margin over the centred runs, against `need`.
+task automatic check_centred(input real need, input real best);
+  int bad;
+  bad = 0;
+  ${(0 until 4).map(i => s"data_sampling_fold_$i();").mkString("\n  ")}
+  for (int i = 0; i < 4; i++) begin
+    $$display("  centred margin, monitored lane %0d: %0.1f ps of a best %0.1f (need %0.1f)",
+              i, data_sampling_margin_ps[i], best, need);
+    if (data_sampling_margin_ps[i] < need) bad++;
+  end
+  if (bad != 0) $$fatal(1, "the centred phase leaves %0d lanes short of margin", bad);
+endtask
+"""
+  )
+}
+
+/** The jitter a bathtub run injects in both channels, rms per edge, in ps:
+  * `dataPs` on every data, valid and track bump, independently per lane, and
+  * `clkPs` on the forwarded clock. Samples see the two together: `relPs` =
+  * sqrt(dataPs^2 + clkPs^2). Sized for the measurement, a few global delay taps
+  * across each wall, not for silicon.
+  */
+case class BathtubJitter(dataPs: Double, clkPs: Double) {
+  def relPs: Double = math.sqrt(dataPs * dataPs + clkPs * clkPs)
+}
+
+/** The double-sided timing bathtub, per lane and per direction, as bring-up
+  * software measures it with PhyTest: random jitter on both channels; pass 1
+  * runs `pass1Packets` packets at every global delay tap (undivided rates,
+  * where the line spans more than a UI) and finds each direction's widest clean
+  * window; pass 2 runs `pass2Packets` more at the taps around each of its
+  * walls; pass 3 runs `centrePackets` at the window's middle, for the
+  * zero-error bound. Every run prints its counts (`rx_report_errors`), which
+  * [[Bathtub]] reads back from the log: the off-chip half of the measurement.
+  *
+  * A wall's attribution: each lane's errors are the least of its three framings
+  * (nominal, a UI early, a UI late), since the RX frames each run once on
+  * valid, which the sweep moves with the data, and near a wall valid can frame
+  * a run a UI off. A run that never starts (valid unseen) scores no packets and
+  * is left out.
+  */
+class BathtubTestDriver(
+    r: BringupRate,
+    j: BathtubJitter,
+    pass1Packets: Int = 64,
+    pass2Packets: Int = 1024,
+    centrePackets: Int = 4096
+) extends TwoDieTestDriver {
+  require(r.div == 0, "the bathtub sweeps the global delay line alone")
+  override def desiredName: String = s"Bathtub_${r.name}"
+  override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
+  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def timeoutCycles: Int = BathtubTestDriver.timeoutCycles
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : bathtub
+  localparam int NT = 64;
+  // Wall points per side in pass 2: from 4 taps outside the window's edge to
+  // 3 inside it.
+  localparam int NW = 8;
+  bit clean_a[NT], clean_b[NT];
+  int start_a, len_a, start_b, len_b;
+  int wa[2 * NW], wb[2 * NW];
+
+  $$display("== bathtub at ${r.name}: UI %0.2f ps, jitter %0.2f ps rms on the data lanes, %0.2f on the forwarded clock (%0.2f relative)",
+            ${r.uiPs}, ${j.dataPs}, ${j.clkPs}, ${j.relPs});
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(${r.src}, ${r.div});
+    dieB.bm_set_rate(${r.src}, ${r.div});
+  join
+  fork
+    dieA.set_tx_phase(0);
+    dieB.set_tx_phase(0);
+  join
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = ${j.dataPs};
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = ${j.clkPs};
+  TwoDieSimTop.harness.channelBtoA.data_rj_ps = ${j.dataPs};
+  TwoDieSimTop.harness.channelBtoA.clk_rj_ps = ${j.clkPs};
+
+  // Pass 1: every tap. Tags: 100000 + tap for runs scored at B (A's phase),
+  // 200000 + tap at A (B's phase); pass 2 adds 10000, pass 3 20000.
+  for (int t = 0; t < NT; t++) begin
+    point(t, t, ${pass1Packets}, 0);
+    fork
+      dieB.bm_min_clean(${pass1Packets}, clean_b[t]);
+      dieA.bm_min_clean(${pass1Packets}, clean_a[t]);
+    join
+  end
+  // The widest eye with both its walls inside the line: at least NW taps
+  // between each end of the window and the end of the line.
+  interior_run(clean_b, start_b, len_b);
+  interior_run(clean_a, start_a, len_a);
+  $$display("  clean windows: A->B taps %0d..%0d, B->A taps %0d..%0d", start_b, start_b + len_b - 1, start_a, start_a + len_a - 1);
+  if (len_b == 0 || len_a == 0)
+    $$fatal(1, "a direction has no clean window with both walls inside the global delay line's range");
+
+  // Pass 2: the walls.
+  for (int k = 0; k < NW; k++) begin
+    wb[k] = start_b - 4 + k;
+    wb[NW + k] = start_b + len_b - 4 + k;
+    wa[k] = start_a - 4 + k;
+    wa[NW + k] = start_a + len_a - 4 + k;
+  end
+  for (int k = 0; k < 2 * NW; k++)
+    if (wa[k] >= 0 && wa[k] < NT && wb[k] >= 0 && wb[k] < NT)
+      point(wb[k], wa[k], ${pass2Packets}, 10000);
+
+  // Pass 3: the middle of each window, long.
+  point(start_b + len_b / 2, start_a + len_a / 2, ${centrePackets}, 20000);
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = BringupMeasurementDriver.widestRun + s"""
+// The widest run of clean taps that starts and ends at least 8 taps inside
+// the 64-tap line, so both of its walls can be swept.
+task automatic interior_run(input bit clean[64], output int start, output int len);
+  start = 0;
+  len = 0;
+  for (int s = 8; s < 56; s++) begin
+    int k;
+    if (!clean[s] || clean[s - 1]) continue;
+    k = s;
+    while (k < 64 && clean[k]) k++;
+    if (k <= 56 && k - s > len) begin
+      start = s;
+      len = k - s;
+    end
+  end
+endtask
+
+// One point: A's TX at global delay `ta` (scored at B), B's at `tb` (scored
+// at A), `n` packets each way, the counts printed.
+task automatic point(input int ta, input int tb, input int n, input int pass);
+  fork
+    dieA.set_global_delay(ta);
+    dieB.set_global_delay(tb);
+  join
+  fork
+    dieA.rx_arm_lfsr(n);
+    dieB.rx_arm_lfsr(n);
+  join
+  fork
+    dieA.tx_send_lfsr(n);
+    dieB.tx_send_lfsr(n);
+  join
+  fork
+    dieA.rx_wait_packets(n);
+    dieB.rx_wait_packets(n);
+  join
+  fork
+    dieB.rx_report_errors(100000 + pass + ta);
+    dieA.rx_report_errors(200000 + pass + tb);
+  join
+endtask
+"""
+  )
+}
+
+/** The track lane with today's hardware: the partner sends a clock on track
+  * (`txTrackClk`), which it launches like a data lane, and this die counts its
+  * ones and the ones on even UIs. Sweeping the partner's forwarded clock phase,
+  * the counts alone (no framing, no pattern) must find the same eye the data
+  * lanes do: where both sampling edges sit inside track's UIs the ones fall on
+  * one edge, and where an edge crosses a transition they split or move to the
+  * other edge. 16 GT/s, A to B, every global delay tap.
+  */
+class TrackEdgeTestDriver(r: BringupRate, packets: Int = 32)
+    extends TwoDieTestDriver {
+  require(r.div == 0)
+  override def desiredName: String = s"TrackEdge_${r.name}"
+  override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
+  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def timeoutCycles: Int = BathtubTestDriver.timeoutCycles
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : track_edge
+  localparam int NT = 64;
+  bit clean[NT], split[NT], even_side[NT];
+  longint ones, zeros, even;
+  int ds, dl, ts, tl, flips;
+  real dc, tc;
+  string row_d, row_t;
+
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(${r.src}, ${r.div});
+    dieB.bm_set_rate(${r.src}, ${r.div});
+  join
+  dieA.set_tx_phase(0);
+  `WRITE_UCIE(dieA.regDrv, `TX_TRACK_WORD, `DEFAULT_TRACK);
+  `WRITE_UCIE(dieA.regDrv, `TX_TRACK_CLK, 64'h1);
+  for (int t = 0; t < NT; t++) begin
+    dieA.set_global_delay(t);
+    dieB.rx_arm_lfsr($packets);
+    `WRITE_UCIE(dieB.regDrv, `TRACK_CNT_RST, 64'h1);
+    dieA.tx_send_lfsr($packets);
+    dieB.rx_wait_packets($packets);
+    dieB.bm_min_clean($packets, clean[t]);
+    dieB.bm_track(ones, zeros, even);
+    dieB.report_track(t);
+    // Split: a sixteenth or more of the ones on the minority edge
+    split[t] = ones == 0 || (even < ones - even ? even : ones - even) * 16 > ones;
+    even_side[t] = even * 2 > ones;
+  end
+  row_d = "";
+  row_t = "";
+  for (int t = 0; t < NT; t++) begin
+    row_d = {row_d, clean[t] ? "#" : "."};
+    row_t = {row_t, split[t] ? "x" : (even_side[t] ? "e" : "o")};
+  end
+  $$display("  data lanes clean (#):          %s", row_d);
+  $$display("  track: ones on even/odd, split: %s", row_t);
+  bm_widest_run(clean, NT, 0, ds, dl);
+  // Track's window: the widest run of unsplit taps with the ones on one edge
+  ts = 0;
+  tl = 0;
+  for (int s = 0; s < NT; s++) begin
+    int len;
+    len = 0;
+    while (s + len < NT && !split[s + len] && even_side[s + len] == even_side[s]) len++;
+    if (len > tl) begin
+      tl = len;
+      ts = s;
+    end
+  end
+  dc = ds + (dl - 1) / 2.0;
+  tc = ts + (tl - 1) / 2.0;
+  $$display("  data window taps %0d..%0d (centre %0.1f), track window taps %0d..%0d (centre %0.1f)",
+            ds, ds + dl - 1, dc, ts, ts + tl - 1, tc);
+  if (dl == 0 || tl == 0) $$fatal(1, "no window");
+  if (tc - dc > 2.0 || dc - tc > 2.0) $$fatal(1, "track's window is not centred on the data lanes'");
+  if (tl - dl > 3 || dl - tl > 3) $$fatal(1, "track's window is not as wide as the data lanes'");
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = BringupMeasurementDriver.widestRun
+  )
+}
+
+/** Duty cycle and its split between the two dies, as bring-up software can
+  * measure it with today's hardware: the partner sends a clock on track
+  * (`txTrackClk`, one UI high, one low), and this die counts its ones and the
+  * ones its rising-edge sampler takes. Sweeping the partner's forwarded clock
+  * (every global delay tap; at 16 GT/s the line spans 0.8 of the clock's
+  * period, and undivided the coarse phase doesn't move it), each sampler reads
+  * ones in a window as wide as track's high UI, so:
+  *
+  *   - with `g1` the gap from the rising-edge sampler's window to the
+  *     falling-edge one's and `g2` the gap back, in increasing delay and
+  *     negative where they overlap, track's high UI takes 1/2 - (g1 + g2) / 2T
+  *     of the clock period T (the TX's duty cycle), and the receiver samples on
+  *     its falling edge 1/2 + (g2 - g1) / 2T of a period after its rising one
+  *     (its duty cycle);
+  *   - inverting the forwarded clock flips the part of the receiver's error the
+  *     forwarded clock brings and keeps the part the RX tiles add.
+  *
+  * No framing and no pattern check is involved, so the method holds near the
+  * eye's edges, where valid misframes a run.
+  *
+  * The bench injects `txErrPct` into die A's data, valid and track TX tiles'
+  * correctors, `clkErrPct` into its forwarded clock lanes', and `rxErrPct` into
+  * die B's data, valid and track RX tiles' (`dcc.v` with `DCC_SHAPE`, where the
+  * corrector's output takes its duty cycle): three different errors, so the
+  * check tells them apart, each by sign as well as size. It sweeps with the
+  * errors in, again with the forwarded clock inverted, and again after
+  * calibrating die A's TX correctors, then die B's RX ones. In that order: an
+  * RX corrector takes the forwarded clock as it arrives, so calibrated first it
+  * locks in the clock lanes' error and over-corrects once die A fixes them.
+  * Every point prints `duty <tag> <coarse> <tap> <ones> <zeros> <even> <data
+  * clean>`; [[DutyCycle]] reads them back.
+  */
+class DutyCycleTestDriver(
+    r: BringupRate,
+    txErrPct: Double,
+    clkErrPct: Double,
+    rxErrPct: Double,
+    packets: Int = 16
+) extends TwoDieTestDriver {
+  require(r.div == 0)
+  override def desiredName: String = s"DutyCycle_${r.name}"
+  override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
+  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def timeoutCycles: Int = BathtubTestDriver.timeoutCycles
+
+  private val numLanes = UcieTLParams().numLanes
+  private def dcc(die: String, tile: String) =
+    s"TwoDieSimTop.harness.die${die}_ucieTL.phy.$tile.verilogBlackBox.u_dcc"
+  // The TX tiles: data, valid and track; then both forwarded clock lanes
+  private val txTiles =
+    (0 until numLanes + 2).map(l => dcc("A", Phy.laneName("tx", l, numLanes)))
+  private val clkTiles =
+    (numLanes + 2 until numLanes + 4).map(l =>
+      dcc("A", Phy.laneName("tx", l, numLanes))
+    )
+  // The RX tiles that sample: data, valid and track (the P clock lane's
+  // corrector is on its own deserializer, not on the clock it taps)
+  private val rxTiles =
+    (0 until Phy.numRxDataLanes(numLanes)).map(l =>
+      dcc("B", Phy.laneName("rx", l, numLanes))
+    )
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : duty
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(${r.src}, ${r.div});
+    dieB.bm_set_rate(${r.src}, ${r.div});
+  join
+  `WRITE_UCIE(dieA.regDrv, `TX_TRACK_WORD, `DEFAULT_TRACK);
+  `WRITE_UCIE(dieA.regDrv, `TX_TRACK_CLK, 64'h1);
+${txTiles.map(t => s"  $t.duty_err = $txErrPct;").mkString("\n")}
+${clkTiles.map(t => s"  $t.duty_err = $clkErrPct;").mkString("\n")}
+${rxTiles.map(t => s"  $t.duty_err = $rxErrPct;").mkString("\n")}
+  $$display("== duty at ${r.name}: %0.2f%% injected into die A's data TX tiles, %0.2f%% into its clock lanes, %0.2f%% into die B's RX tiles", $txErrPct, $clkErrPct, $rxErrPct);
+  sweep("injected");
+  invert_fwd_clk(1);
+  sweep("inverted");
+  invert_fwd_clk(0);
+  calibrate();
+  sweep("calibrated");
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = s"""
+// Die A's forwarded clock over every global delay tap, a short LFSR run A to
+// B at each, with die B's track counts.
+task automatic sweep(input string tag);
+  longint ones, zeros, even;
+  bit clean;
+  dieA.set_tx_phase(0);
+  for (int t = 0; t < 64; t++) begin
+    dieA.set_global_delay(t);
+    dieB.rx_arm_lfsr($packets);
+    `WRITE_UCIE(dieB.regDrv, `TRACK_CNT_RST, 64'h1);
+    dieA.tx_send_lfsr($packets);
+    dieB.rx_wait_packets($packets);
+    dieB.bm_min_clean($packets, clean);
+    dieB.bm_track(ones, zeros, even);
+    $$display("duty %s 0 %0d %0d %0d %0d %0d", tag, t, ones, zeros, even, clean);
+  end
+endtask
+
+// Die A's forwarded clock inverted (or back), with die B's RX clock gated
+// while it changes (bring-up guide 1.5).
+task automatic invert_fwd_clk(input bit on);
+  dieB.set_rx_clk_en(0);
+  `WRITE_UCIE(dieA.regDrv, `TX_CLK_P, on ? `DEFAULT_CLK_N : `DEFAULT_CLK_P);
+  `WRITE_UCIE(dieA.regDrv, `TX_CLK_N, on ? `DEFAULT_CLK_P : `DEFAULT_CLK_N);
+  dieB.set_rx_clk_en(1);
+endtask
+
+// Calibrates die A's TX correctors (every PHY TX lane, the forwarded clock
+// lanes' included), then die B's RX ones (data, valid, track and the P clock
+// lane): each lane's controller from mode 0 to mode 1 (calibrate, then hold),
+// waiting until none is calibrating. The band written is its reset value, 2
+// (the 8 GHz band, this test's), so only the mode changes with the clocks
+// running. Prints the codes the track lanes hold.
+task automatic calibrate();
+  reg [63:0] v;
+  bit busy;
+  for (int l = 0; l < ${numLanes + 4}; l++)
+    `WRITE_UCIE(dieA.regDrv, `TX_DCC + l * `TX_DCC_WIDTH,
+                (`DCC_MODE_HOLD << `DCC_CTL_MODE_LSB) | (64'd2 << `DCC_CTL_BAND_LSB));
+  do begin
+    #1000000;
+    busy = 0;
+    for (int l = 0; l < ${numLanes + 4}; l++) begin
+      `READ_UCIE(dieA.regDrv, `TX_DCC_STATUS + l * `TX_DCC_STATUS_WIDTH, v);
+      if (v[`DCC_STATUS_CALIBRATING_LSB]) busy = 1;
+    end
+  end while (busy);
+  for (int l = 0; l < ${numLanes + 3}; l++)
+    `WRITE_UCIE(dieB.regDrv, `RX_DCC + l * `RX_DCC_WIDTH,
+                (`DCC_MODE_HOLD << `DCC_CTL_MODE_LSB) | (64'd2 << `DCC_CTL_BAND_LSB));
+  do begin
+    #1000000;
+    busy = 0;
+    for (int l = 0; l < ${numLanes + 3}; l++) begin
+      `READ_UCIE(dieB.regDrv, `RX_DCC_STATUS + l * `RX_DCC_STATUS_WIDTH, v);
+      if (v[`DCC_STATUS_CALIBRATING_LSB]) busy = 1;
+    end
+  end while (busy);
+  `READ_UCIE(dieA.regDrv, `TX_DCC_STATUS + ${numLanes + 1} * `TX_DCC_STATUS_WIDTH, v);
+  $$display("  calibrated: die A TX track status %h", v);
+  `READ_UCIE(dieB.regDrv, `RX_DCC_STATUS + ${numLanes + 1} * `RX_DCC_STATUS_WIDTH, v);
+  $$display("  calibrated: die B RX track status %h", v);
+endtask
+"""
+  )
+}
+
+/** The off-chip half of the duty measurement: reads `DutyCycleTestDriver`'s
+  * sweep lines and finds the two gaps between the samplers' windows.
+  */
+object DutyCycle {
+  case class Point(
+      tag: String,
+      coarse: Int,
+      tap: Int,
+      ones: Long,
+      zeros: Long,
+      even: Long,
+      clean: Boolean
+  ) {
+    def half: Double = (ones + zeros) / 2.0
+    // Fraction of each sampler's samples that read one
+    def rise: Double = even / half
+    def fall: Double = (ones - even) / half
+  }
+
+  def parse(log: os.Path): Seq[Point] = {
+    val re = """duty (\S+) (\d+) (\d+) (\d+) (\d+) (\d+) ([01])""".r.unanchored
+    os.read.lines(log).collect { case re(tag, c, t, o, z, e, k) =>
+      Point(tag, c.toInt, t.toInt, o.toLong, z.toLong, e.toLong, k == "1")
+    }
+  }
+
+  /** One sampler's edges in one coarse sweep, in ps of forwarded clock delay,
+    * rising (true) or falling: with hysteresis, from the last point under 0.1
+    * to the first over 0.9 (or back), placed where the area under `f` puts its
+    * half-way point. The sampler's aperture makes `f` wobble about one half at
+    * a transition, so plain crossings would find several.
+    */
+  def crossings(
+      pts: Seq[Point],
+      f: Point => Double,
+      r: BringupRate
+  ): Seq[(Double, Boolean)] =
+    pts.groupBy(_.coarse).toSeq.flatMap { case (c, ps) =>
+      val s = ps.sortBy(_.tap).toIndexedSeq
+      var state: Option[Boolean] = None
+      var last = 0
+      val out = Seq.newBuilder[(Double, Boolean)]
+      for (i <- s.indices) {
+        val v = f(s(i))
+        val now =
+          if (v > 0.9) Some(true) else if (v < 0.1) Some(false) else None
+        now.foreach { high =>
+          if (state.exists(_ != high)) {
+            val pos = s(last).tap + (last + 1 to i).map { k =>
+              val m = (f(s(k - 1)) + f(s(k))) / 2
+              (if (high) 1 - m else m) * (s(k).tap - s(k - 1).tap)
+            }.sum
+            out += ((r.delayPs(c, 0) + pos * BringupRate.tapPs, high))
+          }
+          state = now
+          last = i
+        }
+      }
+      out.result()
+    }
+
+  /** The signed gaps, ps: g1 from the rising-edge sampler's window ending to
+    * the falling-edge one's starting, g2 the other way round; each averaged
+    * over every place a sweep sees it.
+    */
+  def gaps(pts: Seq[Point], r: BringupRate): (Double, Double) = {
+    val rise = crossings(pts, _.rise, r)
+    val fall = crossings(pts, _.fall, r)
+    val period = 2 * r.uiPs
+    def near(x: Double, ys: Seq[Double]): Option[Double] =
+      ys.map(_ - x)
+        .filter(d => math.abs(d) < period / 4)
+        .sortBy(math.abs)
+        .headOption
+    val g1 =
+      rise.filter(!_._2).flatMap(x => near(x._1, fall.filter(_._2).map(_._1)))
+    val g2 =
+      fall.filter(!_._2).flatMap(x => near(x._1, rise.filter(_._2).map(_._1)))
+    require(g1.nonEmpty && g2.nonEmpty, "a sweep did not see both gaps")
+    (g1.sum / g1.length, g2.sum / g2.length)
+  }
+
+  /** The widest run of taps where every data lane read clean, coarse phase 0.
+    */
+  def dataWindow(pts: Seq[Point]): Int = {
+    val c = pts.filter(_.coarse == 0).sortBy(_.tap).map(_.clean)
+    c.foldLeft((0, 0)) { case ((best, run), k) =>
+      val n = if (k) run + 1 else 0
+      (math.max(best, n), n)
+    }._1
+  }
+}
+
+/** The misstart and slip screen (bring-up guide, step 8) between two dies, A to
+  * B at 16 GT/s, against the faults it is for. Each screen runs an LFSR
+  * normally and once auto-seeded, and sorts every data lane with the generated
+  * `screen_class`; the testbench stands in for the lab host that sequences the
+  * two dies.
+  *
+  *   - After bring-up every lane screens clean.
+  *   - A misstart: one of die A's TX tiles has its `RESET` pulsed through the
+  *     raw override while the clock runs, so its divider restarts out of step
+  *     with the rest. The fault must show (that lane half wrong) before
+  *     anything else is checked. The screen must flag that lane alone, as
+  *     slipped or misstarted, clean auto-seeded; `reset_dividers` on both dies,
+  *     with the link's clocks stopped, must clear it.
+  *   - A flaky valid lane: glitches shorter than a UI on die B's received valid
+  *     throughout the runs. At the reset `rxValidStartThreshold` (1, the first
+  *     set bit) the screen must fail (it did: an auto-seeded run scored none of
+  *     its packets, for a reason not established); at 4, the valid waveform's
+  *     first run, every lane must screen clean.
+  *   - A dead valid lane: die B's received valid held low. No run frames (no
+  *     packet arrives); software moves the framing waveform onto a data lane
+  *     (`txValidLaneSel`, `rxValidLaneSel`), and every other data lane screens
+  *     clean.
+  */
+class MisstartTestDriver(
+    r: BringupRate,
+    faultLane: Int = 5,
+    validOnLane: Int = 15,
+    packets: Int = 64
+) extends TwoDieTestDriver {
+  require(r.div == 0)
+  override def desiredName: String = s"Misstart_${r.name}"
+  override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
+  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def timeoutCycles: Int = BathtubTestDriver.timeoutCycles
+  private val numLanes = UcieTLParams().numLanes
+  private val rxValid = "TwoDieSimTop.harness.channelAtoB.rxValid"
+  private val faultValid = "TwoDieSimTop.harness.channelAtoB.faultValid"
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : misstart
+  localparam int NT = 16;
+  bit clean[NT];
+  int start, len, bad, lane, cls, tries;
+  bit present;
+
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(${r.src}, ${r.div});
+    dieB.bm_set_rate(${r.src}, ${r.div});
+  join
+  // A's forwarded clock centred in the A to B eye: every 4th tap
+  dieA.set_tx_phase(0);
+  for (int k = 0; k < NT; k++) begin
+    dieA.set_global_delay(4 * k);
+    dieB.rx_arm_lfsr($packets);
+    dieA.tx_send_lfsr($packets);
+    dieB.rx_wait_packets($packets);
+    dieB.bm_min_clean($packets, clean[k]);
+  end
+  bm_widest_run(clean, NT, 0, start, len);
+  if (len < 3) $$fatal(1, "no clean window to centre in");
+  dieA.set_global_delay(4 * (start + len / 2));
+  $$display("  centred at tap %0d (clean taps %0d..%0d)", 4 * (start + len / 2), 4 * start, 4 * (start + len - 1));
+
+  // 1. Baseline
+  screen("baseline", -1, bad, lane, cls);
+  if (bad != 0) $$fatal(1, "%0d lanes fail the screen after bring-up", bad);
+
+  // 2. A misstart on die A's TX lane $faultLane
+  present = 0;
+  for (tries = 0; tries < 4 && !present; tries++) pulse_tile_reset($faultLane, present);
+  if (!present) $$fatal(1, "pulsing TX lane $faultLane's tile reset never put it out of step: no fault to screen for");
+  $$display("  misstart present after %0d pulses", tries);
+  screen("misstart", -1, bad, lane, cls);
+  if (bad != 1 || lane != $faultLane || (cls != `SCREEN_SLIPPED && cls != `SCREEN_MISSTART))
+    $$fatal(1, "the screen flagged %0d lanes (last lane %0d, class %0d), not lane $faultLane alone as slipped or misstarted", bad, lane, cls);
+  realign();
+  screen("after reset_dividers", -1, bad, lane, cls);
+  if (bad != 0) $$fatal(1, "%0d lanes still fail the screen after reset_dividers", bad);
+
+  // 3. A flaky valid lane: sub-UI glitches throughout
+  // Through the channel's valid fault, so each glitch ends with valid as sent
+  fork : glitches
+    forever begin
+      #997;
+      force $faultValid = 1'b1;
+      #23;
+      release $faultValid;
+    end
+  join_none
+  screen("glitching valid, threshold 1", -1, bad, lane, cls);
+  if (bad == 0) $$fatal(1, "sub-UI glitches on valid left the screen clean at a start threshold of 1");
+  `WRITE_UCIE(dieB.regDrv, `RX_VALID_START_THRESHOLD, 64'd4);
+  screen("glitching valid, threshold 4", -1, bad, lane, cls);
+  disable glitches;
+  release $faultValid;
+  if (bad != 0) $$fatal(1, "%0d lanes fail the screen with sub-UI glitches on valid at a start threshold of 4", bad);
+
+  // 4. A dead valid lane, then the framing waveform moved onto data lane $validOnLane
+  force $rxValid = 1'b0;
+  screen("dead valid", -1, bad, lane, cls);
+  if (bad != -1) $$fatal(1, "runs framed with valid held low");
+  `WRITE_UCIE(dieA.regDrv, `TX_VALID_LANE_SEL, $validOnLane);
+  `WRITE_UCIE(dieB.regDrv, `RX_VALID_LANE_SEL, $validOnLane);
+  screen("valid on lane $validOnLane", $validOnLane, bad, lane, cls);
+  if (bad != 0) $$fatal(1, "%0d lanes fail the screen with valid moved onto lane $validOnLane", bad);
+  release $rxValid;
+  `WRITE_UCIE(dieA.regDrv, `TX_VALID_LANE_SEL, `DEFAULT_VALID_LANE_SEL);
+  `WRITE_UCIE(dieB.regDrv, `RX_VALID_LANE_SEL, `DEFAULT_VALID_LANE_SEL);
+  $$display("TEST PASSED");
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = BringupMeasurementDriver.widestRun + s"""
+// One LFSR run A to B, auto-seeded at B or not; returns B's packet count with
+// its counters paused (`unpause` after reading them).
+task automatic run(input bit auto, output [63:0] pk);
+  `WRITE_UCIE(dieB.regDrv, `RX_AUTO_SEED, auto);
+  dieB.rx_arm_lfsr($packets);
+  dieA.tx_send_lfsr($packets);
+  dieB.rx_wait_packets($packets);
+  `WRITE_UCIE(dieB.regDrv, `RX_PAUSE_COUNTERS, 64'h1);
+  `READ_UCIE(dieB.regDrv, `RX_PACKETS_RECEIVED, pk);
+endtask
+
+// `reset_dividers` on both dies, with A's TX clock and B's RX clock stopped
+// (bring-up guide 2.5): every divider on the link restarts in step.
+task automatic realign();
+  dieA.set_clk_en(0);
+  dieB.set_rx_clk_en(0);
+  dieA.reset_dividers();
+  dieB.reset_dividers();
+  dieB.set_rx_clk_en(1);
+  dieA.set_clk_en(1);
+endtask
+
+task automatic unpause();
+  `WRITE_UCIE(dieB.regDrv, `RX_PAUSE_COUNTERS, 64'h0);
+  `WRITE_UCIE(dieB.regDrv, `RX_AUTO_SEED, 64'h0);
+endtask
+
+// The screen at B: a normal run, then an auto-seeded one, each data lane but
+// `skip` sorted by `screen_class`. `bad` counts the lanes not clean (the last
+// in `lane`, `cls`), or is -1 if a run scored fewer than its packets.
+task automatic screen(input string tag, input int skip, output int bad, output int lane, output int cls);
+  reg [63:0] pk, nom[$numLanes], ear[$numLanes], lat[$numLanes], au[$numLanes];
+  bad = 0;
+  lane = -1;
+  cls = -1;
+  run(0, pk);
+  for (int l = 0; l < $numLanes; l++) begin
+    `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, nom[l]);
+    `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS_EARLY + l * `RX_BIT_ERRORS_EARLY_WIDTH, ear[l]);
+    `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS_LATE + l * `RX_BIT_ERRORS_LATE_WIDTH, lat[l]);
+  end
+  unpause();
+  if (pk < $packets) begin
+    $$display("  screen %s: %0d of $packets packets, no framing", tag, pk);
+    bad = -1;
+    return;
+  end
+  run(1, pk);
+  for (int l = 0; l < $numLanes; l++)
+    `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, au[l]);
+  unpause();
+  if (pk < $packets) begin
+    $$display("  screen %s: auto-seeded, %0d of $packets packets, no framing", tag, pk);
+    bad = -1;
+    return;
+  end
+  for (int l = 0; l < $numLanes; l++) begin
+    int c;
+    if (l == skip) continue;
+    c = dieB.screen_class($packets, nom[l], ear[l], lat[l], au[l]);
+    $$display("  screen %s: lane %0d nominal %0d early %0d late %0d auto-seeded %0d: class %0d", tag, l, nom[l], ear[l], lat[l], au[l], c);
+    if (c != `SCREEN_CLEAN) begin
+      bad++;
+      lane = l;
+      cls = c;
+    end
+  end
+endtask
+
+// Pulses die A's TX lane `l` tile reset through the raw override with the
+// clock running, then checks the lane: present if a normal run reads it a
+// quarter or more wrong.
+task automatic pulse_tile_reset(input int l, output bit present);
+  reg [63:0] pk, e;
+  // The raw resets released, as the decoded ones are after bring-up
+  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_TX_TILE, 64'h0);
+  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_RX_TILE, 64'h0);
+  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_DIVIDER, 64'h0);
+  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_RX_CLK_GATE, 64'h0);
+  `WRITE_UCIE(dieA.regDrv, `RST_RAW_SEL, 64'h1);
+  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_TX_TILE, 64'h1 << l);
+  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_TX_TILE, 64'h0);
+  `WRITE_UCIE(dieA.regDrv, `RST_RAW_SEL, 64'h0);
+  run(0, pk);
+  `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, e);
+  unpause();
+  present = pk >= $packets && e * 4 >= $packets * 32;
+  $$display("  pulsed TX lane %0d's tile reset: %0d packets, %0d nominal errors on it", l, pk, e);
+endtask
+"""
+  )
+}
+
+/** Valid skewed against the data lanes, A to B at 16 GT/s: what the RX's three
+  * framing counters do when valid is late (a slow valid path, or valid sampled
+  * in the wrong UI) or early. The RX starts recording on valid, so a valid a UI
+  * late frames the run a UI late: the nominal count reads about half the bits
+  * wrong, and the early count (each lane scored a UI earlier) reads the data
+  * clean but for at most one error at the run's edge, where the shifted window
+  * reaches a bit the TX never sent as part of the run (the end for early, the
+  * start for late; about half the lanes each run). A valid a UI early leaves
+  * the late count clean likewise. Measurements score each lane on the least of
+  * the three, so they survive valid a UI off either way; two UI off, nothing
+  * does.
+  *
+  * The bench delays the data bumps by two UI and the valid bump by two UI plus
+  * a skew, swept from -2 to +2 UI in eighths, with the forwarded clock centred
+  * on the data first. Every point prints `vskew` with how many data lanes read
+  * clean in each framing. Then the same with software's whole-UI delays, which
+  * work on silicon: die A's `txUiDelay` on valid (valid a UI late), then on
+  * every data lane (valid a UI early).
+  */
+class ValidSkewTestDriver(r: BringupRate, packets: Int = 32)
+    extends TwoDieTestDriver {
+  require(r.div == 0)
+  override def desiredName: String = s"ValidSkew_${r.name}"
+  override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
+  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def timeoutCycles: Int = BathtubTestDriver.timeoutCycles
+  private val numLanes = UcieTLParams().numLanes
+  private val ch = "TwoDieSimTop.harness.channelAtoB"
+  private val base = 2 * r.uiPs
+  private val eighth = r.uiPs / 8
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : vskew
+  localparam int NT = 16;
+  localparam int NK = 33;
+  bit clean[NT];
+  int start, len;
+  int cn[NK], ce[NK], cl[NK], ca[NK];
+  int n, e, l, a;
+  reg [63:0] pk;
+
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(${r.src}, ${r.div});
+    dieB.bm_set_rate(${r.src}, ${r.div});
+  join
+  $ch.data_extra_ps = $base;
+  $ch.valid_extra_ps = $base;
+  // A's forwarded clock centred in the A to B eye: every 4th tap
+  dieA.set_tx_phase(0);
+  for (int k = 0; k < NT; k++) begin
+    dieA.set_global_delay(4 * k);
+    dieB.rx_arm_lfsr($packets);
+    dieA.tx_send_lfsr($packets);
+    dieB.rx_wait_packets($packets);
+    dieB.bm_min_clean($packets, clean[k]);
+  end
+  bm_widest_run(clean, NT, 0, start, len);
+  if (len < 3) $$fatal(1, "no clean window to centre in");
+  dieA.set_global_delay(4 * (start + len / 2));
+  $$display("  centred at tap %0d (clean taps %0d..%0d)", 4 * (start + len / 2), 4 * start, 4 * (start + len - 1));
+
+  // Valid from 2 UI early to 2 UI late, in eighths
+  for (int k = 0; k < NK; k++) begin
+    $ch.valid_extra_ps = $base + (k - 16) * $eighth;
+    score(cn[k], ce[k], cl[k], ca[k], pk);
+    $$display("vskew %0d/8 UI: %0d packets; data lanes clean nominal %0d, early %0d, late %0d, in some framing %0d of $numLanes",
+              k - 16, pk, cn[k], ce[k], cl[k], ca[k]);
+  end
+  $ch.valid_extra_ps = $base;
+  if (cn[16] != $numLanes) $$fatal(1, "with valid on time only %0d lanes read clean nominally", cn[16]);
+  if (ce[24] != $numLanes || cn[24] != 0)
+    $$fatal(1, "valid a UI late: %0d lanes clean early, %0d nominally; want all early, none nominally", ce[24], cn[24]);
+  if (cl[8] != $numLanes || cn[8] != 0)
+    $$fatal(1, "valid a UI early: %0d lanes clean late, %0d nominally; want all late, none nominally", cl[8], cn[8]);
+  for (int k = 8; k <= 24; k++)
+    if (ca[k] != $numLanes)
+      $$fatal(1, "valid %0d/8 UI off: only %0d lanes clean in some framing", k - 16, ca[k]);
+  if (ca[0] != 0 || ca[32] != 0)
+    $$fatal(1, "valid two UI off: %0d / %0d lanes still clean in some framing", ca[0], ca[32]);
+
+  // The same with software's whole-UI delays
+  `WRITE_UCIE(dieA.regDrv, `TX_UI_DELAY + `VALID_LANE * `TX_UI_DELAY_WIDTH, 64'd1);
+  score(n, e, l, a, pk);
+  $$display("  txUiDelay 1 on valid: data lanes clean nominal %0d, early %0d, late %0d", n, e, l);
+  if (e != $numLanes || n != 0) $$fatal(1, "txUiDelay on valid: want every lane clean early and none nominally");
+  `WRITE_UCIE(dieA.regDrv, `TX_UI_DELAY + `VALID_LANE * `TX_UI_DELAY_WIDTH, 64'd0);
+  for (int i = 0; i < $numLanes; i++)
+    `WRITE_UCIE(dieA.regDrv, `TX_UI_DELAY + i * `TX_UI_DELAY_WIDTH, 64'd1);
+  score(n, e, l, a, pk);
+  $$display("  txUiDelay 1 on every data lane: data lanes clean nominal %0d, early %0d, late %0d", n, e, l);
+  if (l != $numLanes || n != 0) $$fatal(1, "txUiDelay on the data lanes: want every lane clean late and none nominally");
+  for (int i = 0; i < $numLanes; i++)
+    `WRITE_UCIE(dieA.regDrv, `TX_UI_DELAY + i * `TX_UI_DELAY_WIDTH, 64'd0);
+  $$display("TEST PASSED");
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = BringupMeasurementDriver.widestRun + s"""
+// One LFSR run A to B; how many data lanes read clean nominally, early (at
+// most one error), late (likewise), and in at least one of the three (none
+// if the run fell short).
+task automatic score(output int nn, output int ne, output int nl, output int na, output [63:0] pk);
+  reg [63:0] e0, e1, e2;
+  nn = 0;
+  ne = 0;
+  nl = 0;
+  na = 0;
+  dieB.rx_arm_lfsr($packets);
+  dieA.tx_send_lfsr($packets);
+  dieB.rx_wait_packets($packets);
+  `WRITE_UCIE(dieB.regDrv, `RX_PAUSE_COUNTERS, 64'h1);
+  `READ_UCIE(dieB.regDrv, `RX_PACKETS_RECEIVED, pk);
+  for (int i = 0; i < $numLanes; i++) begin
+    `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS + i * `RX_BIT_ERRORS_WIDTH, e0);
+    `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS_EARLY + i * `RX_BIT_ERRORS_EARLY_WIDTH, e1);
+    `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS_LATE + i * `RX_BIT_ERRORS_LATE_WIDTH, e2);
+    // A shifted framing compares one bit a UI past the run, which the TX
+    // didn't send as part of it: at most one error there
+    if (e0 == 0) nn++;
+    if (e1 <= 1) ne++;
+    if (e2 <= 1) nl++;
+    if (e0 == 0 || e1 <= 1 || e2 <= 1) na++;
+  end
+  `WRITE_UCIE(dieB.regDrv, `RX_PAUSE_COUNTERS, 64'h0);
+  if (pk < $packets) begin
+    nn = 0;
+    ne = 0;
+    nl = 0;
+    na = 0;
+  end
+endtask
+"""
+  )
+}
+
+/** Track keeping the data lanes centred through a slow drift of the forwarded
+  * clock's path against the data's (the clock arriving earlier, as a clock tree
+  * speeding up would make it), with today's hardware: software on the receiving
+  * die compares the track lane, sampled a few RX delay taps earlier than the
+  * data lanes, with how it read at calibration, and when the probe shows the
+  * edge coming moves every lane's RX `Dctrl` later. The RX delay lines change
+  * live, without stopping a clock.
+  *
+  * A to B at `r`, centred first; the bench then moves the P clock bump's delay
+  * from `driftPs` down to 0 in `steps` steps, with a burst of LFSR at each.
+  * Without tracking the bursts must see errors (the drift outruns the margin),
+  * with it none.
+  */
+class TrackDriftTestDriver(
+    r: BringupRate,
+    driftPs: Double = 16.0,
+    steps: Int = 32,
+    burst: Int = 128,
+    probeTaps: Int = 10,
+    jitterPs: Double = 0.5
+) extends TwoDieTestDriver {
+  require(r.div == 0)
+  override def desiredName: String = s"TrackDrift_${r.name}"
+  override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
+  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def timeoutCycles: Int = BathtubTestDriver.timeoutCycles
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : track_drift
+  localparam int NT = 64;
+  bit clean[NT];
+  int ds, dl, centre;
+  longint errs_off, errs_on, e;
+
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(${r.src}, ${r.div});
+    dieB.bm_set_rate(${r.src}, ${r.div});
+  join
+  dieA.set_tx_phase(0);
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = $jitterPs;
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = $jitterPs;
+  // The drift's start: the clock path ${driftPs} ps slower than it ends.
+  TwoDieSimTop.harness.channelAtoB.clk_extra_ps = $driftPs;
+  // B's data lanes at the probe's offset, track at 0, so the probe samples
+  // ${probeTaps} taps earlier and every lane can move later.
+  dieB.bm_set_rx_lanes($probeTaps, 0);
+
+  // Centre A's phase on the data lanes, as bring-up does.
+  for (int t = 0; t < NT; t += 2) begin
+    dieA.set_global_delay(t);
+    dieB.rx_arm_lfsr(16);
+    dieA.tx_send_lfsr(16);
+    dieB.rx_wait_packets(16);
+    dieB.bm_min_clean(16, clean[t]);
+    clean[t + 1] = clean[t];
+  end
+  bm_widest_run(clean, NT, 0, ds, dl);
+  if (dl == 0) $$fatal(1, "no clean window");
+  centre = ds + dl / 2;
+  $$display("  A->B clean window taps %0d..%0d; centred at %0d", ds, ds + dl - 1, centre);
+  dieA.set_global_delay(centre);
+  `WRITE_UCIE(dieA.regDrv, `TX_TRACK_WORD, `DEFAULT_TRACK);
+  `WRITE_UCIE(dieA.regDrv, `TX_TRACK_CLK, 64'h1);
+
+  drift(0, errs_off);
+  $$display("  without tracking: %0d bit errors over the drift", errs_off);
+  if (errs_off == 0) $$fatal(1, "the drift never reached an edge: it shows nothing");
+
+  TwoDieSimTop.harness.channelAtoB.clk_extra_ps = $driftPs;
+  dieB.bm_set_rx_lanes($probeTaps, 0);
+  drift(1, errs_on);
+  $$display("  with tracking: %0d bit errors over the drift", errs_on);
+  if (errs_on != 0) $$fatal(1, "tracking did not keep the lanes clean");
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = BringupMeasurementDriver.widestRun + s"""
+// The drift, a burst per step, scored at B (data lanes and valid, least of the
+// framings). With `track`, B's software checks the probe after each burst:
+// with the ones on track's calibration edge reduced by an eighth or more, the
+// probe's samples are reaching a transition, so the data lanes' are within
+// the probe's offset of it, and every lane moves 2 taps later.
+task automatic drift(input bit track, output longint total);
+  longint ones, zeros, even, ref_even, ref_ones, e;
+  int dctrl;
+  bit ref_side;
+  total = 0;
+  dctrl = $probeTaps;
+  // Calibration: the probe's reading at the centred phase
+  burst_once(e);
+  dieB.bm_track(ref_ones, zeros, ref_even);
+  ref_side = ref_even * 2 > ref_ones;
+  $$display("  drift %s tracking: calibration ones %0d, on even UIs %0d", track ? "with" : "without", ref_ones, ref_even);
+  for (int k = 1; k <= $steps; k++) begin
+    TwoDieSimTop.harness.channelAtoB.clk_extra_ps = $driftPs * ($steps - k) / $steps;
+    burst_once(e);
+    total += e;
+    dieB.bm_track(ones, zeros, even);
+    if (track && ((ref_side ? even : ones - even) * 8 < ones * 7) && dctrl + 2 <= 31) begin
+      dctrl += 2;
+      dieB.bm_set_rx_lanes(dctrl, dctrl - $probeTaps);
+    end
+    $$display("  step %0d: clock path +%0.2f ps, %0d errors, track ones %0d (even %0d), data Dctrl %0d",
+              k, TwoDieSimTop.harness.channelAtoB.clk_extra_ps, e, ones, even, dctrl);
+  end
+endtask
+
+// One burst A to B; its bit errors over the data lanes and valid, each the
+// least of its three framings.
+task automatic burst_once(output longint e);
+  dieB.rx_arm_lfsr($burst);
+  `WRITE_UCIE(dieB.regDrv, `TRACK_CNT_RST, 64'h1);
+  dieA.tx_send_lfsr($burst);
+  dieB.rx_wait_packets($burst);
+  dieB.bm_min_errors($burst, e);
+endtask
+"""
+  )
+}
+
+/** The two-dimensional eye, phase by receiver threshold, as bring-up software
+  * measures it: the global delay line across the UI (16 GT/s off the bypass
+  * pin, the line spanning 1.6 UI) against every lane's `VREF` across its code
+  * range, a short LFSR run at each point, scored per lane on the least of its
+  * three framings. Needs the analog models: the behavioral RX tile ignores
+  * `VREF`; `models/eye` slices against it, behind a driver with finite slew, so
+  * the eye has a height as well as a width. One die, looped back.
+  *
+  * Prints one `eye2d <tap> <code> <errors> <packets>` line per point (the
+  * figure's data) and the map, and checks that the eye is bounded on all four
+  * sides within the knobs' ranges: no clean point at the lowest or highest
+  * code, and a closed column on each side of the eye, the widest run of columns
+  * with a clean point (the line spans more than a UI, so the edges of the
+  * neighbouring eyes can show at its ends). It also checks the `VREF` software
+  * leaves: `setup_ucie` terminates every lane, so it must leave
+  * `rxVrefTerminated`, and in the tallest column that code must read clean,
+  * inside the clean codes, within a grid step of their middle.
+  *
+  * The codes step out from that middle and skip it. The models have no noise,
+  * so with the threshold at the swing's middle rising and falling edges cross
+  * it together: a sample on an edge reads the neighbouring bit every time,
+  * which the framing check accepts, and that row never closes. Rows a few codes
+  * off it close only within a tap or two of the edge. On the bench, noise
+  * closes them; sweep through the middle there. The middle is still measured,
+  * by the default `VREF` run.
+  *
+  * Every lane the grid does not sweep keeps what `setup_ucie` left, the P clock
+  * lane included. Its `VREF` shapes the received clock: off the middle of the
+  * clock's swing its duty cycle skews (on these models 51% at 80, 41% at 128),
+  * the two samplers in each lane sample unevenly spaced, and the eye narrows.
+  * With the clock lane at 128, tap 12 fails at the codes off the middle;
+  * centred, the eye runs from tap 12 to 40, between closed columns at 8 and 44.
+  * A grid every 12 taps misses the closed columns on the early side, so the
+  * taps are every 4.
+  *
+  * The forwarded clock runs only while a point's run does: gated while the
+  * `VREF` codes go in and the counters come out. On the bench it can stay on;
+  * here it saves most of the time, because the clock toggling through the
+  * analog models is most of the simulator's work. Gating once a column instead
+  * gives the same grid, point for point.
+  */
+class Eye2DTestDriver(
+    tapStep: Int = 4,
+    codeStep: Int = 40,
+    packets: Int = 8
+) extends SVTestDriver {
+  private val taps = (0 until 64 by tapStep)
+  private val mid = Codegen.rxVrefTerminated.toInt
+  private val codes = (mid % codeStep to 255 by codeStep).filterNot(_ == mid)
+  setStimulus(
+    "Eye2DTestDriver",
+    s"""
+begin : eye2d
+  localparam int NT = ${taps.length};
+  localparam int NC = ${codes.length};
+  int taps[NT] = ${taps.mkString("'{", ", ", "}")};
+  int codes[NC] = ${codes.mkString("'{", ", ", "}")};
+  bit open_pt[NC][NT];
+  int height[NT];
+  int best_t, best_h, lo, hi, c_lo, c_hi;
+  int run_s, run_l, s, d, db;
+  longint e, pk;
+  reg [63:0] v;
+  string row;
+
+  setup_ucie();
+  seed_lfsrs();
+  // Terminated by setup_ucie, so VREF moved with it
+  for (int l = 0; l < `TRAIN_DATA_LANES; l++) begin
+    `READ_UCIE(regDrv, `RXCTL + l * `RXCTL_WIDTH + `RXCTL_VREF_OFS, v);
+    if (v != `RX_VREF_TERMINATED)
+      $$fatal(1, "lane %0d: VREF %0d after setup_ucie, not %0d", l, v, `RX_VREF_TERMINATED);
+  end
+  set_main_clk(3, 0);
+  set_tx_phase(0);
+  set_clk_en(0);
+  for (int ti = 0; ti < NT; ti++) begin
+    set_global_delay(taps[ti]);
+    for (int ci = 0; ci < NC; ci++) begin
+      for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_rx_vref(l, codes[ci]);
+      set_clk_en(1);
+      run_lfsr($packets);
+      set_clk_en(0);
+      min_errors(e, pk);
+      open_pt[ci][ti] = e == 0 && pk >= $packets;
+      $$display("eye2d %0d %0d %0d %0d", taps[ti], codes[ci], e, pk);
+    end
+  end
+  for (int ci = NC - 1; ci >= 0; ci--) begin
+    row = "";
+    for (int ti = 0; ti < NT; ti++) row = {row, open_pt[ci][ti] ? "#" : "."};
+    $$display("  VREF %3d: %s", codes[ci], row);
+  end
+  for (int ti = 0; ti < NT; ti++) begin
+    height[ti] = 0;
+    for (int ci = 0; ci < NC; ci++) if (open_pt[ci][ti]) height[ti]++;
+  end
+  for (int ti = 0; ti < NT; ti++)
+    if (open_pt[0][ti] || open_pt[NC - 1][ti])
+      $$fatal(1, "the eye is open at an extreme VREF code: the code range does not reach above and below it");
+  // The eye: the widest run of columns with a clean point. The line spans more
+  // than a UI, so the edges of the neighbouring eyes can show at its ends.
+  run_s = 0;
+  run_l = 0;
+  s = 0;
+  for (int ti = 0; ti <= NT; ti++) begin
+    if (ti < NT && height[ti] > 0) begin
+      if (ti == 0 || height[ti - 1] == 0) s = ti;
+    end else if (ti > 0 && height[ti - 1] > 0 && ti - s > run_l) begin
+      run_s = s;
+      run_l = ti - s;
+    end
+  end
+  if (run_l == 0) $$fatal(1, "no point of the sweep is open");
+  // Closed columns either side of it, inside the sweep
+  lo = run_s - 1;
+  hi = run_s + run_l;
+  if (lo < 0 || hi >= NT)
+    $$fatal(1, "the eye, taps %0d to %0d, stays open to an end of the phase sweep",
+            taps[run_s], taps[run_s + run_l - 1]);
+  // Its tallest column, the one nearest its middle if several tie
+  best_t = run_s;
+  best_h = 0;
+  for (int ti = run_s; ti < run_s + run_l; ti++) begin
+    d = 2 * ti - (2 * run_s + run_l - 1);
+    if (d < 0) d = -d;
+    db = 2 * best_t - (2 * run_s + run_l - 1);
+    if (db < 0) db = -db;
+    if (height[ti] > best_h || (height[ti] == best_h && d < db)) begin
+      best_h = height[ti];
+      best_t = ti;
+    end
+  end
+  if (best_h == NC) $$fatal(1, "the eye is open at every VREF code at tap %0d", taps[best_t]);
+  $$display("  the eye: taps %0d to %0d, closed at taps %0d and %0d; tallest column at tap %0d, %0d of %0d codes open",
+            taps[run_s], taps[run_s + run_l - 1], taps[lo], taps[hi], taps[best_t], best_h, NC);
+  // The default VREF in that column: the clean grid codes around it, and a
+  // run at the default itself
+  c_lo = -1;
+  for (int ci = 0; ci < NC; ci++) if (codes[ci] <= `RX_VREF_TERMINATED) c_lo = ci;
+  c_hi = c_lo;
+  if (c_lo < 0 || !open_pt[c_lo][best_t])
+    $$fatal(1, "no clean code at or below the default VREF %0d at tap %0d", `RX_VREF_TERMINATED, taps[best_t]);
+  while (c_lo > 0 && open_pt[c_lo - 1][best_t]) c_lo--;
+  while (c_hi < NC - 1 && open_pt[c_hi + 1][best_t]) c_hi++;
+  if (codes[c_hi] <= `RX_VREF_TERMINATED)
+    $$fatal(1, "no clean code above the default VREF %0d at tap %0d", `RX_VREF_TERMINATED, taps[best_t]);
+  set_global_delay(taps[best_t]);
+  for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_rx_vref(l, `RX_VREF_TERMINATED);
+  set_clk_en(1);
+  run_lfsr($packets);
+  set_clk_en(0);
+  min_errors(e, pk);
+  $$display("eye2d %0d %0d %0d %0d", taps[best_t], `RX_VREF_TERMINATED, e, pk);
+  $$display("  default VREF %0d at tap %0d: %0d errors; clean from code %0d to %0d there, middle %0d",
+            `RX_VREF_TERMINATED, taps[best_t], e, codes[c_lo], codes[c_hi], (codes[c_lo] + codes[c_hi]) / 2);
+  if (e != 0 || pk < $packets)
+    $$fatal(1, "the default VREF reads %0d errors in %0d packets at the eye's tallest column", e, pk);
+  if (2 * `RX_VREF_TERMINATED > codes[c_lo] + codes[c_hi] + 2 * $codeStep ||
+      2 * `RX_VREF_TERMINATED + 2 * $codeStep < codes[c_lo] + codes[c_hi])
+    $$fatal(1, "the default VREF is more than a grid step from the clean codes' middle");
+  $$display("TEST PASSED");
+end
+""".trim,
+    moduleItems = """
+// The last run's errors over the data lanes, each the least of its three
+// framings, and the packets received.
+task automatic min_errors(output longint total, output longint pk);
+  reg [63:0] p, e0, e1, e2;
+  total = 0;
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h1);
+  `READ_UCIE(regDrv, `RX_PACKETS_RECEIVED, p);
+  pk = p;
+  for (int l = 0; l < `TRAIN_DATA_LANES; l++) begin
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, e0);
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS_EARLY + l * `RX_BIT_ERRORS_EARLY_WIDTH, e1);
+    `READ_UCIE(regDrv, `RX_BIT_ERRORS_LATE + l * `RX_BIT_ERRORS_LATE_WIDTH, e2);
+    if (e1 < e0) e0 = e1;
+    if (e2 < e0) e0 = e2;
+    total += e0;
+  end
+  `WRITE_UCIE(regDrv, `RX_PAUSE_COUNTERS, 64'h0);
+endtask
+"""
+  )
+}
+
+object BathtubTestDriver {
+  val timeoutCycles: Int = 4000000
+}
+
+/** The off-chip half of the bathtub: reads the counts `rx_report_errors`
+  * printed, and fits each wall with the dual-Dirac model.
+  *
+  * A lane's error ratio at sampling position x near a wall is rho Q(d / sigma),
+  * where d is the distance from the wall's mean position, sigma the random
+  * jitter seen by the samples, and rho the data's transition density (1/2 for
+  * the LFSR: only a transition can be sampled wrong). So q = Qinv(BER / rho) is
+  * linear in x, with slope 1 / sigma, and the eye at a target error ratio is
+  * the distance between the walls' means less (sigma_left + sigma_right)
+  * Qinv(target / rho).
+  */
+object Bathtub {
+  val rho = 0.5
+  val serdesRatio = 32
+
+  /** One run's counts on one lane. */
+  case class Count(tag: Int, lane: Int, bits: Long, errors: Long)
+
+  /** Every count in the last run's log, from `rx_report` / `rx_lane` lines. */
+  def parse(log: os.Path): Seq[Count] = {
+    val lines = os.read.lines(log)
+    val last =
+      lines.lastIndexWhere(_.contains("Elaborating the design hierarchy"))
+    val packets = scala.collection.mutable.Map[Int, Long]()
+    val out = Seq.newBuilder[Count]
+    for (l <- lines.drop(math.max(last, 0))) {
+      val w = l.trim.split("\\s+")
+      val i = w.indexOf("rx_report")
+      if (i >= 0 && w.length >= i + 4) packets(w(i + 1).toInt) = w(i + 2).toLong
+      val k = w.indexOf("rx_lane")
+      if (k >= 0 && w.length >= k + 6) {
+        val tag = w(k + 1).toInt
+        val errs = Seq(w(k + 3), w(k + 4), w(k + 5)).map(_.toLong).min
+        out += Count(
+          tag,
+          w(k + 2).toInt,
+          packets.getOrElse(tag, 0L) * serdesRatio,
+          errs
+        )
+      }
+    }
+    out.result()
+  }
+
+  /** The standard normal's inverse upper tail: Qinv(p) for 0 < p < 1. */
+  def qinv(p: Double): Double = {
+    // Acklam's rational approximation of the normal quantile, at 1 - p
+    val a =
+      Seq(-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
+        1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
+    val b = Seq(-5.447609879822406e+01, 1.615858368580409e+02,
+      -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01)
+    val c = Seq(-7.784894002430293e-03, -3.223964580411365e-01,
+      -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00,
+      2.938163982698783e+00)
+    val d = Seq(
+      7.784695709041462e-03,
+      3.224671290700398e-01,
+      2.445134137142996e+00,
+      3.754408661907416e+00
+    )
+    def quantile(u: Double): Double =
+      if (u < 0.02425) {
+        val q = math.sqrt(-2 * math.log(u))
+        (((((c(0) * q + c(1)) * q + c(2)) * q + c(3)) * q + c(4)) * q + c(5)) /
+          ((((d(0) * q + d(1)) * q + d(2)) * q + d(3)) * q + 1)
+      } else if (u > 1 - 0.02425) -quantile(1 - u)
+      else {
+        val q = u - 0.5
+        val r = q * q
+        (((((a(0) * r + a(1)) * r + a(2)) * r + a(3)) * r + a(4)) * r + a(
+          5
+        )) * q /
+          (((((b(0) * r + b(1)) * r + b(2)) * r + b(3)) * r + b(4)) * r + 1)
+      }
+    -quantile(p)
+  }
+
+  /** A wall's fit: mean position and sigma, in ps, and the points used. */
+  case class Wall(muPs: Double, sigmaPs: Double, points: Int)
+
+  /** Least squares of x on q over the wall's tail (0 < BER, and BER / rho at
+    * most `tailMax`, away from the aperture that shapes the wall's middle).
+    * `left`: errors fall as x grows.
+    */
+  def fitWall(
+      pts: Seq[(Double, Long, Long)],
+      left: Boolean,
+      tailMax: Double = 0.25
+  ): Option[Wall] = {
+    val use = pts
+      .filter { case (_, bits, errs) =>
+        errs > 0 && bits > 0 && errs.toDouble / bits / rho <= tailMax
+      }
+      .map { case (x, bits, errs) => (x, qinv(errs.toDouble / bits / rho)) }
+    if (use.length < 3) None
+    else {
+      // x = mu + sign * sigma * q
+      val n = use.length.toDouble
+      val mq = use.map(_._2).sum / n
+      val mx = use.map(_._1).sum / n
+      val sqq = use.map { case (_, q) => (q - mq) * (q - mq) }.sum
+      val sxq = use.map { case (x, q) => (x - mx) * (q - mq) }.sum
+      val slope = sxq / sqq
+      Some(Wall(mx - slope * mq, math.abs(slope), use.length))
+    }
+  }
+}
+
+object BringupRateTestDriver {
+  val timeoutCycles: Int = 2000000
+}
+
+class BringupMeasurementSpec extends AnyFunSpec {
+  implicit val p: Parameters = Parameters.empty
+
+  /** Runs `driver` for at most `timeoutCycles` chip clock cycles (its own
+    * `timeoutCycles`, which a driver can be read for only while it is built).
+    */
+  def simulate(
+      name: String,
+      driver: => TwoDieTestDriver,
+      defines: Seq[String],
+      timeoutCycles: Long,
+      psij: Boolean = false
+  ): os.Path = {
+    val workDir = Utils.buildRoot / name
+    val probe = workDir / "probe.tcl"
+    os.makeDir.all(workDir)
+    // No waveforms: the runs are long, and a failure is rerun with them.
+    os.write.over(
+      probe,
+      s"""run ${timeoutCycles * 2000 + 1000000}
+         |""".stripMargin
+    )
+    Utils.simulate(
+      new TwoDieSimTop(driver, channelDelayPs = 40.0, psij = psij),
+      Utils.writeXrunSimScriptWith(probe, defines),
+      workDir
+    )
+    workDir
+  }
+
+  /** The duty measurement's checks, each a duty cycle less a half, in % of the
+    * clock period, signed: the TX's (track's high UI) from the gaps between
+    * track's two samplers' windows, normal and with the forwarded clock
+    * inverted; the receiver's (the spacing of its two samplers), normal and
+    * inverted, split into the part that flips with the inversion (the forwarded
+    * clock, from die A's clock lanes) and the part that doesn't (die B's RX
+    * tiles). Each must match what the bench injected to within 1.5 % of the
+    * period (a tap is 1.3 %), and after calibration each must be within that of
+    * 0, with the data lanes' clean window wider than before.
+    */
+  def checkDuty(
+      dir: os.Path,
+      r: BringupRate,
+      txErr: Double,
+      clkErr: Double,
+      rxErr: Double
+  ): Unit = {
+    import DutyCycle._
+    // This run's log: `xrun.out` keeps every run's output
+    val pts = parse(dir / "sim" / "xrun.log")
+    val period = 2 * r.uiPs
+    def errs(tag: String): (Double, Double) = {
+      val (g1, g2) = gaps(pts.filter(_.tag == tag), r)
+      (-(g1 + g2) / 2 / period * 100, (g2 - g1) / 2 / period * 100)
+    }
+    val (txN, rxN) = errs("injected")
+    val (txI, rxI) = errs("inverted")
+    val (txC, rxC) = errs("calibrated")
+    val fwd = (rxN - rxI) / 2
+    val rxTile = (rxN + rxI) / 2
+    val wN = dataWindow(pts.filter(_.tag == "injected"))
+    val wC = dataWindow(pts.filter(_.tag == "calibrated"))
+    println(
+      f"duty: TX $txN%+.2f%% (inverted $txI%+.2f%%), receiver $rxN%+.2f%% (inverted $rxI%+.2f%%): forwarded clock $fwd%+.2f%%, RX tiles $rxTile%+.2f%%"
+    )
+    println(
+      f"duty: after calibration TX $txC%+.2f%%, receiver $rxC%+.2f%%; data window $wN taps before, $wC after"
+    )
+    val tol = 1.5
+    def near(m: Double, want: Double) = math.abs(m - want) <= tol
+    assert(
+      near(txN, txErr) && near(txI, txErr),
+      f"TX $txN%+.2f%% / $txI%+.2f%%, injected $txErr%+.2f%%"
+    )
+    assert(
+      near(fwd, clkErr),
+      f"forwarded clock $fwd%+.2f%%, injected $clkErr%+.2f%% on its lanes"
+    )
+    assert(
+      near(rxTile, rxErr),
+      f"RX tiles $rxTile%+.2f%%, injected $rxErr%+.2f%%"
+    )
+    assert(
+      math.abs(txC) <= tol && math.abs(rxC) <= tol,
+      f"after calibration TX $txC%+.2f%%, receiver $rxC%+.2f%%"
+    )
+    assert(
+      wC > wN,
+      s"the data window did not widen with calibration: $wN taps, then $wC"
+    )
+  }
+
+  /** The bathtub's checks, per direction: both walls fitted on every data lane
+    * (each the flank of a transition's bump of errors that faces the window the
+    * measurement chose), the fitted sigma within 0.75 to 1.5 times the injected
+    * relative jitter (the sampler's aperture widens the tails), the walls'
+    * means a UI apart less the sampler's aperture (give or take 3 ps), and no
+    * error in the long run at the window's middle. Writes `bathtub_<dir>.csv`
+    * (tap, ps, lane, bits, errors) and `fit_<dir>.csv` next to the log, the
+    * data for the bathtub figure.
+    */
+  def checkBathtub(dir: os.Path, r: BringupRate, j: BathtubJitter): Unit = {
+    import Bathtub._
+    // This run's log: `xrun.out` keeps every run's output
+    val log = dir / "sim" / "xrun.log"
+    val counts = parse(log)
+    assert(counts.nonEmpty, "no rx_lane lines in the log")
+    // The windows the measurement software chose: the eye each lane's walls
+    // are fitted around (the line spans more than a UI, so a lane can have
+    // clean runs in more than one).
+    val chosen = {
+      val lines = os.read.lines(log)
+      val l = lines(lines.lastIndexWhere(_.contains("clean windows:")))
+      val t = "taps (\\d+)\\.\\.(\\d+)".r
+        .findAllMatchIn(l)
+        .map(m => (m.group(1).toInt + m.group(2).toInt) / 2)
+        .toSeq
+      Map("AtoB" -> t(0), "BtoA" -> t(1))
+    }
+    val tapPs = BringupRate.tapPs
+    val report = new StringBuilder
+    for ((name, base) <- Seq("AtoB" -> 100000, "BtoA" -> 200000)) {
+      val mine = counts.filter(c => c.tag >= base && c.tag < base + 100000)
+      // Per (tap, lane), passes 1 and 2 pooled
+      val sweep = mine
+        .filter(c => (c.tag - base) < 20000)
+        .groupBy(c => ((c.tag - base) % 10000, c.lane))
+        .map { case ((t, l), cs) =>
+          (t, l, cs.map(_.bits).sum, cs.map(_.errors).sum)
+        }
+        .toSeq
+        .sortBy(x => (x._2, x._1))
+      os.write.over(
+        dir / s"bathtub_$name.csv",
+        "tap,ps,lane,bits,errors\n" + sweep
+          .map { case (t, l, b, e) => f"$t,${t * tapPs}%.2f,$l,$b,$e" }
+          .mkString("\n") + "\n"
+      )
+      val centre = mine.filter(c => (c.tag - base) >= 20000)
+      val centreBits = centre.map(_.bits).sum
+      val centreErrs = centre.map(_.errors).sum
+      val fits = for (lane <- 0 until 16) yield {
+        val pts = sweep
+          .filter(_._2 == lane)
+          .map { case (t, _, b, e) => (t * tapPs, b, e) }
+          .sortBy(_._1)
+        // The clean window: the run of error-free taps around the chosen
+        // window's middle
+        val clean = pts.map(_._3 == 0)
+        val mid = pts.indexWhere(_._1 >= chosen(name) * tapPs - 1e-6)
+        assert(
+          mid >= 0 && clean(mid),
+          s"$name lane $lane: errors at the chosen window's middle"
+        )
+        var a = mid; while (a > 0 && clean(a - 1)) a -= 1
+        var b = mid; while (b < clean.length && clean(b)) b += 1
+        val best = (a, b)
+        val (lo, hi) = (pts(best._1)._1, pts(best._2 - 1)._1)
+        // Valid is sampled on the swept clock too, so the framing follows
+        // the samples into the next UI and each transition shows as a bump
+        // of errors, not a cliff. A wall is the flank of the nearest bump
+        // facing the window: from the bump's peak in.
+        def ber(p: (Double, Long, Long)) = p._3.toDouble / math.max(p._2, 1L)
+        val l = pts.filter(p => p._1 < lo && p._1 > lo - r.uiPs)
+        val rr = pts.filter(p => p._1 > hi && p._1 < hi + r.uiPs)
+        val left =
+          if (l.isEmpty) None
+          else {
+            val peak = l.maxBy(ber)._1
+            fitWall(l.filter(_._1 > peak), left = true)
+          }
+        val right =
+          if (rr.isEmpty) None
+          else {
+            val peak = rr.maxBy(ber)._1
+            fitWall(rr.filter(_._1 < peak), left = false)
+          }
+        (lane, left, right)
+      }
+      report.append(
+        s"$name: ${centreErrs} errors in ${centreBits} bits at the window's middle\n"
+      )
+      val rows = fits.map { case (lane, l, rr) =>
+        val sep = for (a <- l; b <- rr) yield b.muPs - a.muPs
+        val ew12 =
+          for (a <- l; b <- rr; s <- sep)
+            yield s - (a.sigmaPs + b.sigmaPs) * qinv(1e-12 / rho)
+        report.append(
+          f"  lane $lane%2d: left ${l
+              .map(w => f"mu ${w.muPs}%.1f sigma ${w.sigmaPs}%.2f (${w.points})")
+              .getOrElse("none")}, " +
+            f"right ${rr.map(w => f"mu ${w.muPs}%.1f sigma ${w.sigmaPs}%.2f (${w.points})").getOrElse("none")}, " +
+            f"walls ${sep.map(x => f"$x%.1f").getOrElse("-")} ps apart, eye at 1e-12 ${ew12
+                .map(x => f"$x%.1f")
+                .getOrElse("-")} ps\n"
+        )
+        f"$lane,${l.map(_.muPs).getOrElse(Double.NaN)}%.3f,${l.map(_.sigmaPs).getOrElse(Double.NaN)}%.3f," +
+          f"${rr.map(_.muPs).getOrElse(Double.NaN)}%.3f,${rr
+              .map(_.sigmaPs)
+              .getOrElse(Double.NaN)}%.3f,${ew12.getOrElse(Double.NaN)}%.3f"
+      }
+      os.write.over(
+        dir / s"fit_$name.csv",
+        "lane,mu_left,sigma_left,mu_right,sigma_right,eye_1e12\n" + rows
+          .mkString("\n") + "\n"
+      )
+      val sigmas =
+        fits.flatMap { case (_, l, rr) => l.toSeq ++ rr.toSeq }.map(_.sigmaPs)
+      val seps = fits.flatMap { case (_, l, rr) =>
+        for (a <- l; b <- rr) yield b.muPs - a.muPs
+      }
+      def range(xs: Seq[Double], fmt: String) =
+        if (xs.isEmpty) "none"
+        else s"${fmt.format(xs.min)}..${fmt.format(xs.max)}"
+      report.append(
+        f"  $name: ${sigmas.length} walls fitted, sigma ${range(sigmas, "%.2f")} ps (injected ${j.relPs}%.2f), walls ${range(seps, "%.1f")} ps apart (UI ${r.uiPs}%.2f)\n"
+      )
+      println(report.toString)
+      report.clear()
+      assert(
+        sigmas.length == 32,
+        s"$name: only ${sigmas.length} of 32 walls had enough tail points to fit"
+      )
+      // The sampler's aperture (a random decision within a few ps of a
+      // transition) widens the walls' tails beyond the jitter alone, the
+      // more so the smaller the jitter: up to about 45 % at 1.6 ps.
+      assert(
+        sigmas.forall(s => s > 0.75 * j.relPs && s < 1.5 * j.relPs),
+        s"$name: a fitted sigma is outside 0.75..1.5 x the injected ${j.relPs} ps"
+      )
+      assert(
+        seps.forall(x => x > r.uiPs - 9.0 && x < r.uiPs + 3.0),
+        s"$name: the walls' means are not a UI apart, less the aperture"
+      )
+      assert(
+        centreErrs == 0 && centreBits > 0,
+        s"$name: errors at the window's middle"
+      )
+    }
+  }
+
+  describe("Bathtub between two dies under PhyTest") {
+    for (
+      (r, j) <- Seq(
+        BringupRate(0, 0) -> BathtubJitter(1.8, 1.8),
+        BringupRate(2, 0) -> BathtubJitter(1.4, 1.4),
+        BringupRate(1, 0, 104.0) -> BathtubJitter(1.4, 1.4)
+      )
+    )
+      it(
+        s"should measure each lane's BER and double-sided bathtub, and fit its walls, at ${r.name
+            .replace('_', ' ')} using Xcelium"
+      ) {
+        val dir = simulate(
+          s"Bathtub_${r.name}",
+          new BathtubTestDriver(r, j),
+          Seq("RX_APERTURE_RANDOM"),
+          BathtubTestDriver.timeoutCycles
+        )
+        checkBathtub(dir, r, j)
+      }
+  }
+
+  describe("Two-dimensional eye") {
+    it(
+      "should measure the eye in phase and VREF, bounded on every side, using Xcelium with PHY analog models"
+    ) {
+      implicit val includeDefaultModels: Boolean = false
+      Utils.simulate(
+        new SimTop(new Eye2DTestDriver),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "Eye2D_16",
+        amsLevel = Some(AmsLevel.Eye)
+      )
+    }
+  }
+
+  describe("The track lane between two dies under PhyTest") {
+    it(
+      "should find the data lanes' eye from the track lane's counts alone at 16 GT s using Xcelium"
+    ) {
+      simulate(
+        "TrackEdge_16",
+        new TrackEdgeTestDriver(BringupRate(0, 0)),
+        Seq("RX_APERTURE_RANDOM"),
+        BathtubTestDriver.timeoutCycles
+      )
+    }
+    it(
+      "should keep the lanes clean through a clock path drift by re-centring from the track lane at 32 GT s using Xcelium"
+    ) {
+      simulate(
+        "TrackDrift_32",
+        new TrackDriftTestDriver(BringupRate(2, 0)),
+        Seq("RX_APERTURE_RANDOM"),
+        BathtubTestDriver.timeoutCycles
+      )
+    }
+  }
+
+  describe("Misstart and slip screen between two dies under PhyTest") {
+    it(
+      "should flag a misstarted lane, clear it with reset_dividers, ride out a flaky valid lane and recover from a dead one, at 16 GT s using Xcelium"
+    ) {
+      simulate(
+        "Misstart_16",
+        new MisstartTestDriver(BringupRate(0, 0)),
+        Seq(),
+        BathtubTestDriver.timeoutCycles
+      )
+    }
+  }
+
+  describe("Valid skewed against the data between two dies under PhyTest") {
+    it(
+      "should frame a UI early or late with valid a UI off, the early or late counters reading the data clean, and lose it at two UI, at 16 GT s using Xcelium"
+    ) {
+      simulate(
+        "ValidSkew_16",
+        new ValidSkewTestDriver(BringupRate(0, 0)),
+        Seq("RX_APERTURE_RANDOM"),
+        BathtubTestDriver.timeoutCycles
+      )
+    }
+  }
+
+  describe("Duty cycle between two dies under PhyTest") {
+    it(
+      "should measure the TX, forwarded clock and RX duty errors from the track lane, and see calibration remove them, at 16 GT s using Xcelium"
+    ) {
+      val r = BringupRate(0, 0)
+      val (txErr, clkErr, rxErr) = (-6.0, 3.0, -4.0)
+      val dir = simulate(
+        "DutyCycle_16",
+        new DutyCycleTestDriver(r, txErr, clkErr, rxErr),
+        Seq("DCC_SHAPE", "RX_APERTURE_RANDOM"),
+        BathtubTestDriver.timeoutCycles
+      )
+      checkDuty(dir, r, txErr, clkErr, rxErr)
+    }
+  }
+
+  describe("Bring-up between two dies under PhyTest") {
+    for (r <- BringupRate.all)
+      it(
+        s"should centre the forwarded clock, then carry a manual pattern and a clean BER run on every lane at ${r.name
+            .replace('_', ' ')} using Xcelium"
+      ) {
+        // The sweep samples on the data edges on purpose: random bits there,
+        // as on silicon. The centred runs' margin is checked, not assumed.
+        simulate(
+          s"BringupRate_${r.name}",
+          new BringupRateTestDriver(r),
+          Seq("RX_APERTURE_RANDOM"),
+          BringupRateTestDriver.timeoutCycles
+        )
+      }
+  }
+
+  describe(
+    "Bring-up between two dies with the PSIJ tracker on RX data lane 4 under PhyTest"
+  ) {
+    // As a link with the tracker ships: the tracker's tile in place of lane
+    // 4's, its code following the lane's `Dctrl` count (0) once the RX clock
+    // runs. The same run as above, so lane 4 must come out like the rest.
+    for (r <- Seq(BringupRate(0, 0), BringupRate(2, 0)))
+      it(
+        s"should centre the forwarded clock, then carry a manual pattern and a clean BER run on every lane, the tracker's included, at ${r.name
+            .replace('_', ' ')} using Xcelium"
+      ) {
+        simulate(
+          s"BringupRate_psij_${r.name}",
+          new BringupRateTestDriver(r),
+          Seq("RX_APERTURE_RANDOM"),
+          BringupRateTestDriver.timeoutCycles,
+          psij = true
+        )
+      }
+  }
+}

@@ -51,10 +51,9 @@ class UcieProtocolRegs(params: UcieTLParams, beatBytes: Int)(implicit
 }
 
 object UcieProtocolRegs {
-  val offset =
-    0x11000 // Above UcieTLParams.address, next to the clock registers
+  val offset = 0x12000 // Above the clock and analog registers
   val regionSize = 0x1000
   def protocolOffset(i: Int): Int =
-    0x12000 + i * 0x1000 // Protocol i's own registers
+    0x13000 + i * 0x1000 // Protocol i's own registers
   def selBits(params: UcieTLParams): Int = log2Up(params.protocols.size)
 }

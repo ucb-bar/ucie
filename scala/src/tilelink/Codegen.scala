@@ -49,6 +49,17 @@ import edu.berkeley.cs.uciedigital.logphy.LogPhyTrainerParams
   */
 trait Formatter {
   def formatFn(name: String, body: String, args: Seq[Arg] = Seq.empty): String
+
+  /** A function of its arguments alone (no register access, so no `base` in C)
+    * returning the 64-bit value `body` leaves in `result`, which `body`
+    * declares. Called as an expression.
+    */
+  def formatPureFn(
+      name: String,
+      body: String,
+      args: Seq[Arg],
+      result: String
+  ): String
   def formatFnCall(name: String, args: Seq[String] = Seq.empty): String
   def formatForLoop(loopVar: String, length: Int, body: String): String
   def formatWhileLoop(condition: String, body: String): String
@@ -59,6 +70,12 @@ trait Formatter {
     */
   def formatBlock(body: String): String
   def formatPrintStmt(msg: String): String
+
+  /** Prints `msg` and then each of `values` (64-bit expressions) in decimal,
+    * space separated, on one line. Measurement helpers report through it, so
+    * software on silicon and a testbench log print the same line.
+    */
+  def formatPrintValues(msg: String, values: Seq[String]): String
 
   /** Declares a 64-bit variable. SystemVerilog takes declarations only at the
     * start of a block, so open one with `formatBlock` and declare first.
@@ -136,6 +153,19 @@ ${Codegen.indent(body)}
 endtask
 """
   }
+  def formatPureFn(
+      name: String,
+      body: String,
+      args: Seq[Arg],
+      result: String
+  ): String =
+    s"""function automatic [63:0] $name(${args
+        .map { case Arg(n, Datatype.Long) => s"input [63:0] $n" }
+        .mkString(", ")});
+${Codegen.indent(body)}
+  return $result;
+endfunction
+"""
   def formatFnCall(name: String, args: Seq[String] = Seq.empty): String = {
     s"$name(${args.mkString(", ")});\n"
   }
@@ -165,6 +195,11 @@ end
   }
   def formatPrintStmt(msg: String): String = {
     s"$$display(\"${Codegen.escapeString(msg)}\");\n"
+  }
+  def formatPrintValues(msg: String, values: Seq[String]): String = {
+    val fmt =
+      (Codegen.escapeString(msg) +: values.map(_ => "%0d")).mkString(" ")
+    s"$$display(\"$fmt\"${values.map(v => s", $v").mkString});\n"
   }
   def formatDeclare(name: String): String = s"reg [63:0] $name;\n"
   def formatAssign(name: String, value: String): String = s"$name = $value;\n"
@@ -293,6 +328,20 @@ object Codegen {
   // channel wants is an analog question; this terminates, so an undriven line
   // reads 0 rather than floating.
   val rxTermination: BigInt = (BigInt(1) << RxDataLane.TerminationBits) - 1
+
+  /** `VREF` for a terminated lane, which `set_rx_termination` writes with the
+    * legs: the middle of the eye. Every leg on is about 50 ohms to VSS against
+    * the TX driver's nominal 30, so the bump swings from VSS to 5/8 of the
+    * supply and its middle is 5/16. This assumes the front end's DAC spans the
+    * supply in 256 codes, as the eye models' ladder does; the tile's own
+    * code-to-threshold mapping is to be checked on the part.
+    */
+  val rxVrefTerminated: BigInt = BigInt(RxDataLane.VrefMid * 5 / 8)
+
+  /** `VREF` for an unterminated lane: mid-scale, the reset value. The bump
+    * swings rail to rail, so the eye's middle is half the supply.
+    */
+  val rxVrefUnterminated: BigInt = BigInt(RxDataLane.VrefMid)
 
   /** Position of `name`'s lowest control bit in the packed `TxLaneCtlIO` word,
     * from `one`, which sets only that bit. Read off the Chisel type so a new
@@ -494,10 +543,19 @@ object Codegen {
   val trainLocalStep: Int = 2
 
   /** Front-end DAC codes to sweep: `trainVrefCodes` steps of `trainVrefStep` up
-    * `rxctl_<lane>_vref`, the bottom half of its 8-bit range.
+    * `rxctl_<lane>_vref`, its whole 8-bit range. The clean codes then end
+    * inside the sweep at both rails, terminated or not, so their middle is the
+    * eye's.
     */
   val trainVrefCodes: Int = 16
-  val trainVrefStep: Int = 8
+  val trainVrefStep: Int = 16
+
+  /** `screen_class` results (bring-up guide, step 8). */
+  val screenClean: Int = 0
+  val screenSlipped: Int = 1
+  val screenMisstart: Int = 2
+  val screenBroken: Int = 3
+  val screenMargin: Int = 4
 
   /** Packets per point of a training sweep. Long enough that a sampling point
     * that has slipped a UI shows up as errors on about half the bits, short
@@ -533,6 +591,31 @@ object Codegen {
 
   /** Reads `setup_ucie_digital` waits for the link to come up. */
   val linkUpPollTries: Int = 1 << 24
+
+  /** `pll_lock_ungate`: reads of each PLL's loop code per window, windows a
+    * code must hold still for, windows before it gives up, the most a locked
+    * loop's integer code may move over those windows, and the code's top rail
+    * (its bottom is 0). In simulation a window of reads is about 0.6 us; a loop
+    * slewing to lock moves tens of codes a microsecond, and a locked one
+    * dithers over about 5 (PLL8 at 8 GHz), 6 with the model's phase noise on
+    * (PLL12 at 12.48 GHz).
+    */
+  val pllLockSamples: Int = 16
+  val pllLockStableWindows: Int = 16
+  val pllLockWindows: Int = 128
+  val pllLockDitherCodes: Int = 8
+  val pllCodeIntMax: Int = (1 << 8) - 1
+
+  /** Reads of `clkCfgBusy` after `pll_lock_ungate` within which an apply it
+    * released ends (its divider reset and gate dwells are a few tens of chip
+    * clock cycles).
+    */
+  val pllUngateSettleReads: Int = 64
+
+  /** Calls of `pll_lock_ungate` `set_main_clk_locked` and `abandon_rate_change`
+    * make before they give up.
+    */
+  val pllLockRetries: Int = 16
 
   /** Reads of `clkCfgBusy` an apply is given to finish. Has to cover the ungate
     * wait, which is a PLL wake-up rather than a handful of cycles.
@@ -796,6 +879,17 @@ ${Codegen.indent(body)}
 """
   }
 
+  def formatPureFn(
+      name: String,
+      body: String,
+      args: Seq[Arg],
+      result: String
+  ): String =
+    s"""static inline uint64_t $name(${args.map(renderArg).mkString(", ")}) {
+${Codegen.indent(body)}
+  return $result;
+}
+"""
   def formatFnCall(name: String, args: Seq[String] = Seq.empty): String = {
     val argStr = ("base" +: args).mkString(", ")
     s"$name($argStr);\n"
@@ -827,6 +921,15 @@ ${Codegen.indent(body)}
 
   def formatPrintStmt(msg: String): String =
     s"""printf("${Codegen.escapeString(msg)}\\n");\n"""
+
+  // `PRIu64` (inttypes.h) rather than `%llu`: a small printf can leave out
+  // long long.
+  def formatPrintValues(msg: String, values: Seq[String]): String = {
+    val fmt =
+      Codegen.escapeString(msg) + values.map(_ => " %\" PRIu64 \"").mkString
+    val args = values.map(v => s", (uint64_t)($v)").mkString
+    s"""printf("$fmt\\n"$args);\n"""
+  }
 
   def formatDeclare(name: String): String = s"uint64_t $name;\n"
 
@@ -1003,6 +1106,13 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("defaultTrack", Codegen.defaultTrack),
         ("enableTxCtl", Codegen.enableTxCtl),
         ("rxTermination", Codegen.rxTermination),
+        ("rxVrefTerminated", Codegen.rxVrefTerminated),
+        ("rxVrefUnterminated", Codegen.rxVrefUnterminated),
+        ("pllLockSamples", BigInt(Codegen.pllLockSamples)),
+        ("pllLockStableWindows", BigInt(Codegen.pllLockStableWindows)),
+        ("pllLockWindows", BigInt(Codegen.pllLockWindows)),
+        ("pllLockDitherCodes", BigInt(Codegen.pllLockDitherCodes)),
+        ("pllLockRetries", BigInt(Codegen.pllLockRetries)),
         ("disableTxCtl", TxLaneCtlIO.off.litValue),
         ("txCtlDelayMask", Codegen.txCtlDelayMask),
         ("txCtlDelayLsb", Codegen.txCtlDelayLsb),
@@ -1064,6 +1174,11 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("trainLocalStep", BigInt(Codegen.trainLocalStep)),
         ("trainVrefCodes", BigInt(Codegen.trainVrefCodes)),
         ("trainVrefStep", BigInt(Codegen.trainVrefStep)),
+        ("screenClean", BigInt(Codegen.screenClean)),
+        ("screenSlipped", BigInt(Codegen.screenSlipped)),
+        ("screenMisstart", BigInt(Codegen.screenMisstart)),
+        ("screenBroken", BigInt(Codegen.screenBroken)),
+        ("screenMargin", BigInt(Codegen.screenMargin)),
         ("trainPackets", BigInt(Codegen.trainPackets)),
         ("trainSlipRatio", BigInt(Codegen.trainSlipRatio)),
         ("clkUngateSrcPllLock", ClkUngateSrc.pllLock.litValue),
@@ -1753,7 +1868,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * sampling point in the UI and no other lane's. More taps delay the clock,
     * so the lane samples later in the UI. `Dctrl` is thermometer coded. On the
     * P clock lane it moves only that lane's own deserializer, not the clock it
-    * taps for the other lanes.
+    * taps for the other lanes. On the PSIJ tracker's lane, with the tracker's
+    * loop open, the count (up to 31) is the tracker's code, which the line
+    * takes at the tracker's next update, so only while the RX clock runs.
     */
   def formatSetRxDelayFn(): String = {
     val body = new StringBuilder
@@ -1788,6 +1905,38 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       "set_rx_vref",
       body.toString,
       args = Seq(Arg("lane", Datatype.Long), Arg("code", Datatype.Long))
+    )
+  }
+
+  /** Sets one lane's termination legs (`RES_ON`) and moves its `VREF` to the
+    * middle of the eye they leave: `rxVrefTerminated` with any leg on,
+    * `rxVrefUnterminated` with none. Software that turns termination on or off
+    * should use this, not `write_rxctl`, so the threshold follows. Lane 19, the
+    * N clock bump, has no `VREF`; the write is ignored there.
+    */
+  def formatSetRxTerminationFn(): String = {
+    val body = new StringBuilder
+    body.append(
+      f.formatFnCall(
+        "write_rxctl",
+        args = Seq("lane", f.formatConstantRef("rxctlResOnOfs"), "legs")
+      )
+    )
+    body.append(
+      f.formatFnCall(
+        "set_rx_vref",
+        args = Seq(
+          "lane",
+          s"(legs != ${f.formatLong(0)}) ? " +
+            s"${f.formatConstantRef("rxVrefTerminated")} : " +
+            f.formatConstantRef("rxVrefUnterminated")
+        )
+      )
+    )
+    f.formatFn(
+      "set_rx_termination",
+      body.toString,
+      args = Seq(Arg("lane", Datatype.Long), Arg("legs", Datatype.Long))
     )
   }
 
@@ -1837,40 +1986,11 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * visits codes where the lane receives nothing, and a spin would hang on the
     * first one instead of scoring it.
     */
-  def formatRunLfsrFn(): String = {
-    val body = new StringBuilder
-    // The target and modes before `reset_fsms`, whose datapath reset a target
-    // change needs.
-    body.append(
-      formatWriteNamedReg(
-        "testTarget",
-        f.formatConstantRef("testTargetMainband")
-      )
-    )
-    body.append(
-      formatWriteNamedReg("txTestMode", f.formatConstantRef("txTestModeLfsr"))
-    )
-    body.append(
-      formatWriteNamedReg("txDataMode", f.formatConstantRef("dataModeFinite"))
-    )
-    // The receiver also stops at `packets`. Otherwise it would keep scoring
-    // the idle zeros sent after the TX finishes against its own LFSR, and
-    // every sweep point would show the same few errors whatever its code.
-    body.append(
-      formatWriteNamedReg("rxDataMode", f.formatConstantRef("dataModeFinite"))
-    )
-    body.append(formatWriteNamedReg("rxPacketsToReceive", "packets"))
-    body.append(formatWriteNamedReg("txPacketsToSend", "packets"))
-    body.append(f.formatFnCall("reset_fsms"))
-    // Wait for the RX datapath to leave reset before the TX starts.
-    //
-    // `rxDatapathRst` is released through a synchronizer on the RX divided
-    // clock, so the release takes twice as long at /2 and four times at /4.
-    // The register writes before `tx_execute` take a fixed time, so at divided
-    // rates the burst can start before the RX hands over any words. The RX
-    // then misses the idle-to-valid transition, aligns on a mid-pattern word,
-    // and every lane reads errors at every phase. Waiting on idle words works
-    // at every rate.
+  /** Waits, bounded, until the RX has handed over `Codegen.rxSettleWords` idle
+    * words: its datapath reset has released. See `run_lfsr`. `who` names the
+    * caller in the message printed if it never does.
+    */
+  private def formatRxSettle(who: String): String = {
     val settle = new StringBuilder
     locally {
       settle.append(f.formatDeclare("settle_w"))
@@ -1892,15 +2012,19 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         f.formatIfStmt(
           s"settle_w < ${Codegen.rxSettleWords}",
           f.formatPrintStmt(
-            "run_lfsr: the RX is handing over no words; no forwarded clock " +
+            s"$who: the RX is handing over no words; no forwarded clock " +
               "is arriving (see clkMeterRxDiv)"
           )
         )
       )
     }
-    body.append(f.formatBlock(settle.toString))
-    body.append(formatWriteNamedReg("txExecute", f.formatLong(1)))
+    f.formatBlock(settle.toString)
+  }
 
+  /** Waits, bounded, while `rxPacketsReceived` climbs towards `packets` (a
+    * variable or argument of the caller). See `Codegen.packetStallReads`.
+    */
+  private def formatWaitPackets(who: String): String = {
     // Wait while packets are still arriving rather than for a fixed number of
     // reads: see `Codegen.packetStallReads`.
     val wait = new StringBuilder
@@ -1944,18 +2068,537 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         f.formatIfStmt(
           "r < packets",
           f.formatPrintStmt(
-            "run_lfsr: the receiver stopped short of the packets asked for"
+            s"$who: the receiver stopped short of the packets asked for"
           )
         )
       )
     }
-    body.append(f.formatBlock(wait.toString))
+    f.formatBlock(wait.toString)
+  }
+
+  def formatRunLfsrFn(): String = {
+    val body = new StringBuilder
+    // The target and modes before `reset_fsms`, whose datapath reset a target
+    // change needs.
+    body.append(
+      formatWriteNamedReg(
+        "testTarget",
+        f.formatConstantRef("testTargetMainband")
+      )
+    )
+    body.append(
+      formatWriteNamedReg("txTestMode", f.formatConstantRef("txTestModeLfsr"))
+    )
+    body.append(
+      formatWriteNamedReg("txDataMode", f.formatConstantRef("dataModeFinite"))
+    )
+    // The receiver also stops at `packets`. Otherwise it would keep scoring
+    // the idle zeros sent after the TX finishes against its own LFSR, and
+    // every sweep point would show the same few errors whatever its code.
+    body.append(
+      formatWriteNamedReg("rxDataMode", f.formatConstantRef("dataModeFinite"))
+    )
+    body.append(formatWriteNamedReg("rxPacketsToReceive", "packets"))
+    body.append(formatWriteNamedReg("txPacketsToSend", "packets"))
+    body.append(f.formatFnCall("reset_fsms"))
+    // Wait for the RX datapath to leave reset before the TX starts.
+    //
+    // `rxDatapathRst` is released through a synchronizer on the RX divided
+    // clock, so the release takes twice as long at /2 and four times at /4.
+    // The register writes before `tx_execute` take a fixed time, so at divided
+    // rates the burst can start before the RX hands over any words. The RX
+    // then misses the idle-to-valid transition, aligns on a mid-pattern word,
+    // and every lane reads errors at every phase. Waiting on idle words works
+    // at every rate.
+    body.append(formatRxSettle("run_lfsr"))
+    body.append(formatWriteNamedReg("txExecute", f.formatLong(1)))
+
+    body.append(formatWaitPackets("run_lfsr"))
 
     f.formatFn(
       "run_lfsr",
       body.toString,
       args = Seq(Arg("packets", Datatype.Long))
     )
+  }
+
+  /** The receiving die's half of an LFSR run between two dies (bring-up guide
+    * step 7, topology B): mainband target, `packets` packets to score (0 scores
+    * until stopped), the RX datapath and FSM reset, then waits until the RX
+    * hands over words. Call `seed_lfsrs` on both dies first, then this on the
+    * receiver before `tx_send_lfsr` on the transmitter.
+    */
+  def formatRxArmLfsrFn(): String = {
+    val body = new StringBuilder
+    body.append(
+      formatWriteNamedReg(
+        "testTarget",
+        f.formatConstantRef("testTargetMainband")
+      )
+    )
+    body.append(
+      formatWriteNamedReg(
+        "rxDataMode",
+        s"(packets == ${f.formatLong(0)}) ? " +
+          s"${f.formatConstantRef("dataModeInfinite")} : " +
+          f.formatConstantRef("dataModeFinite")
+      )
+    )
+    body.append(formatWriteNamedReg("rxPacketsToReceive", "packets"))
+    body.append(formatWriteNamedReg("rxDatapathRst", f.formatLong(1)))
+    body.append(formatWriteNamedReg("rxFsmRst", f.formatLong(1)))
+    body.append(formatRxSettle("rx_arm_lfsr"))
+    f.formatFn(
+      "rx_arm_lfsr",
+      body.toString,
+      args = Seq(Arg("packets", Datatype.Long))
+    )
+  }
+
+  /** The transmitting die's half: `packets` packets of each lane's LFSR (0
+    * sends until `txFsmRst`). Arm the receiver with `rx_arm_lfsr` first.
+    */
+  def formatTxSendLfsrFn(): String = {
+    val body = new StringBuilder
+    body.append(
+      formatWriteNamedReg(
+        "testTarget",
+        f.formatConstantRef("testTargetMainband")
+      )
+    )
+    body.append(
+      formatWriteNamedReg("txTestMode", f.formatConstantRef("txTestModeLfsr"))
+    )
+    body.append(
+      formatWriteNamedReg(
+        "txDataMode",
+        s"(packets == ${f.formatLong(0)}) ? " +
+          s"${f.formatConstantRef("dataModeInfinite")} : " +
+          f.formatConstantRef("dataModeFinite")
+      )
+    )
+    body.append(formatWriteNamedReg("txPacketsToSend", "packets"))
+    body.append(formatWriteNamedReg("txFsmRst", f.formatLong(1)))
+    body.append(formatWriteNamedReg("txExecute", f.formatLong(1)))
+    f.formatFn(
+      "tx_send_lfsr",
+      body.toString,
+      args = Seq(Arg("packets", Datatype.Long))
+    )
+  }
+
+  /** Waits, bounded, until the receiver has scored `packets` packets or they
+    * stop arriving.
+    */
+  def formatRxWaitPacketsFn(): String =
+    f.formatFn(
+      "rx_wait_packets",
+      formatWaitPackets("rx_wait_packets"),
+      args = Seq(Arg("packets", Datatype.Long))
+    )
+
+  /** Sorts one lane after the misstart and slip screen (bring-up guide, step 8)
+    * from two runs of `packets` packets: a normal run's errors in its three
+    * framings (`nominal`, `early`, `late`, as `rx_report_errors` prints them)
+    * and an auto-seeded run's nominal errors (`autoSeeded`, `rxAutoSeed` = 1).
+    * Half wrong is a quarter of the lane's bits or more; none is under 1/64:
+    *
+    *   - `screenBroken`: half wrong even auto-seeded. Broken or dead: repeat
+    *     the auto-seeded run to rule out a bit error in a seed packet;
+    *     `rxSelfSync` tells broken (errors) from dead (clean).
+    *   - `screenClean`: no error in either run.
+    *   - `screenSlipped`: half wrong nominally, none early or late: a UI off.
+    *   - `screenMisstart`: none auto-seeded, half wrong in every framing. One
+    *     such lane is a divider misstart (`reset_dividers`, then screen again);
+    *     every lane, the framing or the seeds.
+    *   - `screenMargin`: anything else, a few errors: margin, at the UIs
+    *     `rxErrPosMask` shows.
+    */
+  def formatScreenClassFn(): String = {
+    val body = new StringBuilder
+    for (v <- Seq("nbits", "half", "few", "cls"))
+      body.append(f.formatDeclare(v))
+    body.append(f.formatAssign("nbits", s"packets * ${Phy.SerdesRatio}"))
+    body.append(f.formatAssign("half", "nbits / 4"))
+    body.append(f.formatAssign("few", "nbits / 64"))
+    body.append(f.formatAssign("cls", f.formatConstantRef("screenMargin")))
+    // Least likely first: each later test overrides
+    for (
+      (cond, cls) <- Seq(
+        "nominal >= half && early >= half && late >= half && autoSeeded <= few" -> "screenMisstart",
+        "nominal >= half && (early <= few || late <= few)" -> "screenSlipped",
+        "nominal == 0 && autoSeeded == 0" -> "screenClean",
+        "autoSeeded >= half" -> "screenBroken"
+      )
+    )
+      body.append(
+        f.formatIfStmt(cond, f.formatAssign("cls", f.formatConstantRef(cls)))
+      )
+    f.formatPureFn(
+      "screen_class",
+      body.toString,
+      Seq("packets", "nominal", "early", "late", "autoSeeded").map(
+        Arg(_, Datatype.Long)
+      ),
+      "cls"
+    )
+  }
+
+  /** Prints the receiver's counts, read together under `rxPauseCounters`: one
+    * `rx_report <tag> <packets> <overflow>` line, then one `rx_lane <tag>
+    * <lane> <nominal> <early> <late>` line per scored lane. A lane's bits are
+    * `packets` times the serdes ratio, so its bit error ratio is nominal /
+    * (packets x ratio). `tag` labels the point, so a sweep can be read back
+    * from the log.
+    */
+  def formatRxReportErrorsFn(): String = {
+    val body = new StringBuilder
+    body.append(formatWriteNamedReg("rxPauseCounters", f.formatLong(1)))
+    val counts = new StringBuilder
+    for (v <- Seq("pk", "ovf", "nom", "ear", "lat"))
+      counts.append(f.formatDeclare(v))
+    counts.append(
+      f.formatReadReg(
+        "regDrv",
+        "pk",
+        f.formatConstantRef("rxPacketsReceived"),
+        declareVar = false
+      )
+    )
+    counts.append(
+      f.formatReadReg(
+        "regDrv",
+        "ovf",
+        f.formatConstantRef("rxTestFifoOverflow"),
+        declareVar = false
+      )
+    )
+    counts.append(f.formatPrintValues("rx_report", Seq("tag", "pk", "ovf")))
+    val lane = new StringBuilder
+    for (
+      (v, reg) <- Seq(
+        "nom" -> "rxBitErrors",
+        "ear" -> "rxBitErrorsEarly",
+        "lat" -> "rxBitErrorsLate"
+      )
+    )
+      lane.append(
+        f.formatReadReg(
+          "regDrv",
+          v,
+          s"${f.formatConstantRef(reg)} + l * ${f.formatConstantRef(reg + "Width")}",
+          declareVar = false
+        )
+      )
+    lane.append(
+      f.formatPrintValues("rx_lane", Seq("tag", "l", "nom", "ear", "lat"))
+    )
+    counts.append(
+      f.formatForLoop(
+        "l",
+        PhyTest.numTestLanes(params.numLanes),
+        lane.toString
+      )
+    )
+    body.append(f.formatBlock(counts.toString))
+    body.append(formatWriteNamedReg("rxPauseCounters", f.formatLong(0)))
+    f.formatFn(
+      "rx_report_errors",
+      body.toString,
+      args = Seq(Arg("tag", Datatype.Long))
+    )
+  }
+
+  /** Prints the track lane's counters, read under `trackCntHold`, as `track
+    * <tag> <ones> <zeros> <ones on even UIs>`, then clears them. With the
+    * partner sending a clock on track (`txTrackClk`), all its ones on one edge
+    * mean both sampling edges sit inside track's UIs; a split means an edge is
+    * crossing a transition (bring-up guide step 9, "Phase without framing").
+    */
+  def formatReportTrackFn(): String = {
+    val body = new StringBuilder
+    body.append(formatWriteNamedReg("trackCntHold", f.formatLong(1)))
+    val counts = new StringBuilder
+    for (v <- Seq("ones", "zeros", "even")) counts.append(f.formatDeclare(v))
+    for (
+      (v, reg) <- Seq(
+        "ones" -> "trackOnes",
+        "zeros" -> "trackZeros",
+        "even" -> "trackOnesEven"
+      )
+    )
+      counts.append(
+        f.formatReadReg(
+          "regDrv",
+          v,
+          f.formatConstantRef(reg),
+          declareVar = false
+        )
+      )
+    counts.append(
+      f.formatPrintValues("track", Seq("tag", "ones", "zeros", "even"))
+    )
+    body.append(f.formatBlock(counts.toString))
+    body.append(formatWriteNamedReg("trackCntRst", f.formatLong(1)))
+    body.append(formatWriteNamedReg("trackCntHold", f.formatLong(0)))
+    f.formatFn(
+      "report_track",
+      body.toString,
+      args = Seq(Arg("tag", Datatype.Long))
+    )
+  }
+
+  /** Software lock detection for the PLLs, which report no lock of their own.
+    * Reads both PLLs' loop codes (`pll8CodeInt`, `pll12CodeInt`) in windows of
+    * `Codegen.pllLockSamples` reads each. A PLL is taken as locked once its
+    * code has stayed within `Codegen.pllLockDitherCodes` of one value, off both
+    * rails, for `Codegen.pllLockStableWindows` windows running: long enough
+    * that a loop still slewing from its initial code moves more than that. A
+    * loop that cannot reach its target sits on a rail, still, so stillness
+    * alone proves nothing; a PLL that is off holds its initial code and passes.
+    * Once both pass, writes `clkCfgUngateReq`, ending an apply that waits on
+    * software (`set_ungate_src` with `clkUngateSrcMmio`), and prints `pll_lock
+    * locked <window> <PLL8 low> <high> <PLL12 low> <high>`. If they never pass
+    * within `Codegen.pllLockWindows` windows the gate stays shut, and it prints
+    * `pll_lock unlocked` with the last window's codes.
+    */
+  def formatPllLockUngateFn(): String = {
+    val body = new StringBuilder
+    for (
+      v <- Seq(
+        "lo8",
+        "hi8",
+        "lo12",
+        "hi12",
+        "rlo8",
+        "rhi8",
+        "rlo12",
+        "rhi12",
+        "c",
+        "ok",
+        "run",
+        "done"
+      )
+    ) body.append(f.formatDeclare(v))
+    body.append(f.formatAssign("run", f.formatLong(0)))
+    body.append(f.formatAssign("done", f.formatLong(0)))
+    val rail = f.formatLong(Codegen.pllCodeIntMax.toLong)
+    val window = new StringBuilder
+    window.append(f.formatAssign("lo8", rail))
+    window.append(f.formatAssign("hi8", f.formatLong(0)))
+    window.append(f.formatAssign("lo12", rail))
+    window.append(f.formatAssign("hi12", f.formatLong(0)))
+    val sample = new StringBuilder
+    for ((pll, reg) <- Seq("8" -> "pll8CodeInt", "12" -> "pll12CodeInt")) {
+      sample.append(
+        f.formatReadReg(
+          "regDrv",
+          "c",
+          f.formatConstantRef(reg),
+          declareVar = false
+        )
+      )
+      sample.append(
+        f.formatIfStmt(s"c < lo$pll", f.formatAssign(s"lo$pll", "c"))
+      )
+      sample.append(
+        f.formatIfStmt(s"c > hi$pll", f.formatAssign(s"hi$pll", "c"))
+      )
+    }
+    window.append(
+      f.formatForLoop("s", Codegen.pllLockSamples, sample.toString)
+    )
+    // The run's range so far, this window included
+    val first = new StringBuilder
+    val more = new StringBuilder
+    for (pll <- Seq("8", "12")) {
+      first.append(f.formatAssign(s"rlo$pll", s"lo$pll"))
+      first.append(f.formatAssign(s"rhi$pll", s"hi$pll"))
+      more.append(
+        f.formatIfStmt(
+          s"lo$pll < rlo$pll",
+          f.formatAssign(s"rlo$pll", s"lo$pll")
+        )
+      )
+      more.append(
+        f.formatIfStmt(
+          s"hi$pll > rhi$pll",
+          f.formatAssign(s"rhi$pll", s"hi$pll")
+        )
+      )
+    }
+    window.append(f.formatIfStmt(s"run == ${f.formatLong(0)}", first.toString))
+    window.append(f.formatIfStmt(s"run != ${f.formatLong(0)}", more.toString))
+    def still(pll: String) =
+      s"(rlo$pll > ${f.formatLong(0)}) && (rhi$pll < $rail) && " +
+        s"((rhi$pll - rlo$pll) <= ${f.formatLong(Codegen.pllLockDitherCodes.toLong)})"
+    window.append(
+      f.formatAssign("ok", s"(${still("8")}) && (${still("12")})")
+    )
+    window.append(
+      f.formatIfStmt("ok", f.formatAssign("run", s"run + ${f.formatLong(1)}"))
+    )
+    window.append(
+      f.formatIfStmt(
+        s"ok == ${f.formatLong(0)}",
+        f.formatAssign("run", f.formatLong(0))
+      )
+    )
+    val locked = new StringBuilder
+    locked.append(formatWriteNamedReg("clkCfgUngateReq", f.formatLong(1)))
+    locked.append(
+      f.formatPrintValues(
+        "pll_lock locked",
+        Seq("w", "rlo8", "rhi8", "rlo12", "rhi12")
+      )
+    )
+    locked.append(f.formatAssign("done", f.formatLong(1)))
+    locked.append(f.breakStmt())
+    window.append(
+      f.formatIfStmt(
+        s"run >= ${f.formatLong(Codegen.pllLockStableWindows.toLong)}",
+        locked.toString
+      )
+    )
+    body.append(f.formatForLoop("w", Codegen.pllLockWindows, window.toString))
+    body.append(
+      f.formatIfStmt(
+        s"done == ${f.formatLong(0)}",
+        f.formatPrintValues(
+          "pll_lock unlocked",
+          Seq("lo8", "hi8", "lo12", "hi12")
+        )
+      )
+    )
+    f.formatFn("pll_lock_ungate", body.toString)
+  }
+
+  /** Polls `pll_lock_ungate` until the clock apply under way ends, up to
+    * `Codegen.pllLockRetries` times: one call gives up after a number of reads,
+    * which can be less time than a PLL takes to slew to lock. Leaves `cfgBusy`
+    * (declared by the caller) at the last `clkCfgBusy` read.
+    */
+  private def formatServiceLock(): String = {
+    val retry = new StringBuilder
+    retry.append(f.formatFnCall("pll_lock_ungate"))
+    val settle = new StringBuilder
+    settle.append(
+      f.formatReadReg(
+        "regDrv",
+        "cfgBusy",
+        f.formatConstantRef("clkCfgBusy"),
+        declareVar = false
+      )
+    )
+    settle.append(
+      f.formatIfStmt(s"cfgBusy == ${f.formatLong(0)}", f.breakStmt())
+    )
+    retry.append(
+      f.formatForLoop("u", Codegen.pllUngateSettleReads, settle.toString)
+    )
+    retry.append(
+      f.formatIfStmt(s"cfgBusy == ${f.formatLong(0)}", f.breakStmt())
+    )
+    val sb = new StringBuilder
+    sb.append(f.formatAssign("cfgBusy", f.formatLong(1)))
+    sb.append(f.formatForLoop("k", Codegen.pllLockRetries, retry.toString))
+    sb.toString
+  }
+
+  /** `set_main_clk` with software lock detection: the PLL the source needs on
+    * and the main clock moved in one apply that waits for software
+    * (`clkUngateSrcMmio`), which `pll_lock_ungate` ends once the PLLs' loop
+    * codes have settled. Then the ungate source and delay go back to what they
+    * were. If a PLL never locks the gate stays shut, the source stays MMIO (so
+    * nothing opens the clock onto it), and it prints so; `clkCfgBusy` then
+    * reads 1. See the bring-up guide's section on PLL lock.
+    */
+  def formatSetMainClkLockedFn(): String = {
+    val body = new StringBuilder
+    for (v <- Seq("src0", "delay0", "cfgBusy")) body.append(f.formatDeclare(v))
+    body.append(
+      f.formatIfStmt(
+        "src == 0 || src == 2",
+        formatWriteNamedReg("pll8En", f.formatLong(1))
+      )
+    )
+    body.append(
+      f.formatIfStmt(
+        "src == 1",
+        formatWriteNamedReg("pll12En", f.formatLong(1))
+      )
+    )
+    body.append(formatWriteNamedReg("mainClkSel", "src"))
+    body.append(formatWriteNamedReg("txClkDiv", "div"))
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "src0",
+        f.formatConstantRef("clkCfgUngateSrc"),
+        declareVar = false
+      )
+    )
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "delay0",
+        f.formatConstantRef("clkCfgUngateDelay"),
+        declareVar = false
+      )
+    )
+    body.append(
+      f.formatFnCall(
+        "set_ungate_src",
+        args = Seq(f.formatConstantRef("clkUngateSrcMmio"), "delay0")
+      )
+    )
+    body.append(formatWriteNamedReg("clkCfgApply", f.formatLong(1)))
+    body.append(formatServiceLock())
+    body.append(
+      f.formatIfStmt(
+        s"cfgBusy == ${f.formatLong(0)}",
+        f.formatFnCall("set_ungate_src", args = Seq("src0", "delay0"))
+      )
+    )
+    body.append(
+      f.formatIfStmt(
+        s"cfgBusy != ${f.formatLong(0)}",
+        f.formatPrintStmt(
+          "set_main_clk_locked: a PLL never locked; the clock gate stays shut"
+        )
+      )
+    )
+    f.formatFn(
+      "set_main_clk_locked",
+      body.toString,
+      args = Seq(Arg("src", Datatype.Long), Arg("div", Datatype.Long))
+    )
+  }
+
+  /** The way out of a rate change the controller asked for that waits on a PLL
+    * that never locked (`setup_ucie_digital` gave up with the gate shut). The
+    * apply cannot be called back: it switched the source when it started
+    * waiting. So the controller goes into reset first, and the apply is let
+    * finish onto a clock nothing then uses. The controller in reset asks for
+    * rate 0 again, and the rate table applies its first entry, which
+    * `pll_lock_ungate` ends once its PLL holds. Train again afterwards at a
+    * rate whose PLL locks (`setup_ucie_digital_at_rate` or `_sw_trained`).
+    */
+  def formatAbandonRateChangeFn(): String = {
+    val body = new StringBuilder
+    body.append(f.formatDeclare("cfgBusy"))
+    body.append(formatWriteNamedReg("ucieControllerRst", f.formatLong(1)))
+    body.append(formatWriteNamedReg("clkCfgUngateReq", f.formatLong(1)))
+    body.append(formatServiceLock())
+    body.append(
+      f.formatIfStmt(
+        s"cfgBusy != ${f.formatLong(0)}",
+        f.formatPrintStmt(
+          "abandon_rate_change: the clocking never got back to a locked PLL"
+        )
+      )
+    )
+    f.formatFn("abandon_rate_change", body.toString)
   }
 
   def formatSetupUcieFn(): String = {
@@ -1985,18 +2628,13 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
           )
         )
       }
-      for (
-        case (ofs, value) <- Seq(
-          ("ResOn", f.formatConstantRef("rxTermination"))
+      // Terminated, with `VREF` moved to the terminated eye's middle
+      loopBody.append(
+        f.formatFnCall(
+          "set_rx_termination",
+          args = Seq("lane", f.formatConstantRef("rxTermination"))
         )
-      ) {
-        loopBody.append(
-          f.formatFnCall(
-            "write_rxctl",
-            args = Seq("lane", f.formatConstantRef(s"rxctl${ofs}Ofs"), value)
-          )
-        )
-      }
+      )
       // Every lane the PHY has, plus the tester's loopback transmitter.
       body.append(
         f.formatForLoop(
@@ -2068,14 +2706,15 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
   }
 
   /** Aligns every RX lane's word boundary with the far TX's words (see
-    * `PhyRegsIO.rxUiDelay`), for a controller that cannot frame words itself as
-    * PhyTest does on valid. PhyTest sends a short LFSR run; its RX frames on
-    * valid and reports where in its word the run started (`rxFrameOffset`).
-    * Each lane's `rxUiDelay` is set to the rest of that word, which puts the
-    * run's start at UI 0 of the next. The far TX must send the same (in
-    * loopback, this die's own TX). Leaves PhyTest owning the mainband, and
-    * every delay at 0 if the RX framed nothing. Remove lane-to-lane skew after
-    * this.
+    * `PhyRegsIO.rxUiDelay`), for logic that takes the deserializers' words as
+    * they come; the UCIe controller's aligner frames on valid by itself (the
+    * two-die scenario without this passes). PhyTest sends a short LFSR run; its
+    * RX frames on valid and reports where in its word the run started
+    * (`rxFrameOffset`). Each lane's `rxUiDelay` is set to the rest of that
+    * word, which puts the run's start at UI 0 of the next. The far TX must send
+    * the same (in loopback, this die's own TX). Leaves PhyTest owning the
+    * mainband, and every delay at 0 if the RX framed nothing. Remove
+    * lane-to-lane skew after this.
     *
     * The boundary holds until the next RX divider reset, or a gated clock gap
     * whose edge count is not a whole word, so call this after both.
@@ -2238,35 +2877,32 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     }
 
     {
-      // RX: data+valid+track (Phy.numRxDataLanes), the lanes whose words the
-      // controller reads, for the PhyTest steps below. Once the controller
-      // owns the lanes its per-rate table (`rx_term_at_rate`) sets every
-      // lane's termination, the clock lanes' too, unless
-      // `ucieRxTermFromPhyTest` keeps these.
+      // RX: every lane, the clock lanes too, terminated with `VREF` at the
+      // terminated eye's middle. Once the controller owns the lanes its
+      // per-rate table (`rx_term_at_rate`) sets their termination, unless
+      // `ucieRxTermFromPhyTest` keeps these; out of reset it terminates every
+      // rate, so the PhyTest steps below and the controller's run see the same
+      // termination. `VREF` doesn't follow that table: one that leaves the
+      // operating rate unterminated needs `set_rx_vref` to match.
       val rxLoopBody = new StringBuilder
-      for (
-        case (ofs, value) <- Seq(
-          ("ResOn", f.formatConstantRef("rxTermination"))
+      rxLoopBody.append(
+        f.formatFnCall(
+          "set_rx_termination",
+          args = Seq("lane", f.formatConstantRef("rxTermination"))
         )
-      ) {
-        rxLoopBody.append(
-          f.formatFnCall(
-            "write_rxctl",
-            args = Seq("lane", f.formatConstantRef(s"rxctl${ofs}Ofs"), value)
-          )
-        )
-      }
+      )
       body.append(
         f.formatForLoop(
           "lane",
-          Phy.numRxDataLanes(params.numLanes),
+          params.numLanes + 4,
           rxLoopBody.toString
         )
       )
     }
 
-    // The controller takes words on the deserializers' boundary as they come,
-    // so line that up with its TX's first, while PhyTest still has the lanes.
+    // The controller's aligner finds the word boundary by itself; this lines
+    // the deserializers up with the far TX's words anyway, while PhyTest still
+    // has the lanes.
     body.append(f.formatFnCall("align_rx_words"))
 
     // PhyTest's postamble, for PhyTest runs after the hand-over. The
@@ -2294,15 +2930,18 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     )
     // Then empty the mainband queues of whatever PhyTest left in them.
     body.append(f.formatFnCall("reset_datapath"))
-    // Only now release the controller, so it starts from reset on its own
-    // lanes, not on traffic from before it was selected.
-    body.append(formatWriteNamedReg("ucieControllerRst", f.formatLong(0)))
 
-    // The controller's registers were held in reset until now, and the LTSM
-    // reads TRAIN_MODE and the target rate only in RESET, where it stays
-    // until the start below. TRAIN_MODE is the lower half of its pair. The
-    // upper half, RECAL_CTRL, goes back as zeros: its reset value, and
-    // nothing for its write-1-to-set bits.
+    // The controller stays in reset (`ucieControllerRst`) until everything
+    // below is written, then starts from reset on its own lanes. Its
+    // registers are not in that reset: they keep their values across it,
+    // including a Start Link Training still pending from an attempt that
+    // never finished (a rate change refused for a PLL that never locked).
+    // The LTSM leaves RESET as soon as it sees a start, and reads TRAIN_MODE
+    // and the target rate only there, so all of them go in first.
+    //
+    // TRAIN_MODE is the lower half of its pair. The upper half, RECAL_CTRL,
+    // goes back as zeros: its reset value, and nothing for its write-1-to-set
+    // bits.
     //
     // With software training, `train_sw_jobs_en` instead, and the forwarded
     // clock's phase is the trainer's: the direct registers hold it
@@ -2407,6 +3046,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     )
     body.append(formatWriteNamedReg("corrErrMask", f.formatLong(0)))
 
+    // Only now release the controller: see above.
+    body.append(formatWriteNamedReg("ucieControllerRst", f.formatLong(0)))
+
     // Block until training completes. LinkStatus is the upper half of the
     // pair that starts at LinkControl (`rawFormatEnable`, 8-byte aligned),
     // and link_status is bit `Codegen.linkStatusLinkUpBit` of it (named
@@ -2430,8 +3072,62 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         )
       )
       if (swTrained) whileBody.append(formatTrainSwService())
+      // A rate change that waits on software for its clock (the caller set
+      // `clkUngateSrcMmio`) ends only when `pll_lock_ungate` finds the PLLs
+      // locked. Under the other sources the apply ends by itself.
+      locally {
+        val service = new StringBuilder
+        service.append(
+          f.formatReadReg(
+            "regDrv",
+            "cfgSrc",
+            f.formatConstantRef("clkCfgUngateSrc"),
+            declareVar = false
+          )
+        )
+        // An opened gate ends the apply within its dwell. `pll_lock_ungate`
+        // is retried, as one call can end before a PLL settles; an apply
+        // still busy after every retry was refused. Training cannot go on
+        // without its clock, so the wait gives up and leaves the way out to
+        // the caller (`abandon_rate_change`; the bring-up guide's section on
+        // PLL lock).
+        service.append(
+          f.formatIfStmt(
+            s"cfgSrc == ${f.formatConstantRef("clkUngateSrcMmio")}",
+            formatServiceLock()
+          )
+        )
+        val refused = new StringBuilder
+        refused.append(
+          f.formatPrintStmt(
+            "setup_ucie_digital: a rate change waits on a PLL that never " +
+              "locked; giving up with the clock gate shut"
+          )
+        )
+        refused.append(f.breakStmt())
+        service.append(
+          f.formatIfStmt(
+            s"cfgSrc == ${f.formatConstantRef("clkUngateSrcMmio")} && " +
+              s"cfgBusy != ${f.formatLong(0)}",
+            refused.toString
+          )
+        )
+        whileBody.append(
+          f.formatReadReg(
+            "regDrv",
+            "cfgBusy",
+            f.formatConstantRef("clkCfgBusy"),
+            declareVar = false
+          )
+        )
+        whileBody.append(
+          f.formatIfStmt(s"cfgBusy != ${f.formatLong(0)}", service.toString)
+        )
+      }
       val wait = new StringBuilder
       wait.append(f.formatDeclare("linkStatus"))
+      wait.append(f.formatDeclare("cfgBusy"))
+      wait.append(f.formatDeclare("cfgSrc"))
       if (swTrained)
         for (v <- Seq("sts", "cal", "sub", "lastSub", "handled"))
           wait.append(f.formatDeclare(v))
@@ -3216,6 +3912,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatSetGlobalDelayFn())
     sb.append(formatSetTxDelayFn())
     sb.append(formatSetRxVrefFn())
+    sb.append(formatSetRxTerminationFn())
     sb.append(formatSetRxDelayFn())
     sb.append(formatSetupUcieFn())
     sb.append(formatSetupUcieDigitalFn())
@@ -3224,6 +3921,15 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatSetupUcieDigitalFn(atRate = true, swTrained = true))
     sb.append(formatSeedLfsrsFn())
     sb.append(formatRunLfsrFn())
+    sb.append(formatRxArmLfsrFn())
+    sb.append(formatTxSendLfsrFn())
+    sb.append(formatRxWaitPacketsFn())
+    sb.append(formatRxReportErrorsFn())
+    sb.append(formatScreenClassFn())
+    sb.append(formatReportTrackFn())
+    sb.append(formatPllLockUngateFn())
+    sb.append(formatSetMainClkLockedFn())
+    sb.append(formatAbandonRateChangeFn())
     sb.append(formatAlignRxWordsFn())
     sb.append(formatWriteTxDataChunkFn())
     sb.append(formatManualSimpleLoopbackFn())
@@ -3246,11 +3952,12 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
 /** Generates a C header (`ucie.h`) that mirrors the SystemVerilog setup
   * sequence from `Codegen`: `#define`s for register offsets and tuned
   * constants, plus `static inline` helpers for `write_txctl`, `write_rxctl`,
-  * `set_tx_delay`, `set_rx_vref`, `reset_datapath`, `reset_fsms`, `setup_ucie`,
-  * `setup_ucie_digital`, `seed_lfsrs`, and `run_lfsr`. RISC-V test programs
-  * `#include` it to program the UCIe MMIO registers from C. `set_tx_delay`
-  * through `run_lfsr` (except `setup_ucie_digital`) are enough to train a lane
-  * as `TrainMainbandTestDriver` does in simulation.
+  * `set_tx_delay`, `set_rx_vref`, `set_rx_termination`, `reset_datapath`,
+  * `reset_fsms`, `setup_ucie`, `setup_ucie_digital`, `seed_lfsrs`, and
+  * `run_lfsr`. RISC-V test programs `#include` it to program the UCIe MMIO
+  * registers from C. `set_tx_delay` through `run_lfsr` (except
+  * `setup_ucie_digital`) are enough to train a lane as
+  * `TrainMainbandTestDriver` does in simulation.
   *
   * Run with one argument, the destination path: ./mill ucie.runMain
   * edu.berkeley.cs.uciedigital.tilelink.GenUcieHeader <path>
@@ -3280,6 +3987,7 @@ object GenUcieHeader {
     sb.append("#define __UCIE_H__\n\n")
     sb.append("#include <stdint.h>\n")
     sb.append("#include <assert.h>\n")
+    sb.append("#include <inttypes.h>\n")
     sb.append("#include \"mmio.h\"\n\n")
     sb.append(
       "// === Register offsets (relative to the UCIe MMIO base, e.g. 0x8000) ===\n"
@@ -3318,6 +4026,7 @@ object GenUcieHeader {
     sb.append(cg.formatSetTxDelayFn())
     sb.append("\n")
     sb.append(cg.formatSetRxVrefFn())
+    sb.append(cg.formatSetRxTerminationFn())
     sb.append(cg.formatSetRxDelayFn())
     sb.append("\n")
     sb.append(cg.formatSetupUcieFn())
@@ -3327,6 +4036,19 @@ object GenUcieHeader {
     sb.append(cg.formatSeedLfsrsFn())
     sb.append("\n")
     sb.append(cg.formatRunLfsrFn())
+    sb.append("\n")
+    // Bring-up measurements: each die's half of a run between two dies, the
+    // counts as printed lines, and software PLL lock detection (which
+    // `setup_ucie_digital` calls, so it comes before it)
+    sb.append(cg.formatRxArmLfsrFn())
+    sb.append(cg.formatTxSendLfsrFn())
+    sb.append(cg.formatRxWaitPacketsFn())
+    sb.append(cg.formatRxReportErrorsFn())
+    sb.append(cg.formatScreenClassFn())
+    sb.append(cg.formatReportTrackFn())
+    sb.append(cg.formatPllLockUngateFn())
+    sb.append(cg.formatSetMainClkLockedFn())
+    sb.append(cg.formatAbandonRateChangeFn())
     sb.append("\n")
     sb.append(cg.formatAlignRxWordsFn())
     sb.append("\n")

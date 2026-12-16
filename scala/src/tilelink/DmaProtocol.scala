@@ -102,8 +102,8 @@ class UcieDmaImp(outer: UcieDma) extends UcieStreamingProtocolImp(outer) {
   val beatBytes = beatBits / 8
   val packetBeats = packetBytes / beatBytes
   val lgBeatBytes = log2Ceil(beatBytes)
-  val n =
-    outer.maxInflight // Reads or writes outstanding per direction; sources [0, n) write, [n, 2n) read
+  // Reads or writes outstanding per direction; sources [0, n) write, [n, 2n) read
+  val n = outer.maxInflight
 
   // ---------------------------------------------------------------- registers
 

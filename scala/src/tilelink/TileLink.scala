@@ -175,6 +175,9 @@ class UcieTL(
   // controller and its register block).
   val digitalClockNode = ClockIdentityNode()
   val phyTestClockNode = ClockSourceNode(Seq(ClockSourceParameters()))
+  // The chip clock again, for the analog override registers: the identity
+  // node above has one sink, the clock registers
+  val analogRegsClockNode = ClockSourceNode(Seq(ClockSourceParameters()))
   val sidebandClockNode = ClockSourceNode(Seq(ClockSourceParameters()))
 
   val defaultUcieDigitalParams = UcieDigitalTopParams.default()
@@ -254,12 +257,17 @@ class UcieTL(
     LazyModule(new UcieProtocolRegs(params, UcieTL.regBeatBytes))
   )
   val clkRegs = LazyModule(new UcieClkRegs(params, UcieTL.regBeatBytes))
+  // Raw overrides of the analog macros' pins, on the chip clock like the
+  // clock registers; see `UcieAnalogRegs`.
+  val analogRegs =
+    LazyModule(new UcieAnalogRegs(params, UcieTL.regBeatBytes))
   regs.clockNode := phyTestClockNode
   controller.clockNode := sidebandClockNode
   clkRegs.clockNode := digitalClockNode
+  analogRegs.clockNode := analogRegsClockNode
 
   // The register port, synchronous to the chip clock, fanned out to all
-  // three blocks. The PhyTest and controller blocks are each behind a
+  // four blocks. The PhyTest and controller blocks are each behind a
   // one-entry async queue, like the debug module's register port. The FIFO
   // fixer makes the port one FIFO domain, which a fragmenter in front of it
   // needs. The name node keeps it named `regs`.
@@ -277,6 +285,7 @@ class UcieTL(
   controller.crossIn(controller.node)(ValName("controller_regs"))(regXing) :=
     regXbar
   clkRegs.node := regXbar
+  analogRegs.node := regXbar
   protocolRegs.foreach(_.node := regXbar)
   protocols.foreach(_.regNode.foreach(_ := regXbar))
   val regNode: TLInwardNode =
@@ -287,12 +296,17 @@ class UcieTL(
   class UcieTLImpl extends LazyRawModuleImp(this) {
     childClock := digitalClockNode.in(0)._1.clock
     childReset := digitalClockNode.in(0)._1.reset
+    analogRegsClockNode.out(0)._1.clock := digitalClockNode.in(0)._1.clock
+    analogRegsClockNode.out(0)._1.reset := digitalClockNode.in(0)._1.reset
     override def provideImplicitClockToLazyChildren = true
 
     // Every block, at its own base, so generated collateral sees one map.
     val regmap = regs.module.regmap ++ controller.module.regmap ++
       clkRegs.module.regmap.map { case (off, fields) =>
         (off + UcieClkRegs.offset) -> fields
+      } ++
+      analogRegs.module.regmap.map { case (off, fields) =>
+        (off + UcieAnalogRegs.offset) -> fields
       } ++
       protocolRegs.toSeq.flatMap(_.module.regmap.map { case (off, fields) =>
         (off + UcieProtocolRegs.offset) -> fields
@@ -345,6 +359,8 @@ class UcieTL(
     }
     io.debug <> test.io.bumps
     test.io.debug <> phy.io.debug
+    phy.io.raw := analogRegs.module.io.phy
+    test.io.raw := analogRegs.module.io.test
     // The divider resets come from the clock register block, on the chip
     // clock, to the PHY's dividers and PhyTest's lanes alike.
     phy.io.clkRst.txDividerRstb := clkRegs.module.io.txDividerRstb
