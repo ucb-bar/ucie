@@ -14,7 +14,8 @@ module ucie_clk_dist_network(
     output [19:0] txLaneClk,
     output [18:0] rxLaneClk,
 
-    // The tester's lanes (TX data debug, loopback TX, loopback RX).
+    // The tester's lanes (TX data debug, loopback TX, loopback RX). The TX
+    // data debug lane takes the PSIJ trainer PLL with txDebugClkFromPsijPll.
     output [2:0] testTxLaneClk,
 
     // The clocking tile's bypass, sideband bypass and reference clocks, each
@@ -31,19 +32,32 @@ module ucie_clk_dist_network(
     // The tester's observation dividers: the clock into each, and what comes
     // back out of them. `txClkDiv16` and `rxClkDiv16` are the global dividers'
     // outputs, which the TX and RX observation dividers take.
-    output [1:0] txClkQDebugDivClk,
+    output txClkQDebugDivClk,
     output txDebugDivClk,
     output rxDebugDivClk,
     input txClkQDiv16,
-    input txClkQDiv256,
     input txClkDiv16,
     input txClkDiv256,
     input rxClkDiv16,
     input rxClkDiv256,
 
+    // The PSIJ tracker's reference: the RX clock from the tree's root into a
+    // divide by 16, and the divided clock back out to the tracker.
+    output psijTrackerRefDivClk,
+    input psijTrackerRefDiv16,
+    output psijTrackerRefClk,
+
+    // The PSIJ trainer PLL's reference clock, and its output into its
+    // observation divider and the TX data debug lane's clock mux.
+    output psijPllRefClk,
+    input psijPllClk,
+    output psijPllDebugDivClk,
+    input psijPllDiv16,
+    input txDebugClkFromPsijPll,
+
     // The clocks the tester's two observation muxes take, one copy per mux.
     output [1:0] muxTxClkQDiv16,
-    output [1:0] muxTxClkQDiv256,
+    output [1:0] muxPsijPllDiv16,
     output [1:0] muxDigitalBypassClk,
     output [1:0] muxSidebandBypassClk,
     output [1:0] muxRefClk,
@@ -148,19 +162,27 @@ module ucie_clk_dist_network(
     assign txClkDivClk = txClk;
     assign rxClkDivClk = rxClkSel;
 
-    assign testTxLaneClk = {3{txClk}};
+    assign testTxLaneClk = {txClk, txClk, txDebugClkFromPsijPll ? psijPllClk : txClk};
 
     assign tileBypassClk = bypassClk;
     assign tileDigitalBypassClk = digitalBypassClk;
     assign tileSidebandBypassClk = sidebandBypassClk;
     assign tileRefClk = refClk;
 
-    assign txClkQDebugDivClk = {txClkQDiv16, txClkQ};
+    assign txClkQDebugDivClk = txClkQ;
     assign txDebugDivClk = txClkDiv16;
     assign rxDebugDivClk = rxClkDiv16;
 
+    // The tracker's reference takes the tree's nominal delay, as the
+    // dividers' clocks do.
+    assign psijTrackerRefDivClk = rxClkSel;
+    assign psijTrackerRefClk = psijTrackerRefDiv16;
+
+    assign psijPllRefClk = refClk;
+    assign psijPllDebugDivClk = psijPllClk;
+
     assign muxTxClkQDiv16 = {2{txClkQDiv16}};
-    assign muxTxClkQDiv256 = {2{txClkQDiv256}};
+    assign muxPsijPllDiv16 = {2{psijPllDiv16}};
     assign muxDigitalBypassClk = {2{digitalBypassClk}};
     assign muxSidebandBypassClk = {2{sidebandBypassClk}};
     assign muxRefClk = {2{refClk}};

@@ -315,9 +315,13 @@ class UcieTL(
 
     // PHY
     val phy = Module(
-      new Phy(params.numLanes, params.clkDistLayout)(
-        params.includeDefaultModels
-      )
+      new Phy(
+        params.numLanes,
+        params.clkDistLayout,
+        params.psijTrackerLane,
+        params.hasPsijPll,
+        params.dccCalImpl
+      )(params.includeDefaultModels)
     )
     io.phy <> phy.io.top
     // The UCIe reset, and only it: every UCIe clock domain resets on this,
@@ -343,7 +347,8 @@ class UcieTL(
           params.numLanes,
           params.bitCounterWidth,
           queueParams = params.queueParams,
-          hasTxDebugLane = params.hasTxDebugLane
+          hasTxDebugLane = params.hasTxDebugLane,
+          dccCalImpl = params.dccCalImpl
         )(params.includeDefaultModels)
       )
     }
@@ -371,6 +376,7 @@ class UcieTL(
     phy.io.clkRst.pll8Cfg := clkRegs.module.io.pll8Cfg
     phy.io.clkRst.pll12Cfg := clkRegs.module.io.pll12Cfg
     phy.io.clkRst.pll8Dcoarse := clkRegs.module.io.pll8Dcoarse
+    phy.io.clkRst.psij <> clkRegs.module.io.psij
     clkRegs.module.io.pll8CodeFull := phy.io.clkRst.pll8CodeFull
     clkRegs.module.io.pll8CodeInt := phy.io.clkRst.pll8CodeInt
     clkRegs.module.io.pll12CodeFull := phy.io.clkRst.pll12CodeFull

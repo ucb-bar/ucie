@@ -896,32 +896,41 @@ task automatic invert_fwd_clk(input bit on);
   dieB.set_rx_clk_en(1);
 endtask
 
-// Calibrates die A's TX correctors, then die B's RX ones (mode 1, the default
-// search), and prints the codes they hold.
+// Calibrates die A's TX correctors (every PHY TX lane, the forwarded clock
+// lanes' included), then die B's RX ones (data, valid, track and the P clock
+// lane): each lane's controller from mode 0 to mode 1 (calibrate, then hold),
+// waiting until none is calibrating. The band written is its reset value, 2
+// (the 8 GHz band, this test's), so only the mode changes with the clocks
+// running. Prints the codes the track lanes hold.
 task automatic calibrate();
-  reg [63:0] busy, v;
-  `WRITE_UCIE(dieA.regDrv, `DCC_CAL_TX_MASK, ~64'h0);
-  `WRITE_UCIE(dieA.regDrv, `DCC_CAL_RX_MASK, 64'h0);
-  `WRITE_UCIE(dieA.regDrv, `DCC_MODE, 64'd1);
-  `WRITE_UCIE(dieA.regDrv, `DCC_CAL_START, 64'h1);
+  reg [63:0] v;
+  bit busy;
+  for (int l = 0; l < ${numLanes + 4}; l++)
+    `WRITE_UCIE(dieA.regDrv, `TX_DCC + l * `TX_DCC_WIDTH,
+                (`DCC_MODE_HOLD << `DCC_CTL_MODE_LSB) | (64'd2 << `DCC_CTL_BAND_LSB));
   do begin
     #1000000;
-    `READ_UCIE(dieA.regDrv, `DCC_CAL_BUSY, busy);
-  end while (busy != 0);
-  `WRITE_UCIE(dieB.regDrv, `DCC_CAL_TX_MASK, 64'h0);
-  `WRITE_UCIE(dieB.regDrv, `DCC_CAL_RX_MASK, ~64'h0);
-  `WRITE_UCIE(dieB.regDrv, `DCC_MODE, 64'd1);
-  `WRITE_UCIE(dieB.regDrv, `DCC_CAL_START, 64'h1);
+    busy = 0;
+    for (int l = 0; l < ${numLanes + 4}; l++) begin
+      `READ_UCIE(dieA.regDrv, `TX_DCC_STATUS + l * `TX_DCC_STATUS_WIDTH, v);
+      if (v[`DCC_STATUS_CALIBRATING_LSB]) busy = 1;
+    end
+  end while (busy);
+  for (int l = 0; l < ${numLanes + 3}; l++)
+    `WRITE_UCIE(dieB.regDrv, `RX_DCC + l * `RX_DCC_WIDTH,
+                (`DCC_MODE_HOLD << `DCC_CTL_MODE_LSB) | (64'd2 << `DCC_CTL_BAND_LSB));
   do begin
     #1000000;
-    `READ_UCIE(dieB.regDrv, `DCC_CAL_BUSY, v);
-  end while (v != 0);
-  `READ_UCIE(dieA.regDrv, `TX_DCC_RESULT, v);
-  $$display("  calibrated: die A TX lane 0 result %h", v);
-  `READ_UCIE(dieA.regDrv, `TX_DCC_RESULT + ${numLanes + 1} * `TX_DCC_RESULT_WIDTH, v);
-  $$display("  calibrated: die A TX track result %h", v);
-  `READ_UCIE(dieB.regDrv, `RX_DCC_RESULT + ${numLanes + 1} * `RX_DCC_RESULT_WIDTH, v);
-  $$display("  calibrated: die B RX track result %h", v);
+    busy = 0;
+    for (int l = 0; l < ${numLanes + 3}; l++) begin
+      `READ_UCIE(dieB.regDrv, `RX_DCC_STATUS + l * `RX_DCC_STATUS_WIDTH, v);
+      if (v[`DCC_STATUS_CALIBRATING_LSB]) busy = 1;
+    end
+  end while (busy);
+  `READ_UCIE(dieA.regDrv, `TX_DCC_STATUS + ${numLanes + 1} * `TX_DCC_STATUS_WIDTH, v);
+  $$display("  calibrated: die A TX track status %h", v);
+  `READ_UCIE(dieB.regDrv, `RX_DCC_STATUS + ${numLanes + 1} * `RX_DCC_STATUS_WIDTH, v);
+  $$display("  calibrated: die B RX track status %h", v);
 endtask
 """
   )
@@ -1816,7 +1825,8 @@ class BringupMeasurementSpec extends AnyFunSpec {
       name: String,
       driver: => TwoDieTestDriver,
       defines: Seq[String],
-      timeoutCycles: Long
+      timeoutCycles: Long,
+      psij: Boolean = false
   ): os.Path = {
     val workDir = Utils.buildRoot / name
     val probe = workDir / "probe.tcl"
@@ -1828,7 +1838,7 @@ class BringupMeasurementSpec extends AnyFunSpec {
          |""".stripMargin
     )
     Utils.simulate(
-      new TwoDieSimTop(driver, channelDelayPs = 40.0),
+      new TwoDieSimTop(driver, channelDelayPs = 40.0, psij = psij),
       Utils.writeXrunSimScriptWith(probe, defines),
       workDir
     )
@@ -2160,6 +2170,27 @@ class BringupMeasurementSpec extends AnyFunSpec {
           new BringupRateTestDriver(r),
           Seq("RX_APERTURE_RANDOM"),
           BringupRateTestDriver.timeoutCycles
+        )
+      }
+  }
+
+  describe(
+    "Bring-up between two dies with the PSIJ tracker on RX data lane 4 under PhyTest"
+  ) {
+    // As a link with the tracker ships: the tracker's tile in place of lane
+    // 4's, its code following the lane's `Dctrl` count (0) once the RX clock
+    // runs. The same run as above, so lane 4 must come out like the rest.
+    for (r <- Seq(BringupRate(0, 0), BringupRate(2, 0)))
+      it(
+        s"should centre the forwarded clock, then carry a manual pattern and a clean BER run on every lane, the tracker's included, at ${r.name
+            .replace('_', ' ')} using Xcelium"
+      ) {
+        simulate(
+          s"BringupRate_psij_${r.name}",
+          new BringupRateTestDriver(r),
+          Seq("RX_APERTURE_RANDOM"),
+          BringupRateTestDriver.timeoutCycles,
+          psij = true
         )
       }
   }

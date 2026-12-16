@@ -135,6 +135,9 @@ class PhyDebugIO(numLanes: Int = 16) extends Bundle {
   val sbTxDataD1 = Output(Bool())
   // TX global divided clock, i.e. the clock the TX lanes take their words on.
   val txDivClk = Output(Clock())
+  // `vin_gated` for the duty-cycle corrector controllers of the tester's
+  // lanes, all of them on TxClk: high while the TX clock gate may stop it.
+  val txDccVinGated = Output(Bool())
   // RX global divided clock, the one the RX lanes hand their words over on.
   val rxDivClk = Output(Clock())
   // The PHY test clock, the tile's `PhyTestClk`; the router takes it to the
@@ -142,12 +145,13 @@ class PhyDebugIO(numLanes: Int = 16) extends Bundle {
   val phyTestClk = Output(Clock())
   // The clocks the lane clock distribution network delivers to the tester's
   // observation muxes, one buffered branch per mux:
-  //   - the quadrature TX clock divided by 16 and by 256;
+  //   - the quadrature TX clock divided by 16;
+  //   - the PSIJ trainer PLL divided by 16, low on a PHY without it;
   //   - the digital bypass, sideband bypass and reference clocks, each after
   //     its clock receiver;
   //   - the TX and forwarded RX clocks, each divided by 256.
   val txClkQDiv16 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
-  val txClkQDiv256 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
+  val psijPllDiv16 = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val digitalBypassClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val sidebandBypassClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
   val refClk = Output(Vec(ClkDistNetwork.numDebugMuxes, Clock()))
@@ -260,6 +264,9 @@ class PhyClkRstIO extends Bundle {
   // runs.
   val rxClkEn = Input(Bool())
 
+  // The PSIJ tracker and trainer PLL, on a PHY that has them.
+  val psij = new PhyPsijIO
+
   // Per-PLL lock from the clocking tile, which ties both high (the PLL cells
   // have no lock output). After a change, the register block waits for the
   // PLL `mainClkSel` selects before opening the clocks. X2 counts as locked
@@ -322,9 +329,8 @@ class TxLaneDigitalCtlIO extends Bundle {
   val tile = new TxLaneCtlIO
   val shuffler = Vec(32, UInt(5.W))
   val sample_negedge = Bool()
-  // The tile's duty-cycle corrector, from the DCC controller in the register
-  // block.
-  val dcc = new DccPinsIO
+  // The settings of the tile's duty-cycle corrector controller.
+  val dcc = new DccCtlIO
 }
 
 class RxLaneDigitalCtlIO extends Bundle {
@@ -333,8 +339,8 @@ class RxLaneDigitalCtlIO extends Bundle {
   val tile = new RxLaneCtlIO
   val shuffler = Vec(32, UInt(5.W))
   val sample_negedge = Bool()
-  // The tile's duty-cycle corrector.
-  val dcc = new DccPinsIO
+  // The settings of the tile's duty-cycle corrector controller.
+  val dcc = new DccCtlIO
 }
 
 class PhyRegsIO(numLanes: Int = 16) extends Bundle {
@@ -348,6 +354,8 @@ class PhyRegsIO(numLanes: Int = 16) extends Bundle {
   // an RX tile like the rest; its delay line and corrector are on its
   // deserializer's clock, not on the tap it hands the lane clock network. The
   // N clock bump has only a termination, so only its `RES_ON` does anything.
+  // On the PSIJ tracker's lane the tracker is part of the tile, and `Dctrl`
+  // reaches the tile's delay line as the tracker's manual code.
   val rxctl = Input(Vec(numLanes + 4, new RxLaneDigitalCtlIO))
   // Per TX lane (indexed like `txctl`): whole-UI delay before the serializer,
   // 0 to `Phy.MaxUiDelay`. At 1, a word's last UI goes out first in the next
@@ -372,16 +380,13 @@ class PhyRegsIO(numLanes: Int = 16) extends Bundle {
   val rxUiDelay =
     Input(Vec(Phy.numRxDataLanes(numLanes), UInt(Phy.uiDelayWidth.W)))
 
-  // DCC STATUS
-  // Each tile's duty-cycle comparator decision, straight from the tile:
-  // asynchronous. Both in lane order, `txctl` and `rxctl`; RX has no entry for
-  // the N clock bump, the last.
-  val txDccCmpQ = Output(Vec(Phy.numTxLanes(numLanes), Bool()))
-  val rxDccCmpQ = Output(Vec(Phy.numRxLanes(numLanes), Bool()))
-  // A flop toggling on each divided clock. The DCC controller watches them to
-  // tell when the lanes' clocks are gated.
-  val txDivToggle = Output(Bool())
-  val rxDivToggle = Output(Bool())
+  // DUTY-CYCLE CORRECTORS
+  // The RDAC code every tile's controller calibrates to.
+  val dccTarget = Input(UInt(Dcc.RdacWidth.W))
+  // Each tile's controller status, in lane order, `txctl` and `rxctl`; RX has
+  // no entry for the N clock bump, the last.
+  val txDcc = Output(Vec(Phy.numTxLanes(numLanes), new DccStatusIO))
+  val rxDcc = Output(Vec(Phy.numRxLanes(numLanes), new DccStatusIO))
 }
 
 /** Raw overrides of the PHY's analog macro pins that the register file
@@ -399,11 +404,27 @@ class PhyRawIO(numLanes: Int) extends Bundle {
     */
   val rxDcc = Vec(Phy.numRxLanes(numLanes), new RawOverride(new DccRawPinsIO))
 
-  /** The sideband clock and data drivers. */
-  val sbDriver = Vec(2, new RawOverride(new PadDriverRawPinsIO))
-
   /** Every tile's and divider's reset pin, each its own bit. */
   val rst = new RawOverride(new PhyRstRawPinsIO(numLanes))
+
+  /** The PSIJ trainer PLL's pins that follow its enable, and its debug
+    * divider's reset. Only on a PHY with the PLL.
+    */
+  val psijPll = new RawOverride(new PsijPllRawPinsIO)
+
+  /** The PSIJ tracker's manual code, which the tracker lane's `Dctrl` count
+    * sets. Only on a PHY with the tracker.
+    */
+  val psijCode = new RawOverride(UInt(PsijTracker.codeWidth.W))
+}
+
+/** The PSIJ trainer PLL's pins that the decoded path ties to its enable, as
+  * written: `reset`, `Dbias` and its debug divider's `RESET`.
+  */
+class PsijPllRawPinsIO extends Bundle {
+  val reset = Bool()
+  val Dbias = UInt(9.W)
+  val debugDivRst = Bool()
 }
 
 /** The PHY's reset pins, active high, one bit each: in place of the shared
@@ -413,8 +434,8 @@ class PhyRstRawPinsIO(numLanes: Int) extends Bundle {
   val txTile = UInt((numLanes + 4).W)
   val rxTile = UInt(Phy.numRxLanes(numLanes).W)
 
-  /** `txClkDiv`, `rxClkDiv`, `txClkQDebugDiv`, `txClkQDebugDiv1`, `txDebugDiv`,
-    * `rxDebugDiv`, from bit 0.
+  /** `txClkDiv`, `rxClkDiv`, `txClkQDebugDiv`, `txDebugDiv`, `rxDebugDiv` and
+    * the PSIJ tracker's reference divider, from bit 0.
     */
   val divider = UInt(6.W)
 
@@ -439,12 +460,28 @@ class PhyIO(numLanes: Int = 16) extends Bundle {
   val top = new PhyBumpsIO(numLanes)
 }
 
+/** @param psijTrackerLane
+  *   the RX data lane whose tile has the PSIJ tracker built in, if any
+  * @param hasPsijPll
+  *   whether the PHY has the PSIJ trainer PLL
+  * @param dccCalImpl
+  *   the source of `dcc_cal`, the controller beside each lane tile
+  */
 class Phy(
     numLanes: Int = 16,
-    clkDistLayout: ClkDistLayout = ClkDistLayout.Behavioral
+    clkDistLayout: ClkDistLayout = ClkDistLayout.Behavioral,
+    psijTrackerLane: Option[Int] = None,
+    hasPsijPll: Boolean = false,
+    dccCalImpl: DccCalImpl = DccCalImpl.Model
 )(implicit includeDefaultModels: Boolean = false)
     extends RawModule {
   val io = IO(new PhyIO(numLanes))
+  psijTrackerLane.foreach(lane =>
+    require(
+      lane >= 0 && lane < numLanes,
+      s"the PSIJ tracker drives a data lane, not lane $lane"
+    )
+  )
 
   // Single-ended clock bumps, each into a clock receiver (ESD clamp
   // and receiver in one macro, not inverting). All four are the same cell; the
@@ -506,6 +543,30 @@ class Phy(
   phyTestRstSync.io.clk := io.clkRst.phyTestClk
   io.clkRst.phyTestRst := !phyTestRstSync.io.rstbSync
 
+  // DUTY-CYCLE CORRECTORS
+  //
+  // Each lane tile's controller runs on the PHY test clock, beside its tile,
+  // with its settings from `txctl`/`rxctl`. For mode 3 it needs to know when
+  // its lane's clock may stop. The TX lanes' clock stops at the TX clock gate,
+  // and the RX lanes' at the RX clock gate. Each flag follows its gate's
+  // enable alone. So the RX clock stops with no flag when the RX runs on
+  // TxClkQ and the TX gate shuts, and when a partner stops its forwarded clock
+  // between bursts.
+  def dccLane(dcc: DccLaneIO, ctl: DccCtlIO, vinGated: Bool): Unit = {
+    dcc.clk := io.clkRst.phyTestClk
+    dcc.rst := io.clkRst.phyTestRst
+    dcc.ctl := ctl
+    dcc.target := io.regs.dccTarget
+    dcc.vinGated := vinGated
+  }
+  val txDccVinGated = Module(new DccVinGated)
+  txDccVinGated.io.clk := io.clkRst.phyTestClk
+  txDccVinGated.io.en := io.clkRst.clkEn
+  val rxDccVinGated = Module(new DccVinGated)
+  rxDccVinGated.io.clk := io.clkRst.phyTestClk
+  rxDccVinGated.io.en := io.clkRst.rxClkEn
+  io.debug.txDccVinGated := txDccVinGated.io.vinGated
+
   // Lane clocks are single-ended; each tile makes its own differential pair.
   // The network sends TxClk to the data, valid and track lanes and TxClkQ to
   // the two forwarded-clock lanes. It also carries the analog and PHY test
@@ -528,23 +589,19 @@ class Phy(
   io.debug.sidebandBypassClk := clkDist.io.muxSidebandBypassClk
   io.debug.refClk := clkDist.io.muxRefClk
 
-  // Set up sideband. Each bump gets an `SbDriver`, which is the 2:1 serializer
-  // and the pad driver as one cell.
+  // Set up sideband. Each bump gets an `SbDriver`, which is the 2:1 serializer,
+  // the pad driver and the ESD clamp as one cell.
   val sbTxClk = Module(new SbDriver)
   sbTxClk.io.in := io.sb.txClk
   io.top.sbTxClk := sbTxClk.io.out.asClock
-  sbTxClk.io.ctl := PadDriverCtlIO.full
-  sbTxClk.io.raw := io.raw.sbDriver(0)
   val sbTxData = Module(new SbDriver)
   sbTxData.io.in := io.sb.txData
   io.top.sbTxData := sbTxData.io.out
-  sbTxData.io.ctl := PadDriverCtlIO.full
-  sbTxData.io.raw := io.raw.sbDriver(1)
   // Each sideband RX bump lands on a receiver, its ESD clamp and a buffer.
   val sbRxClkRx = Module(new SbReceiver)
   val sbRxDataRx = Module(new SbReceiver)
-  sbRxClkRx.io.Vin := io.top.sbRxClk.asBool
-  sbRxDataRx.io.Vin := io.top.sbRxData
+  sbRxClkRx.io.D2D_RX := io.top.sbRxClk.asBool
+  sbRxDataRx.io.D2D_RX := io.top.sbRxData
   io.sb.rxClk := sbRxClkRx.io.Vout.asClock
   io.sb.rxData := sbRxDataRx.io.Vout
   // The half rate pairs as the bump drivers take them.
@@ -606,33 +663,119 @@ class Phy(
 
   // Observation dividers.
   //
-  // The tester's muxes watch the quadrature TX clock divided by 16 and by 256,
-  // through two dividers, and the TX and RX clocks divided by 256, through
-  // one more divider on each global divider's output. The network buffers
-  // every clock into a divider and every divided clock on from it, so none of
-  // these wires is the router's. Each takes its direction's divider reset.
+  // The tester's muxes watch the quadrature TX clock divided by 16, through
+  // one divider, and the TX and RX clocks divided by 256, through one more
+  // divider on each global divider's output. The network buffers every clock
+  // into a divider and every divided clock on from it, so none of these wires
+  // is the router's. Each takes its direction's divider reset.
   val txClkQDebugDiv = Module(new Divider16Tx)
-  val txClkQDebugDiv1 = Module(new Divider16Tx)
-  txClkQDebugDiv.io.CLK_Single := clkDist.io.txClkQDebugDivClk(0)
-  txClkQDebugDiv1.io.CLK_Single := clkDist.io.txClkQDebugDivClk(1)
+  txClkQDebugDiv.io.CLK_Single := clkDist.io.txClkQDebugDivClk
   txClkQDebugDiv.io.RESET := rstPin(txDividerRstHi, dividerRaw(2))
-  txClkQDebugDiv1.io.RESET := rstPin(txDividerRstHi, dividerRaw(3))
   clkDist.io.txClkQDiv16 := txClkQDebugDiv.io.CLK16
-  clkDist.io.txClkQDiv256 := txClkQDebugDiv1.io.CLK16
   io.debug.txClkQDiv16 := clkDist.io.muxTxClkQDiv16
-  io.debug.txClkQDiv256 := clkDist.io.muxTxClkQDiv256
   val txDebugDiv = Module(new Divider16Tx)
   clkDist.io.txClkDiv16 := txClkDiv.io.CLK16
   txDebugDiv.io.CLK_Single := clkDist.io.txDebugDivClk
-  txDebugDiv.io.RESET := rstPin(txDividerRstHi, dividerRaw(4))
+  txDebugDiv.io.RESET := rstPin(txDividerRstHi, dividerRaw(3))
   clkDist.io.txClkDiv256 := txDebugDiv.io.CLK16
   io.debug.txClkDiv256 := clkDist.io.muxTxClkDiv256
   val rxDebugDiv = Module(new Divider16Rx)
   clkDist.io.rxClkDiv16 := rxClkDiv.io.CLK16
   rxDebugDiv.io.CLK_Single := clkDist.io.rxDebugDivClk
-  rxDebugDiv.io.RESET := rstPin(rxDividerRstHi, dividerRaw(5))
+  rxDebugDiv.io.RESET := rstPin(rxDividerRstHi, dividerRaw(4))
   clkDist.io.rxClkDiv256 := rxDebugDiv.io.CLK16
   io.debug.rxClkDiv256 := clkDist.io.muxRxClkDiv256
+
+  // PSIJ TRACKER
+  //
+  // The tracker is part of one RX data lane's tile (`RxPsijLane`): it drives
+  // the tile's local delay line, and its replica runs on the tile's own clock.
+  // So that the lane works whether or not the tracker does, the tracker starts
+  // out of the loop: with `autoEn` low, the lane's own delay register goes to
+  // the lane, as a tap count, from the tracker's next update. Updates follow
+  // the tracker's reference, which runs whenever the RX clock and the RX
+  // dividers do. With `rst` set the lane stays at 16 taps.
+  //
+  // The reference is the RX clock from the tree's root, divided by 16 on the
+  // debug supply. The lane loop below wires the rest of the tracker's pins.
+  if (psijTrackerLane.nonEmpty) {
+    val refDiv = Module(new Divider16Rx)
+    refDiv.suggestName("psijTrackerRefDiv")
+    refDiv.io.CLK_Single := clkDist.io.psijTrackerRefDivClk
+    refDiv.io.RESET := rstPin(rxDividerRstHi, dividerRaw(5))
+    clkDist.io.psijTrackerRefDiv16 := refDiv.io.CLK16
+  } else {
+    clkDist.io.psijTrackerRefDiv16 := false.B.asClock
+    io.clkRst.psij.trackerStatus := 0.U.asTypeOf(io.clkRst.psij.trackerStatus)
+  }
+
+  // PSIJ TRAINER PLL
+  //
+  // An 8 GHz PLL with a canceller for one periodic supply tone. It runs only
+  // for observation: its clock goes to the tester's muxes divided by 16, and
+  // at full rate to the TX data debug lane, which can take it in place of
+  // TxClk. Its supply is its own, apart from that path's.
+  if (hasPsijPll) {
+    val pll = Module(new PsijPll)
+    pll.suggestName("psijPll")
+    val psij = io.clkRst.psij
+    pll.io.clk_ref := clkDist.io.psijPllRefClk
+    // As PLL8: off with its RDAC at zero, and its loop held, unless the raw
+    // override drives them as written.
+    val pllRaw = io.raw.psijPll
+    pll.io.reset := Mux(pllRaw.sel, pllRaw.pins.reset, !psij.pllEn)
+    pll.io.Dbias := Mux(
+      pllRaw.sel,
+      pllRaw.pins.Dbias,
+      Mux(psij.pllEn, psij.pllCfg.dbias, 0.U)
+    )
+    pll.io.byp_en := !psij.pllCfg.autoEn
+    pll.io.kp := psij.pllCfg.kp
+    pll.io.ki := psij.pllCfg.ki
+    pll.io.code_init := psij.pllCfg.codeInit
+    pll.io.code_byp := psij.pllCfg.codeByp
+    pll.io.Dcoarse := psij.pllDcoarse
+    pll.io.Dcoarseb := ~psij.pllDcoarse
+    val c = psij.pllCanceller
+    pll.io.lms_en := c.lmsEn
+    pll.io.trn_auto := c.trnAuto
+    pll.io.w0_manual := c.w0Manual
+    pll.io.trk_en := c.trkEn
+    pll.io.freeze := c.freeze
+    pll.io.phis_sel := c.phisSel
+    pll.io.mu_sh0 := c.muSh0
+    pll.io.mu_sh1 := c.muSh1
+    pll.io.gear_en := c.gearEn
+    pll.io.trk_sel := c.trkSel
+    pll.io.listen_sel := c.listenSel
+    pll.io.thr_k := c.thrK
+    pll.io.mon_sel := c.monSel
+    pll.io.mon_hold := c.monHold
+    psij.pllStatus.codeInt := pll.io.code_int
+    psij.pllStatus.codeFrac := pll.io.code_frac
+    psij.pllStatus.stage := pll.io.stage
+    psij.pllStatus.u := pll.io.u_out
+    psij.pllStatus.w0 := pll.io.w0
+    psij.pllStatus.a := pll.io.a_out
+    psij.pllStatus.b := pll.io.b_out
+    psij.pllStatus.mon := pll.io.mon
+    clkDist.io.psijPllClk := pll.io.clk_out
+    // Held while the PLL is off, so it leaves reset before the PLL's clock
+    // starts.
+    val debugDiv = Module(new Divider16Tx)
+    debugDiv.suggestName("psijPllDebugDiv")
+    debugDiv.io.CLK_Single := clkDist.io.psijPllDebugDivClk
+    debugDiv.io.RESET :=
+      Mux(pllRaw.sel, pllRaw.pins.debugDivRst, !psij.pllEn).asAsyncReset
+    clkDist.io.psijPllDiv16 := debugDiv.io.CLK16
+    clkDist.io.txDebugClkFromPsijPll := psij.txDebugClkFromPll
+  } else {
+    clkDist.io.psijPllClk := false.B.asClock
+    clkDist.io.psijPllDiv16 := false.B.asClock
+    clkDist.io.txDebugClkFromPsijPll := false.B
+    io.clkRst.psij.pllStatus := 0.U.asTypeOf(io.clkRst.psij.pllStatus)
+  }
+  io.debug.psijPllDiv16 := clkDist.io.muxPsijPllDiv16
 
   // The UI delays and the backup handoff registers below hold only data, so
   // they take each datapath reset flop directly, as an asynchronous reset,
@@ -688,7 +831,7 @@ class Phy(
     )
     txShuffler.io.permutation := io.regs.txctl(lane).shuffler
 
-    val txLane = Module(new TxLane);
+    val txLane = Module(new TxLane(dccCalImpl));
     txLane.suggestName(laneName);
     // The tile's divider reset is active high, `txDividerRstb` active low.
     txLane.io.rst := rstPin(txDividerRstHi, io.raw.rst.pins.txTile(lane))
@@ -711,14 +854,13 @@ class Phy(
       io.top.txClkN := txLane.io.dout.asClock
     }
     txLane.io.ctl := io.regs.txctl(lane).tile
-    txLane.io.dcc := io.regs.txctl(lane).dcc
+    dccLane(
+      txLane.io.dcc,
+      io.regs.txctl(lane).dcc,
+      txDccVinGated.io.vinGated
+    )
     txLane.io.dccRaw := io.raw.txDcc(lane)
-    io.regs.txDccCmpQ(lane) := txLane.io.cmpQ
-  }
-  io.regs.txDivToggle := withClockAndReset(io.clkRst.txDivClk, txDataRegRst) {
-    val t = RegInit(false.B)
-    t := !t
-    t
+    io.regs.txDcc(lane) := txLane.io.dcc.status
   }
 
   // RX Lanes
@@ -730,7 +872,7 @@ class Phy(
     // it is single-ended, so only the P lane is an RX tile, with a tap ahead
     // of its deserializer. The N bump has a termination and an ESD clamp and
     // nothing else; its termination takes that lane's `RES_ON`.
-    val rxClkP = Module(new RxClkLane)
+    val rxClkP = Module(new RxClkLane(dccCalImpl))
     val rxClkN = Module(new RxTermination)
     rxClkN.io.D2D_RX := io.top.rxClkN.asBool
     rxClkN.io.RES_ON := io.regs.rxctl(Phy.clkNLane(numLanes)).tile.RES_ON
@@ -754,19 +896,34 @@ class Phy(
       val laneName = Phy.laneName("rx", lane, numLanes)
 
       // A data lane is named by its role alone (`rxdata0`), with no prefix
-      // from this `val`, as the physical flow knows it.
+      // from this `val`, as the physical flow knows it. The PSIJ tracker's
+      // lane is the tile with the tracker built in.
       val rxLane: RxDataLaneIO =
         if (lane == Phy.clkPLane(numLanes)) rxClkP.io
+        else if (psijTrackerLane.contains(lane))
+          noPrefix {
+            val trackerLane = Module(new RxPsijLane(dccCalImpl))
+            trackerLane.suggestName(laneName)
+            trackerLane.io.psijRefClk := clkDist.io.psijTrackerRefClk
+            trackerLane.io.psijCfg := io.clkRst.psij.tracker
+            trackerLane.io.psijCodeRaw := io.raw.psijCode
+            io.clkRst.psij.trackerStatus := trackerLane.io.psijStatus
+            trackerLane.io
+          }
         else
           noPrefix {
-            val dataLane = Module(new RxDataLane)
+            val dataLane = Module(new RxDataLane(dccCalImpl))
             dataLane.suggestName(laneName)
             dataLane.io
           }
       rxLane.ctl := io.regs.rxctl(lane).tile
-      rxLane.dcc := io.regs.rxctl(lane).dcc
+      dccLane(
+        rxLane.dcc,
+        io.regs.rxctl(lane).dcc,
+        rxDccVinGated.io.vinGated
+      )
       rxLane.dccRaw := io.raw.rxDcc(lane)
-      io.regs.rxDccCmpQ(lane) := rxLane.cmpQ
+      io.regs.rxDcc(lane) := rxLane.dcc.status
       // As on TX, the bump fan-out is the one place a lane index becomes a
       // role.
       if (lane < numLanes) {
@@ -817,12 +974,6 @@ class Phy(
 
   // The words the RX queues take each `rxDivClk` cycle, delayed in UI as they
   // came off the shufflers.
-  io.regs.rxDivToggle := withClockAndReset(io.clkRst.rxDivClk, rxDataRegRst) {
-    val t = RegInit(false.B)
-    t := !t
-    t
-  }
-
   val rxLaneDelayed = withClockAndReset(io.clkRst.rxDivClk, rxDataRegRst) {
     VecInit(
       (0 until Phy.numRxDataLanes(numLanes)).map(lane =>

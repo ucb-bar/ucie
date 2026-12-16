@@ -2,6 +2,7 @@ package edu.berkeley.cs.uciedigital.tilelink
 
 import chisel3._
 import edu.berkeley.cs.uciedigital.sideband.SidebandParams
+import edu.berkeley.cs.uciedigital.phy.macros.DccCalImpl
 import chisel3.util._
 import freechips.rocketchip.subsystem.{PBUS, TLBusWrapperLocation}
 import org.chipsalliance.cde.config.{Parameters, Field}
@@ -64,7 +65,18 @@ case class UcieTLParams(
     // bump, which a chip with several links can keep to one of them. Without
     // it the lane's registers stay in the map but read 0 and drop writes, so
     // every link keeps one register layout.
-    hasTxDebugLane: Boolean = true
+    hasTxDebugLane: Boolean = true,
+    // The RX data lane whose delay line the PHY's PSIJ tracker drives, if it
+    // has one. A chip that wants one tracker builds it into a single link.
+    // Without it the tracker's registers read 0 and drop writes.
+    psijTrackerLane: Option[Int] = None,
+    // Whether the PHY has the PSIJ trainer PLL. Without it its registers read
+    // 0 and drop writes.
+    hasPsijPll: Boolean = false,
+    // Source of `dcc_cal`, the controller beside each lane tile: the public
+    // model, or the real controller from physical design (see
+    // `DccCalImpl`).
+    dccCalImpl: DccCalImpl = DccCalImpl.Model
 ) extends ChipletLinkParams
     with ChipletLinkWrapperInstantiationLike {
   def managerBusWhere = managerWhere

@@ -89,21 +89,18 @@ module TX_EDIT4_DCC (
 
 endmodule
 
-module pad_driver (
-  input din,
-  output dout,
-  input en,
-  input en_b,
-  input [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl,
-  input [`PAD_DRIVER_SEGMENTS-1:0] pd_ctlb
+// Shim matching the `High_Speed_Driver` blackbox in `phy/macros/PadDriver.scala`:
+// a pad driver with no enable or impedance control.
+//
+// VDD and VSS are pins on the cell; this shim ties them off so the
+// digital-only flow does not have to route supplies.
+module High_Speed_Driver (
+  input IN,
+  output IO_signal
 );
   pad_driver_cell drv (
-      .din(din),
-      .pu_ctl(pu_ctl),
-      .pd_ctlb(pd_ctlb),
-      .en(en),
-      .enb(en_b),
-      .dout(dout),
+      .din(IN),
+      .dout(IO_signal),
       .vdd(1'b1),
       .vss(1'b0)
   );
@@ -190,72 +187,82 @@ module txdata_tile (
 endmodule
 
 // Sideband bump driver: the 2:1 serializer and the pad driver as one cell,
-// matching the `sb_driver` blackbox in `phy/macros/SbDriver.scala`.
+// matching the `SIDEBAND_TX` blackbox in `phy/macros/SbDriver.scala`.
 //
 // VDD and VSS are pins on the cell; this shim ties them off so the
 // digital-only flow does not have to route supplies.
-module sb_driver (
-  input clk,
-  input d0,
-  input d1,
-  input [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl,
-  input [`PAD_DRIVER_SEGMENTS-1:0] pd_ctlb,
-  input en,
-  input en_b,
-  output out
+module SIDEBAND_TX (
+  input CLK,
+  input EVEN,
+  input ODD,
+  output IO_signal
 );
   wire serdout;
-  ser21 ser (
-      .din({d1, d0}),
-      .clk(clk),
+  sb_ser ser (
+      .clk(CLK),
+      .even(EVEN),
+      .odd(ODD),
       .dout(serdout)
   );
   pad_driver_cell drv (
       .din(serdout),
-      .pu_ctl(pu_ctl),
-      .pd_ctlb(pd_ctlb),
-      .en(en),
-      .enb(en_b),
-      .dout(out),
+      .dout(IO_signal),
       .vdd(1'b1),
       .vss(1'b0)
   );
 endmodule
 
 interface sb_driver_tile_intf;
-    // Half rate bits and the clock to serialize them on.
+    // Half rate bits and the clock to serialize them on. `d0` goes out first.
     logic clk, d0, d1;
-    logic [`PAD_DRIVER_SEGMENTS-1:0] pu_ctl, pd_ctlb;
-    logic en, enb;
     wire vdd, vss;
 endinterface
 
-// The tile behind `sb_driver`: a 2:1 serializer feeding a pad driver. Its bump
-// is a pin for the same reason `txdata_tile`'s is.
+// The tile behind `SIDEBAND_TX`: its 2:1 serializer feeding a pad driver. Its
+// bump is a pin for the same reason `txdata_tile`'s is.
 module sb_driver_tile (
     sb_driver_tile_intf intf,
     output out
 );
     wire serdout;
-    ser21 ser (
-        .din({intf.d1, intf.d0}),
+    sb_ser ser (
         .clk(intf.clk),
+        .even(intf.d1),
+        .odd(intf.d0),
         .dout(serdout)
     );
     pad_driver_cell drv (
         .din(serdout),
-        .pu_ctl(intf.pu_ctl),
-        .pd_ctlb(intf.pd_ctlb),
-        .en(intf.en),
-        .enb(intf.enb),
         .dout(out),
         .vdd(intf.vdd),
         .vss(intf.vss)
     );
 endmodule
 
-// 2:1 double data rate serializer, shared by the mainband serializer tree and
-// the sideband bump drivers.
+// The 2:1 serializer in `SIDEBAND_TX`. Two flops take `even` and `odd` on the
+// rising edge of `clk`, and a third retakes `even` on the falling edge. A mux
+// passes that third flop while `clk` is high and `odd` while it is low, so of
+// a pair taken on one rising edge, `odd` goes out first.
+module sb_ser (
+    input logic clk,
+    input logic even,
+    input logic odd,
+    output logic dout
+);
+    // Zero before the first edges, so an idle bump does not start at X.
+    logic even_q = 1'b0, odd_q = 1'b0, even_neg = 1'b0;
+
+    always @(posedge clk) begin
+        even_q <= even;
+        odd_q <= odd;
+    end
+
+    always @(negedge clk) even_neg <= even_q;
+
+    assign dout = clk ? even_neg : odd_q;
+endmodule
+
+// 2:1 double data rate serializer, the cell of the mainband serializer tree.
 module ser21 (
     input logic [1:0] din,
     input logic clk,

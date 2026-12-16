@@ -4,12 +4,15 @@ import chisel3._
 import chisel3.util._
 import chisel3.experimental.BundleLiterals._
 
+import edu.berkeley.cs.uciedigital.phy.macros.clocking.RstSync
+
 /** The duty-cycle corrector (`dcc`) inside every TX and RX lane tile, and the
-  * logic that drives it.
+  * controller beside each tile that drives it.
   *
   * The cell has an actuator, two banks of switches that move the clock's duty
   * cycle, and a sensing path: a filter on the corrected clock, a 7-bit RDAC for
-  * a reference, and a clocked comparator between the two.
+  * a reference, and a clocked comparator between the two. Its controller,
+  * `dcc_cal`, decodes a code into the switch enables and runs the calibration.
   */
 object Dcc {
 
@@ -36,6 +39,10 @@ object Dcc {
   /** Load band for the clock frequency: 0 16 GHz, 1 12 GHz, 2 or 3 8 GHz. */
   val BandWidth = 2
 
+  /** PHY test clock cycles `vin_gated` stays high after a clock enable rises.
+    */
+  val VinGatedFallCycles = 8
+
   /** The actuator's pins for a code and band: `en_n`, `en_p_b` and `cap_sel`,
     * as the cell's decoder builds them.
     */
@@ -51,49 +58,91 @@ object Dcc {
   }
 }
 
-/** One lane's DCC control, as the controller or the registers drive it. The
-  * lane decodes `code` and `band` into the actuator's switch enables and makes
-  * the complements the cell also takes.
+/** What a lane's controller does, its `mode`. */
+object DccMode {
+  val Width = 2
+
+  /** The actuator takes `codeIn`, and nothing else runs. The reset mode. */
+  val Bypass = 0
+
+  /** Calibrate from `codeIn`, then hold the code. */
+  val Hold = 1
+
+  /** Calibrate, then track. The lane's clock must never stop. */
+  val Track = 2
+
+  /** As [[Track]], but a tracking round runs only while `vin_gated` is low. */
+  val TrackGated = 3
+}
+
+/** One lane's controller settings. Entering mode 1, 2 or 3 from 0 starts a
+  * calibration, and mode 0 ends it. To calibrate again, go through mode 0.
   */
-class DccPinsIO extends Bundle {
+class DccCtlIO extends Bundle {
 
-  /** Actuator code, `Dcc.CodeMin` to `Dcc.CodeMax`. */
-  val code = SInt(Dcc.CodeWidth.W)
+  /** [[DccMode]]. */
+  val mode = UInt(DccMode.Width.W)
 
-  /** Load band, `Dcc.BandWidth` bits. Change it only with the lane's clock
-    * gated.
+  /** Load band: 0 16 GHz, 1 12 GHz, 2 or 3 8 GHz. Change it only while the
+    * lane's clock is stopped, then calibrate again.
     */
   val band = UInt(Dcc.BandWidth.W)
 
-  /** RDAC code for the comparator's reference. */
-  val rdac = UInt(Dcc.RdacWidth.W)
-
-  /** Swaps the comparator's inputs. */
-  val swap = Bool()
-
-  /** Connects the sense filter. Low, the filter holds its last value. */
-  val senseEn = Bool()
-
-  /** The comparator decides on its rising edge. */
-  val cmpClk = Bool()
+  /** The actuator's code in mode 0, and the code a calibration starts from. The
+    * controller clamps it to `Dcc.CodeMin` to `Dcc.CodeMax`.
+    */
+  val codeIn = SInt(Dcc.CodeWidth.W)
 }
 
-object DccPinsIO {
+object DccCtlIO {
 
-  /** Every switch on, sensing off, the RDAC at mid-scale, 16 GHz band. */
-  def idle: DccPinsIO = (new DccPinsIO).Lit(
-    _.code -> 0.S(Dcc.CodeWidth.W),
-    _.band -> 0.U,
-    _.rdac -> Dcc.RdacMid.U,
-    _.swap -> false.B,
-    _.senseEn -> false.B,
-    _.cmpClk -> false.B
+  /** Mode 0 at code 0, every switch on, in the 8 GHz band of the reset
+    * clocking.
+    */
+  def bypass: DccCtlIO = (new DccCtlIO).Lit(
+    _.mode -> DccMode.Bypass.U,
+    _.band -> 2.U,
+    _.codeIn -> 0.S(Dcc.CodeWidth.W)
   )
 }
 
-/** Every pin of one lane's corrector, as the cell names them, but the `_b`
-  * complements: the tile wrappers drive each from its pair, since nothing needs
-  * a pair apart.
+/** One lane's controller status. Each bit is a flop on the PHY test clock, the
+  * clock the register block runs on, so it is read with no synchronizer.
+  */
+class DccStatusIO extends Bundle {
+
+  /** The calibration runs. */
+  val calibrating = Bool()
+
+  /** Modes 2 and 3: the calibration is done, and tracking rounds run. */
+  val tracking = Bool()
+
+  /** The actuator's code. The enables follow it one cycle later. */
+  val code = SInt(Dcc.CodeWidth.W)
+}
+
+/** What a lane tile's controller takes and gives. */
+class DccLaneIO extends Bundle {
+
+  /** The PHY test clock. */
+  val clk = Input(Clock())
+
+  /** The PHY test domain's reset, active high. The lane releases it on `clk`
+    * through a synchronizer of its own.
+    */
+  val rst = Input(Bool())
+  val ctl = Input(new DccCtlIO)
+
+  /** The RDAC code of a 50% duty cycle: `Dcc.RdacMid`. */
+  val target = Input(UInt(Dcc.RdacWidth.W))
+
+  /** High while the lane's clock may be stopped. See [[DccVinGated]]. */
+  val vinGated = Input(Bool())
+  val status = Output(new DccStatusIO)
+}
+
+/** Every pin `dcc_cal` drives on its tile, as the cell names them, but the `_b`
+  * complements, which follow their pairs: nothing needs a pair apart.
   */
 class DccRawPinsIO extends Bundle {
   val en_n = UInt(Dcc.PullDownSwitches.W)
@@ -107,8 +156,8 @@ class DccRawPinsIO extends Bundle {
 
 object DccRawPinsIO {
 
-  /** The pins `DccPinsIO.idle` decodes to: every switch on, sensing off, the
-    * RDAC at mid-scale, the 8 GHz band.
+  /** What `dcc_cal` drives in mode 0 at code 0 from reset: every switch on,
+    * sensing off, the RDAC at mid-scale, the 8 GHz band.
     */
   def idle: DccRawPinsIO = (new DccRawPinsIO).Lit(
     _.en_n -> ((BigInt(1) << Dcc.PullDownSwitches) - 1).U,
@@ -119,22 +168,6 @@ object DccRawPinsIO {
     _.cmp_swap -> false.B,
     _.cmp_clk -> false.B
   )
-
-  /** The pins for a code, band and sensing state: what the controller and the
-    * per-lane registers drive unless the lane's raw override is on.
-    */
-  def apply(p: DccPinsIO): DccRawPinsIO = {
-    val (enN, enPB, capSel) = Dcc.decode(p.code, p.band)
-    val w = Wire(new DccRawPinsIO)
-    w.en_n := enN
-    w.en_p_b := enPB
-    w.cap_sel := capSel
-    w.sense_en := p.senseEn
-    w.rdac_code := p.rdac
-    w.cmp_swap := p.swap
-    w.cmp_clk := p.cmpClk
-    w
-  }
 }
 
 /** A raw override: with `sel`, a macro's pins come from `pins` as written,
@@ -156,475 +189,163 @@ object RawOverride {
   }
 }
 
-/** What the controller does. */
-object DccMode {
-  val Width = 2
-
-  /** Open loop: each lane's DCC pins come straight from its registers. */
-  val OpenLoop = 0
-
-  /** Calibrate the selected lanes once, then hold their codes. */
-  val Once = 1
-
-  /** Calibrate the selected lanes, then keep re-calibrating them in turn. */
-  val Continuous = 2
-}
-
-/** The calibration's search. Counts are in comparator periods.
+/** Which source `dcc_cal`, the controller beside each tile, comes from.
+  *
+  * The lanes instantiate it as a blackbox, so a physical design can swap the
+  * public model for the real controller and keep its source out of this
+  * repository. Such an implementation lives in the physical design's project:
+  *
+  *   - Its module is `dcc_cal`, with the port list of `dcc_cal.v`.
+  *   - Its resources are classpath paths, so they can be in any project on the
+  *     classpath.
+  *   - It is a case class or case object: implementations are compared as part
+  *     of `UcieTLParams`.
   */
-class DccSearchParams extends Bundle {
+trait DccCalImpl {
 
-  /** Actuator code a full calibration starts from. */
-  val startCode = SInt(Dcc.CodeWidth.W)
-
-  /** RDAC code the two comparator offset searches centre on: 63, half the
-    * supply, calibrates to a 50% duty cycle.
+  /** The Verilog `dcc_cal` needs: its source and the modules it instantiates.
     */
-  val target = UInt(Dcc.RdacWidth.W)
-
-  /** Coarse step of the actuator's code. */
-  val coarse = UInt(4.W)
-
-  /** Periods between coarse steps. */
-  val coarseEvery = UInt(6.W)
-
-  /** Periods between fine steps. */
-  val fineEvery = UInt(6.W)
-
-  /** Most fine steps a search takes before it averages. */
-  val settleMax = UInt(6.W)
-
-  /** Log2 of the fine steps each search averages over (4: 16 steps). */
-  val avgLog2 = UInt(3.W)
-
-  /** Periods the filter settles for after it connects, before any decision
-    * counts.
-    */
-  val settle = UInt(6.W)
+  def resources(includeDefaultModels: Boolean): Seq[String]
 }
 
-/** The calibration's timing, in PHY test clock cycles. */
-class DccTimingParams extends Bundle {
+object DccCalImpl {
 
-  /** PHY test clock cycles `cmp_clk` stays high, and then low. Below 3 counts
-    * as 3: a decision crosses back through a two-flop synchronizer before the
-    * comparator's next edge.
+  /** The public functional model, `dcc_cal.v`, for simulation. Mode 0 is exact;
+    * a calibration is a short search of its own.
     */
-  val halfPeriod = UInt(4.W)
-
-  /** PHY test clock cycles without a transition of a direction's divided clock
-    * after which that direction's clock counts as stopped.
-    */
-  val activityWindow = UInt(8.W)
-
-  /** In continuous mode, PHY test clock cycles between one lane's
-    * re-calibration and the next lane's.
-    */
-  val trackInterval = UInt(16.W)
+  case object Model extends DccCalImpl {
+    def resources(includeDefaultModels: Boolean) =
+      if (includeDefaultModels) Seq("/vsrc/dcc_cal.v") else Seq()
+  }
 }
 
-/** Both, each one register. */
-class DccCalParams extends Bundle {
-  val search = new DccSearchParams
-  val timing = new DccTimingParams
-}
-
-object DccCalParams {
-  def default: DccCalParams = (new DccCalParams).Lit(
-    _.search.startCode -> 0.S(Dcc.CodeWidth.W),
-    _.search.target -> Dcc.RdacMid.U,
-    _.search.coarse -> 8.U,
-    _.search.coarseEvery -> 16.U,
-    _.search.fineEvery -> 8.U,
-    _.search.settleMax -> 16.U,
-    _.search.avgLog2 -> 4.U,
-    _.search.settle -> 16.U,
-    _.timing.halfPeriod -> 4.U,
-    _.timing.activityWindow -> 64.U,
-    _.timing.trackInterval -> 1024.U
-  )
-}
-
-class DccControllerIO(numLanes: Int, numGroups: Int) extends Bundle {
-  val mode = Input(UInt(DccMode.Width.W))
-
-  /** Starts a calibration of every lane in `laneMask`, in `Once` or
-    * `Continuous` mode. Ignored while one is running.
-    */
-  val start = Input(Bool())
-  val laneMask = Input(UInt(numLanes.W))
-  val params = Input(new DccCalParams)
-
-  /** Load band for every lane the controller drives. */
-  val band = Input(UInt(Dcc.BandWidth.W))
-
-  /** Each lane's pins in open-loop mode. */
-  val openLoop = Input(Vec(numLanes, new DccPinsIO))
-
-  /** Each lane's `cmp_q`, straight from the cell: asynchronous. */
-  val cmpQ = Input(Vec(numLanes, Bool()))
-
-  /** A flop toggling on each clock group's divided clock, asynchronous: it
-    * stops when that group's lane clocks are gated.
-    */
-  val groupToggle = Input(Vec(numGroups, Bool()))
-
-  val pins = Output(Vec(numLanes, new DccPinsIO))
-  val cmpQSync = Output(Vec(numLanes, Bool()))
-  val groupActive = Output(Vec(numGroups, Bool()))
-  val resultCode = Output(Vec(numLanes, SInt(Dcc.CodeWidth.W)))
-  val resultRdac = Output(Vec(numLanes, UInt(Dcc.RdacWidth.W)))
-
-  /** Lanes with a completed calibration since the last `start`. */
-  val calibrated = Output(UInt(numLanes.W))
-  val busy = Output(Bool())
-
-  /** The lane being calibrated, while `busy`. */
-  val lane = Output(UInt(log2Ceil(numLanes max 2).W))
-}
-
-/** Calibrates the DCCs of `numLanes` lanes, one lane at a time. It runs on the
-  * PHY test clock.
-  *
-  * A full calibration of a lane runs five searches, each a bang-bang loop on
-  * the comparator's decision: steps of `coarse` every `coarseEvery` periods
-  * until a step reverses (actuator searches only), then steps of one every
-  * `fineEvery` periods until one reverses (at most `settleMax`), then the mean
-  * of `2^avgLog2` more fine steps.
-  *   1. The actuator's code from `startCode`, inputs straight, RDAC at
-  *      `target`, without the mean.
-  *   1. The RDAC's code, inputs straight, actuator held.
-  *   1. The RDAC's code, inputs swapped. Half the difference of the two means
-  *      is the comparator's offset in RDAC steps, `n`.
-  *   1. The actuator's code, inputs straight, RDAC at `target + n`.
-  *   1. The actuator's code, inputs swapped, RDAC at `target - n`.
-  * The lane then holds the code nearest the mean of the last two locks, with
-  * sensing off.
-  *
-  * In continuous mode each later pass over a lane runs searches 2 to 5 from its
-  * held code, the actuator searches with fine steps only, so the live code
-  * moves only a step or two from lock while it does. The lane gets the new code
-  * when the pass ends.
-  *
-  * Each lane belongs to a clock group (`laneGroup`). While a group's divided
-  * clock is stopped, its lane's filter would integrate a dead clock, so the
-  * controller disconnects the filter (it holds) and stops `cmp_clk`. When the
-  * clock is back it waits `settle` periods and restarts the search it was in,
-  * which drops any decision taken while the stop went unseen.
-  */
-class DccController(val laneGroup: Seq[Int]) extends Module {
-  val numLanes = laneGroup.length
-  val numGroups = laneGroup.max + 1
-  require(numLanes >= 1 && laneGroup.forall(_ >= 0))
-  val io = IO(new DccControllerIO(numLanes, numGroups))
-
-  private val laneW = log2Ceil(numLanes max 2)
-  private val sumW = 16
-  private val valW = 10
-  private val p = io.params.search
-  private val tp = io.params.timing
-
-  // Comparator decisions and clock activity, synchronized.
-  val qSync = VecInit(
-    io.cmpQ.map(q => freechips.rocketchip.util.SynchronizerShiftReg(q, 2))
-  )
-  io.cmpQSync := qSync
-  val groupActive = VecInit(io.groupToggle.map { t =>
-    val s = freechips.rocketchip.util.SynchronizerShiftReg(t, 2)
-    val prev = RegNext(s, false.B)
-    val idle = RegInit(255.U(8.W))
-    idle := Mux(s =/= prev, 0.U, Mux(idle === 255.U, idle, idle + 1.U))
-    idle < tp.activityWindow
+/** `dcc_cal`, one tile's controller, with its port names. */
+class DccCal(impl: DccCalImpl)(implicit includeDefaultModels: Boolean = false)
+    extends BlackBox
+    with HasBlackBoxResource {
+  val io = IO(new Bundle {
+    val clk = Input(Clock())
+    val rst_n = Input(Bool())
+    val mode = Input(UInt(DccMode.Width.W))
+    val code_in = Input(UInt(Dcc.CodeWidth.W))
+    val band = Input(UInt(Dcc.BandWidth.W))
+    val target = Input(UInt(Dcc.RdacWidth.W))
+    val vin_gated = Input(Bool())
+    val cmp_q = Input(Bool())
+    val cmp_clk = Output(Bool())
+    val en_n = Output(UInt(Dcc.PullDownSwitches.W))
+    val en_p_b = Output(UInt(Dcc.PullUpSwitches.W))
+    val cap_sel = Output(UInt(2.W))
+    val cap_sel_b = Output(UInt(2.W))
+    val rdac_code = Output(UInt(Dcc.RdacWidth.W))
+    val cmp_swap = Output(Bool())
+    val cmp_swap_b = Output(Bool())
+    val sense_en = Output(Bool())
+    val sense_en_b = Output(Bool())
+    val code = Output(UInt(Dcc.CodeWidth.W))
+    val calibrating = Output(Bool())
+    val tracking = Output(Bool())
   })
-  io.groupActive := groupActive
-  val laneActive = VecInit(laneGroup.map(groupActive(_)))
 
-  val half = Mux(tp.halfPeriod < 3.U, 3.U(4.W), tp.halfPeriod)
-  val lastPhase = (half << 1) - 1.U
-  val decidePhase = half + 2.U
-  val avg = (1.U(9.W) << p.avgLog2)(8, 0)
-  val roundShift = p.avgLog2 +& 1.U
-  val calibrating = io.mode =/= DccMode.OpenLoop.U
-  val continuous = io.mode === DccMode.Continuous.U
+  override val desiredName = "dcc_cal"
 
-  // Per-lane results.
-  val resCode = RegInit(VecInit(Seq.fill(numLanes)(0.S(Dcc.CodeWidth.W))))
-  val resRdac = RegInit(
-    VecInit(Seq.fill(numLanes)(Dcc.RdacMid.U(Dcc.RdacWidth.W)))
+  impl.resources(includeDefaultModels).foreach(addResource)
+}
+
+object DccCal {
+
+  /** The tile pins `dcc_cal` drives. Both use the same names. */
+  val tilePins: Seq[String] = Seq(
+    "en_n",
+    "en_p_b",
+    "cap_sel",
+    "cap_sel_b",
+    "rdac_code",
+    "cmp_swap",
+    "cmp_swap_b",
+    "sense_en",
+    "sense_en_b",
+    "cmp_clk"
   )
-  val calibrated = RegInit(0.U(numLanes.W))
 
-  // Sequencing.
-  val busy = RegInit(false.B)
-  val inPass = RegInit(false.B)
-  val lane = RegInit(0.U(laneW.W))
-  val pending = RegInit(0.U(numLanes.W))
-  val tracking = RegInit(false.B)
-  val idleLeft = RegInit(0.U(16.W))
-
-  // The comparator's clock and the decision it returns.
-  val phase = RegInit(0.U(5.W))
-  val decision = RegInit(false.B)
-  val settleLeft = RegInit(0.U(6.W))
-  val needRestart = RegInit(false.B)
-
-  // The search, as `dcc_cal.va` keeps it.
-  val code = RegInit(0.S(Dcc.CodeWidth.W))
-  val rc = RegInit(Dcc.RdacMid.U(Dcc.RdacWidth.W))
-  val swp = RegInit(false.B)
-  val search = RegInit(0.U(3.W))
-  val stage = RegInit(0.U(2.W))
-  val cnt = RegInit(0.U(6.W))
-  val last = RegInit(0.S(2.W))
-  val nfine = RegInit(0.U(6.W))
-  val nsum = RegInit(0.U(9.W))
-  val sum = RegInit(0.S(sumW.W))
-  val sum2 = RegInit(0.S(sumW.W))
-  val sum3 = RegInit(0.S(sumW.W))
-  val rset = RegInit(Dcc.RdacMid.U(Dcc.RdacWidth.W))
-  // Where the current search started, to restart it after a clock stop.
-  val searchCode = RegInit(0.S(Dcc.CodeWidth.W))
-  val searchRc = RegInit(Dcc.RdacMid.U(Dcc.RdacWidth.W))
-
-  // Stage a search starts in: the RDAC searches and every tracking search
-  // skip the coarse steps.
-  def firstStage(s: UInt, track: Bool): UInt =
-    Mux(s === 1.U || s === 2.U || track, 1.U, 0.U)
-
-  def clearSearch(): Unit = {
-    cnt := 0.U
-    last := 0.S
-    nfine := 0.U
-    nsum := 0.U
-    sum := 0.S
-    phase := 0.U
-    settleLeft := p.settle
+  /** Puts a tile's controller, `dccCal`, in the tile's wrapper, with its own
+    * reset synchronizer, `dccRstSync`. Each output goes to the tile's pin of
+    * the same name through one 2:1 mux, the tile's raw override (`raw`): with
+    * its select low, the pin is `dcc_cal`'s flop. The select is static while
+    * the pins are in use (it is set with the lane's clock stopped), and a mux
+    * with a still select passes its input without a hazard, so a pin cannot
+    * glitch. With it high, every pin is as written, each `_b` the complement of
+    * its pair.
+    */
+  def attach(
+      io: DccLaneIO,
+      tile: Record,
+      impl: DccCalImpl,
+      raw: RawOverride[DccRawPinsIO]
+  )(implicit
+      includeDefaultModels: Boolean
+  ): Unit = {
+    val rstSync = Module(new RstSync)
+    rstSync.suggestName("dccRstSync")
+    rstSync.io.clk := io.clk
+    rstSync.io.rstbAsync := !io.rst
+    val cal = Module(new DccCal(impl))
+    cal.suggestName("dccCal")
+    cal.io.clk := io.clk
+    cal.io.rst_n := rstSync.io.rstbSync
+    cal.io.mode := io.ctl.mode
+    cal.io.code_in := io.ctl.codeIn.asUInt
+    cal.io.band := io.ctl.band
+    cal.io.target := io.target
+    cal.io.vin_gated := io.vinGated
+    val r = raw.pins
+    val rawPins: Map[String, Data] = Map(
+      "en_n" -> r.en_n,
+      "en_p_b" -> r.en_p_b,
+      "cap_sel" -> r.cap_sel,
+      "cap_sel_b" -> ~r.cap_sel,
+      "rdac_code" -> r.rdac_code,
+      "cmp_swap" -> r.cmp_swap,
+      "cmp_swap_b" -> !r.cmp_swap,
+      "sense_en" -> r.sense_en,
+      "sense_en_b" -> !r.sense_en,
+      "cmp_clk" -> r.cmp_clk
+    )
+    for (pin <- tilePins) {
+      val c = cal.io.elements(pin).asUInt
+      tile.elements(pin) := Mux(raw.sel, rawPins(pin).asUInt, c)
+        .asTypeOf(tile.elements(pin))
+    }
+    cal.io.cmp_q := tile.elements("cmp_q")
+    io.status.calibrating := cal.io.calibrating
+    io.status.tracking := cal.io.tracking
+    io.status.code := cal.io.code.asSInt
   }
+}
 
-  def beginLane(l: UInt, track: Bool): Unit = {
-    inPass := true.B
-    lane := l
-    tracking := track
-    val s = Mux(track, 1.U, 0.U)
-    val c = Mux(track, resCode(l), p.startCode)
-    search := s
-    stage := firstStage(s, track)
-    code := c
-    rc := p.target
-    swp := false.B
-    sum2 := 0.S
-    sum3 := 0.S
-    rset := p.target
-    searchCode := c
-    searchRc := p.target
-    needRestart := false.B
-    clearSearch()
+/** `vin_gated` for the controllers of the lanes on one clock: high while that
+  * clock may be stopped, for mode 3.
+  *
+  * `en` is the enable of the clock gate that stops the clock. It must come
+  * straight from a flop, as it sets every flop here at once. When it falls, the
+  * flag rises with it, before the gate stops the clock a few of the clock's
+  * periods later. When it rises, the flag falls `Dcc.VinGatedFallCycles` cycles
+  * of `clk` later, after the gate has let the clock through. The flag is a
+  * flop's output, so it cannot glitch, and a short low pulse on `en` still
+  * holds it high for that many cycles.
+  */
+class DccVinGated extends RawModule {
+  val io = IO(new Bundle {
+
+    /** The PHY test clock. */
+    val clk = Input(Clock())
+
+    /** The clock gate's enable. Asynchronous. */
+    val en = Input(Bool())
+    val vinGated = Output(Bool())
+  })
+
+  io.vinGated := withClockAndReset(io.clk, (!io.en).asAsyncReset) {
+    ShiftRegister(false.B, Dcc.VinGatedFallCycles, true.B, true.B)
   }
-
-  val laneOn = laneActive(lane)
-  val myQ = qSync(lane)
-
-  when(!calibrating) {
-    busy := false.B
-    inPass := false.B
-  }.elsewhen(io.start && !busy) {
-    val mask = io.laneMask
-    when(mask.orR) {
-      busy := true.B
-      pending := mask
-      calibrated := calibrated & ~mask
-      beginLane(PriorityEncoder(mask), false.B)
-    }
-  }.elsewhen(busy && !inPass) {
-    // Continuous mode, between two lanes.
-    when(idleLeft =/= 0.U) {
-      idleLeft := idleLeft - 1.U
-    }.otherwise {
-      val todo = Mux(pending.orR, pending, io.laneMask)
-      when(todo.orR) {
-        val next = PriorityEncoder(todo)
-        pending := todo
-        beginLane(next, calibrated(next))
-      }.otherwise {
-        busy := false.B
-      }
-    }
-  }.elsewhen(busy && !laneOn) {
-    // The lane's clock is stopped: hold the filter, stop the comparator, and
-    // restart this search once the clock is back.
-    needRestart := true.B
-    phase := 0.U
-  }.elsewhen(busy && needRestart) {
-    needRestart := false.B
-    code := searchCode
-    rc := searchRc
-    stage := firstStage(search, tracking)
-    clearSearch()
-  }.elsewhen(busy) {
-    phase := Mux(phase === lastPhase, 0.U, phase + 1.U)
-    when(phase === decidePhase) {
-      decision := myQ
-    }
-    when(phase === lastPhase && settleLeft =/= 0.U) {
-      settleLeft := settleLeft - 1.U
-    }
-    when(phase === lastPhase && settleLeft === 0.U) {
-      // One step of `dcc_cal.va`, on the decision from this period's edge.
-      val dec = Mux(phase === decidePhase, myQ, decision)
-      val up = dec === swp
-      val dir = Mux(up, 1.S(2.W), -1.S(2.W))
-      val isRef = search === 1.U || search === 2.U
-      val v0 = Wire(SInt(valW.W))
-      v0 := Mux(isRef, rc.zext, code)
-      val lo = Mux(isRef, 0.S(valW.W), Dcc.CodeMin.S(valW.W))
-      val hi = Mux(isRef, Dcc.RdacMax.S(valW.W), Dcc.CodeMax.S(valW.W))
-      val v = WireDefault(v0)
-      val next = WireDefault(false.B)
-      val sumN = WireDefault(sum)
-      val cntN = cnt + 1.U
-      cnt := cntN
-      when(stage === 0.U && cntN >= p.coarseEvery) {
-        cnt := 0.U
-        when(last =/= 0.S && dir =/= last) {
-          v := v0 +% dir
-          stage := 1.U
-          nfine := 1.U
-          last := dir
-        }.otherwise {
-          val vc = v0 +% Mux(up, p.coarse.zext, -(p.coarse.zext))
-          v := vc
-          last := dir
-          when(vc >= hi || vc <= lo) {
-            stage := 1.U
-            nfine := 0.U
-            last := -dir
-          }
-        }
-      }.elsewhen(stage === 1.U && cntN >= p.fineEvery) {
-        cnt := 0.U
-        val nf = nfine + 1.U
-        nfine := nf
-        last := dir
-        when((last =/= 0.S && dir =/= last) || nf >= p.settleMax) {
-          stage := 2.U
-          sumN := 0.S
-          nsum := 0.U
-          next := search === 0.U
-        }
-        when(
-          !(search === 0.U && ((last =/= 0.S && dir =/= last) ||
-            nf >= p.settleMax))
-        ) {
-          v := v0 +% dir
-        }
-      }.elsewhen(stage === 2.U && cntN >= p.fineEvery) {
-        cnt := 0.U
-        sumN := sum +% v0
-        val ns = nsum + 1.U
-        nsum := ns
-        when(ns < avg) {
-          v := v0 +% dir
-        }.otherwise {
-          next := true.B
-        }
-      }
-      sum := sumN
-      val vc = Mux(v > hi, hi, Mux(v < lo, lo, v))
-      when(isRef) {
-        rc := vc.asUInt(Dcc.RdacWidth - 1, 0)
-      }.otherwise {
-        code := vc(Dcc.CodeWidth - 1, 0).asSInt
-      }
-      when(next) {
-        val s = search + 1.U
-        val nCode =
-          WireDefault(Mux(isRef, code, vc(Dcc.CodeWidth - 1, 0).asSInt))
-        val nRc = WireDefault(Mux(isRef, vc.asUInt(Dcc.RdacWidth - 1, 0), rc))
-        val twoT = p.target << 1
-        switch(search) {
-          is(1.U) {
-            sum2 := sumN
-            swp := true.B
-          }
-          is(2.U) {
-            val rlo = Mux(twoT > Dcc.RdacMax.U, twoT - Dcc.RdacMax.U, 0.U)
-            val rhi = Mux(twoT < Dcc.RdacMax.U, twoT, Dcc.RdacMax.U)
-            val r = p.target.zext +& ((sum2 -& sumN +& avg.zext) >> roundShift)
-            val rClamped = Mux(
-              r > rhi.zext,
-              rhi,
-              Mux(r < rlo.zext, rlo, r.asUInt)
-            )(Dcc.RdacWidth - 1, 0)
-            rset := rClamped
-            nRc := rClamped
-            swp := false.B
-          }
-          is(3.U) {
-            sum3 := sumN
-            // In range: `rset` was clamped so that its mirror is.
-            nRc := (twoT - rset)(Dcc.RdacWidth - 1, 0)
-            swp := true.B
-          }
-          is(4.U) {
-            val c = (sum3 +& sumN +& avg.zext) >> roundShift
-            val cClamped = Mux(
-              c > Dcc.CodeMax.S,
-              Dcc.CodeMax.S,
-              Mux(c < Dcc.CodeMin.S, Dcc.CodeMin.S, c)
-            )(Dcc.CodeWidth - 1, 0).asSInt
-            nCode := cClamped
-            nRc := rset
-            swp := false.B
-          }
-        }
-        code := nCode
-        rc := nRc
-        search := s
-        stage := firstStage(s, tracking)
-        cnt := 0.U
-        last := 0.S
-        nfine := 0.U
-        searchCode := nCode
-        searchRc := nRc
-        settleLeft := 0.U
-        when(search === 4.U) {
-          // This lane is done.
-          resCode(lane) := nCode
-          resRdac(lane) := rset
-          calibrated := calibrated | UIntToOH(lane, numLanes)
-          val left = pending & ~UIntToOH(lane, numLanes)
-          pending := left
-          when(continuous) {
-            inPass := false.B
-            idleLeft := tp.trackInterval
-          }.elsewhen(left.orR) {
-            beginLane(PriorityEncoder(left), false.B)
-          }.otherwise {
-            busy := false.B
-            inPass := false.B
-          }
-        }
-      }
-    }
-  }
-
-  // Pins. The comparator clock goes out of a flop per lane, so a lane change
-  // can't glitch it.
-  for (i <- 0 until numLanes) {
-    val mine = busy && inPass && lane === i.U
-    val engaged = mine && laneOn && !needRestart
-    val cal = Wire(new DccPinsIO)
-    cal.code := Mux(mine, code, resCode(i))
-    cal.band := io.band
-    cal.rdac := Mux(mine, rc, resRdac(i))
-    cal.swap := mine && swp
-    cal.senseEn := engaged
-    cal.cmpClk := RegNext(engaged && phase < half, false.B)
-    io.pins(i) := Mux(calibrating, cal, io.openLoop(i))
-  }
-  io.resultCode := resCode
-  io.resultRdac := resRdac
-  io.calibrated := calibrated
-  io.busy := busy
-  io.lane := lane
 }

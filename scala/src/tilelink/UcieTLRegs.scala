@@ -11,11 +11,7 @@ import edu.berkeley.cs.uciedigital.phytest._
 import freechips.rocketchip.diplomacy.{SimpleDevice, AddressSet}
 import edu.berkeley.cs.uciedigital.phy.macros.{
   Dcc,
-  DccCalParams,
-  DccController,
-  DccMode,
-  DccPinsIO,
-  PadDriverCtlIO,
+  DccCtlIO,
   RxDataLane,
   TxLaneCtlIO
 }
@@ -214,8 +210,8 @@ class UcieTLRegs(
           w.shuffler(i) := i.U(5.W)
         }
         w.sample_negedge := false.B
-        // Driven by the DCC controller; see `dcc` below.
-        w.dcc := DccPinsIO.idle
+        // The corrector in bypass at code 0; see `dccTarget` below.
+        w.dcc := DccCtlIO.bypass
         w
       })))
       val rxctl = RegInit(VecInit(Seq.fill(params.numLanes + 5)({
@@ -232,25 +228,16 @@ class UcieTLRegs(
           w.shuffler(i) := i.U(5.W)
         }
         w.sample_negedge := false.B
-        // Driven by the DCC controller; see `dcc` below.
-        w.dcc := DccPinsIO.idle
+        w.dcc := DccCtlIO.bypass
         w
       })))
       // DEBUG CIRCUITRY
       // Everything below drives the tester's debug hardware rather than the
       // link: the observation bumps and the TX data debug lane.
       //
-      // Pad drivers for the observation bumps, `mux0` then `mux1`.
-      val debugDriverctl = RegInit(VecInit(Seq.fill(PhyTest.NumDebugDrivers)({
-        val w = Wire(new PadDriverCtlIO)
-        w.pu_ctl := 0.U
-        w.pd_ctl := 0.U
-        w.en := false.B
-        w.en_b := true.B
-        w
-      })))
       // What each observation bump watches, `mux0` then `mux1`: independent
-      // indices into `PhyTest.DebugMuxInputs`.
+      // indices into `PhyTest.DebugMuxInputs`. The bumps' drivers have no
+      // enable.
       val debugMuxSel = RegInit(
         VecInit(
           Seq.fill(PhyTest.NumDebugDrivers)(
@@ -268,70 +255,21 @@ class UcieTLRegs(
           w.shuffler(i) := i.U(5.W)
         }
         w.sample_negedge := false.B
-        w.dcc := DccPinsIO.idle
+        w.dcc := DccCtlIO.bypass
         w
       })
 
       // DUTY-CYCLE CORRECTORS
-      // Every TX and RX tile has one, the P forwarded-clock RX tile included.
-      // One `DccController` drives them all: open loop (each lane's
-      // `txDcc`/`rxDcc` register straight to its pins), or calibrating the
-      // lanes in the masks, once or continuously. `txDcc`, its results and
-      // `dccCalTxMask` are indexed like `txctl`, with the TX debug lane last;
-      // `rxDcc`, its results and `dccCalRxMask` like `rxctl` (the N clock
-      // bump's entries do nothing: it has no tile).
-      val numTxDcc = params.numLanes + 6
+      // Every TX and RX tile has one, the P forwarded-clock RX tile included,
+      // with its own controller beside it. Each lane's mode, band and code are
+      // the `dcc` field of its `txctl`/`rxctl` entry, the TX debug lane's of
+      // `debugTxctl`; they map as `txDcc_N` and `rxDcc_N`, indexed like
+      // `txctl` with the debug lane last, and like `rxctl`. The RDAC target is
+      // one register for every lane. The controllers run on this block's clock,
+      // so their status reads with no synchronizer, and their settings come
+      // straight from these flops.
+      val dccTarget = RegInit(Dcc.RdacMid.U(Dcc.RdacWidth.W))
       val numRxctl = params.numLanes + 5
-      val txDcc = RegInit(VecInit(Seq.fill(numTxDcc)(DccPinsIO.idle)))
-      val rxDcc = RegInit(VecInit(Seq.fill(numRxctl)(DccPinsIO.idle)))
-      val dccMode = RegInit(DccMode.OpenLoop.U(DccMode.Width.W))
-      // Load band for every corrector: 0 16 GHz, 1 12 GHz, 2 8 GHz, matching
-      // the main clock. Out of reset, PLL8.
-      val dccBand = RegInit(2.U(Dcc.BandWidth.W))
-      val dccCalParams = RegInit(DccCalParams.default)
-      val dccCalTxMask = RegInit(((BigInt(1) << numTxDcc) - 1).U(numTxDcc.W))
-      val dccCalRxMask = RegInit(((BigInt(1) << numRxctl) - 1).U(numRxctl.W))
-      val dccCalStart = Wire(DecoupledIO(UInt(1.W)))
-      dccCalStart.ready := true.B
-      // The controller's lanes: every TX tile in `txDcc` order, then the RX
-      // tiles in `rxctl` order. The PHY's RX lanes are clocked by the RX clock
-      // (group 1); the TX tiles, and the loopback receiver, which samples with
-      // a TX clock, by the TX clock (group 0).
-      val rxDccLanes =
-        (0 until Phy.numRxLanes(params.numLanes)) :+ (params.numLanes + 4)
-      val dcc = Module(
-        new DccController(
-          Seq.fill(numTxDcc)(0) ++ rxDccLanes.map(l =>
-            if (l == params.numLanes + 4) 0 else 1
-          )
-        )
-      )
-      dcc.io.mode := dccMode
-      dcc.io.start := dccCalStart.valid
-      dcc.io.laneMask := Cat(
-        VecInit(rxDccLanes.map(dccCalRxMask(_))).asUInt,
-        dccCalTxMask
-      )
-      dcc.io.params := dccCalParams
-      dcc.io.band := dccBand
-      dcc.io.openLoop := VecInit(txDcc ++ rxDccLanes.map(rxDcc(_)))
-      dcc.io.cmpQ := VecInit(
-        io.phy.txDccCmpQ ++
-          Seq(io.test.loopbackTxDccCmpQ, io.test.txDebugDccCmpQ) ++
-          io.phy.rxDccCmpQ :+ io.test.loopbackRxDccCmpQ
-      )
-      dcc.io.groupToggle := VecInit(io.phy.txDivToggle, io.phy.rxDivToggle)
-      def txDccPins(l: Int): DccPinsIO = dcc.io.pins(l)
-      def rxDccPins(l: Int): DccPinsIO =
-        dcc.io.pins(numTxDcc + rxDccLanes.indexOf(l))
-      // Each lane's result: code, RDAC, whether it has a calibration, and its
-      // comparator's live decision, synchronized.
-      def dccResult(i: Int): UInt = Cat(
-        dcc.io.resultCode(i).asUInt,
-        dcc.io.resultRdac(i),
-        dcc.io.calibrated(i),
-        dcc.io.cmpQSync(i)
-      )
 
       val debugTxTestMode = RegInit(TxTestMode.manual)
       val debugTxDataMode = RegInit(DataMode.finite)
@@ -536,40 +474,26 @@ class UcieTLRegs(
       // feature, so these go to PhyTest, not the PHY.
       io.test.txValidLaneSel := applyShift(txValidLaneSel)
       io.test.rxValidLaneSel := applyShift(rxValidLaneSel)
-      // Each lane's control, with its corrector's pins from the controller.
-      def withTxDcc(c: TxLaneDigitalCtlIO, l: Int): TxLaneDigitalCtlIO = {
-        val w = WireDefault(c)
-        w.dcc := txDccPins(l)
-        w
-      }
-      def withRxDcc(c: RxLaneDigitalCtlIO, l: Int): RxLaneDigitalCtlIO = {
-        val w = WireDefault(c)
-        w.dcc := (if (rxDccLanes.contains(l)) rxDccPins(l) else DccPinsIO.idle)
-        w
-      }
       io.phy.txctl := applyShift(
-        VecInit((0 until params.numLanes + 4).map(l => withTxDcc(txctl(l), l)))
+        VecInit((0 until params.numLanes + 4).map(txctl(_)))
       )
       io.phy.rxctl := applyShift(
-        VecInit((0 until params.numLanes + 4).map(l => withRxDcc(rxctl(l), l)))
+        VecInit((0 until params.numLanes + 4).map(rxctl(_)))
       )
+      io.phy.dccTarget := applyShift(dccTarget)
+      io.test.dccTarget := applyShift(dccTarget)
       io.phy.txUiDelay := applyShift(txUiDelay)
       io.phy.rxUiDelay := applyShift(rxUiDelay)
       io.test.rxUiDelay := applyShift(rxUiDelay)
       // The last lane control slot belongs to the tester's loopback pair, which
       // lives in PhyTest rather than in the PHY.
-      io.test.loopbackTxctl := applyShift(
-        withTxDcc(txctl(params.numLanes + 4), params.numLanes + 4)
-      )
-      io.test.loopbackRxctl := applyShift(
-        withRxDcc(rxctl(params.numLanes + 4), params.numLanes + 4)
-      )
+      io.test.loopbackTxctl := applyShift(txctl(params.numLanes + 4))
+      io.test.loopbackRxctl := applyShift(rxctl(params.numLanes + 4))
 
       // Debug circuitry: the observation bump drivers and the TX data debug
       // lane, all owned by PhyTest.
-      io.test.driverctl := applyShift(debugDriverctl)
       io.test.debugMuxSel := applyShift(debugMuxSel)
-      io.test.txctl := applyShift(withTxDcc(debugTxctl, params.numLanes + 5))
+      io.test.txctl := applyShift(debugTxctl)
       io.test.txDebugTestMode := applyShift(debugTxTestMode)
       io.test.txDebugDataMode := applyShift(debugTxDataMode)
       io.test.txDebugLfsrSeed := applyShift(debugTxLfsrSeed)
@@ -741,8 +665,6 @@ class UcieTLRegs(
         toRegFieldRw(debugTxPacketsToSend, "debugTxPacketsToSend")
       ).map(txDebugField) ++ (0 until 16).map((i: Int) => {
         txDebugField(toRegFieldRw(debugData(i), s"debugData_${i}"))
-      }) ++ (0 until debugDriverctl.length).map((i: Int) => {
-        toRegFieldRw(debugDriverctl(i), s"debugDriverctl_${i}")
       }) ++ (Seq(
         toRegFieldRw(debugTxctl.tile, s"debugTxctlTile")
       ) ++ (0 until 32).map((j: Int) =>
@@ -855,30 +777,43 @@ class UcieTLRegs(
         ),
         toRegFieldRw(rxAutoSeed, "rxAutoSeed"),
         toRegFieldR(tlRxFifoOverflow, "tlRxFifoOverflow"),
-        // The duty-cycle correctors.
-        toRegFieldRw(dccMode, "dccMode"),
-        toRegFieldRw(dccBand, "dccBand"),
-        toRegFieldRw(dccCalParams.search, "dccCalSearch"),
-        toRegFieldRw(dccCalParams.timing, "dccCalTiming"),
-        toRegFieldRw(dccCalTxMask, "dccCalTxMask"),
-        toRegFieldRw(dccCalRxMask, "dccCalRxMask"),
-        RegField.w(1, dccCalStart, RegFieldDesc("dccCalStart", "")),
-        toRegFieldR(dcc.io.busy, "dccCalBusy"),
-        toRegFieldR(dcc.io.lane, "dccCalLane"),
-        toRegFieldR(dcc.io.groupActive.asUInt, "dccClkActive")
-      ) ++ txDcc.zipWithIndex.map { case (d, i) =>
-        toRegFieldRw(d, s"txDcc_$i")
-      } ++ rxDcc.zipWithIndex.map { case (d, i) =>
-        if (rxDccLanes.contains(i)) toRegFieldRw(d, s"rxDcc_$i")
-        else inertField(d.getWidth, s"rxDcc_$i", "no RX tile, so no corrector")
-      } ++ (0 until numTxDcc).map(i =>
-        toRegFieldR(dccResult(i), s"txDccResult_$i")
+        // The duty-cycle correctors: the target, each lane's settings, then
+        // each lane's status.
+        toRegFieldRw(dccTarget, "dccTarget")
+      ) ++ (0 until params.numLanes + 5).map(i =>
+        toRegFieldRw(txctl(i).dcc, s"txDcc_$i")
+      ) ++ Seq(
+        txDebugField(
+          toRegFieldRw(debugTxctl.dcc, s"txDcc_${params.numLanes + 5}")
+        )
+      ) ++ (0 until numRxctl).map(i =>
+        if (i == Phy.clkNLane(params.numLanes))
+          inertField(
+            rxctl(i).dcc.getWidth,
+            s"rxDcc_$i",
+            "no RX tile, so no corrector"
+          )
+        else toRegFieldRw(rxctl(i).dcc, s"rxDcc_$i")
+      ) ++ (0 until params.numLanes + 4).map(i =>
+        toRegFieldR(applyShift(io.phy.txDcc(i)), s"txDccStatus_$i")
+      ) ++ Seq(
+        toRegFieldR(
+          applyShift(io.test.loopbackTxDcc),
+          s"txDccStatus_${params.numLanes + 4}"
+        ),
+        txDebugField(
+          toRegFieldR(
+            applyShift(io.test.txDebugDcc),
+            s"txDccStatus_${params.numLanes + 5}"
+          )
+        )
       ) ++ (0 until numRxctl).map(i =>
         toRegFieldR(
-          if (rxDccLanes.contains(i))
-            dccResult(numTxDcc + rxDccLanes.indexOf(i))
-          else 0.U(dccResult(0).getWidth.W),
-          s"rxDccResult_$i"
+          // The N clock bump has no tile, so its entry reads 0.
+          if (i < Phy.numRxLanes(params.numLanes)) applyShift(io.phy.rxDcc(i))
+          else if (i == params.numLanes + 4) applyShift(io.test.loopbackRxDcc)
+          else 0.U.asTypeOf(io.phy.rxDcc(0)),
+          s"rxDccStatus_$i"
         )
       ) ++ Seq(
         // The P clock lane's last two words and its pattern SRAM select;

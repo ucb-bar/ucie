@@ -147,7 +147,7 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
   * shared: no crossing joins the two dies' chip clocks, only each die's PHY
   * clocks to the partner's.
   */
-class TwoDieTestHarness(channelDelayPs: Double)(implicit
+class TwoDieTestHarness(channelDelayPs: Double, psij: Boolean = false)(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
 ) extends LazyModule {
@@ -172,7 +172,8 @@ class TwoDieTestHarness(channelDelayPs: Double)(implicit
         UcieTLParams(
           includeDefaultModels = includeDefaultModels,
           sim = true,
-          maxInflight = 1
+          maxInflight = 1,
+          psijTrackerLane = Option.when(psij)(4)
         ),
         Seq(AddressSet(0x0, 0xffffL)),
         TestHarness.beatBytes,
@@ -660,9 +661,13 @@ object DataSampleCheck {
     )
 }
 
+/** `driver` on a [[TwoDieTestHarness]]; `psij` puts the PSIJ tracker on RX data
+  * lane 4 of both dies.
+  */
 class TwoDieSimTop[T <: TwoDieTestDriver](
     driver: => T,
-    channelDelayPs: Double
+    channelDelayPs: Double,
+    psij: Boolean = false
 )(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
@@ -671,7 +676,7 @@ class TwoDieSimTop[T <: TwoDieTestDriver](
 
   withClockAndReset(drv.digitalClock, drv.reset) {
     val harness = Module(
-      LazyModule(new TwoDieTestHarness(channelDelayPs)).module
+      LazyModule(new TwoDieTestHarness(channelDelayPs, psij)).module
     )
     harness.io.ucieBypassClock := drv.ucieBypassClock
     harness.io.ucieDigitalBypassClock := drv.ucieDigitalBypassClock

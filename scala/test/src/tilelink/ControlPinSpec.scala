@@ -35,6 +35,9 @@ import edu.berkeley.cs.uciedigital.phy.macros.clocking._
   * register bits that also move other pins is decoded or ganged. The test
   * writes the whole map, register bit to pins, next to the log.
   *
+  * The link under test has the PSIJ tracker and trainer PLL, so their pins are
+  * checked with the rest.
+  *
   * The pin list is only as complete as the blackboxes: a pin a macro has but
   * its blackbox leaves out is invisible here. Every blackbox the design
   * instantiates must be in [[ControlPins.macros]] or [[ControlPins.notAnalog]],
@@ -55,6 +58,16 @@ object ControlPins {
   // The blackboxes alone, for their ports
   private implicit val noModels: Boolean = false
 
+  /** The link under test: the default, with the PSIJ tracker and trainer PLL.
+    */
+  val params: UcieTLParams =
+    Codegen.ucieParams.copy(psijTrackerLane = Some(4), hasPsijPll = true)
+
+  /** Its register map. A link without the PSIJ macros has the same layout, but
+    * their fields there are read-only, so the flips come from this one.
+    */
+  lazy val regmap = Codegen.regmapFor(params)
+
   val macros: Seq[Macro] = Seq(
     Macro("TX_EDIT4_DCC", () => new VerilogTxLane, Set("O_ST5", "E_ST5")),
     Macro("RX_EDIT_DCC", () => new VerilogRxDataLane, Set("D2D_RX")),
@@ -70,9 +83,15 @@ object ControlPins {
     Macro("mux16to1", () => new ClkMux, Set("Q")),
     Macro("Divider16_TX", () => new Divider16Tx),
     Macro("Divider16_RX", () => new Divider16Rx),
-    Macro("sb_driver", () => new VerilogSbDriver, Set("d0", "d1")),
-    Macro("sb_receiver", () => new SbReceiver, Set("Vin")),
-    Macro("pad_driver", () => new VerilogPadDriver, Set("din")),
+    Macro(
+      "RX_with_psij_tracker_top",
+      () => new VerilogRxPsijLane,
+      Set("D2D_RX")
+    ),
+    Macro("psij_pll_top", () => new PsijPll),
+    Macro("SIDEBAND_TX", () => new VerilogSbDriver, Set("EVEN", "ODD")),
+    Macro("sb_rx", () => new SbReceiver, Set("D2D_RX")),
+    Macro("High_Speed_Driver", () => new VerilogPadDriver, Set("IN")),
     Macro("clock_receiver_v2", () => new ClkRx(ClkRxKind.HighSpeed)),
     Macro(
       ClkDistLayout.Behavioral.moduleName,
@@ -83,6 +102,7 @@ object ControlPins {
   /** Blackboxes that are not analog macros, and why. */
   val notAnalog: Map[String, String] = Map(
     "ucie_rst_sync" -> "a reset synchronizer: its only input past its clock is the UCIe reset",
+    "dcc_cal" -> "a corrector's controller, digital; the tile pins it drives are checked",
     "plusarg_reader" -> "a simulation utility"
   )
 
@@ -141,25 +161,27 @@ bind ${m.name} cpmon_${m.name} cpmon(.*);
     "rxctl_\\d+_(resOn|vref|dctrl|sampleNegedge)",
     "txDcc_\\d+",
     "rxDcc_\\d+",
-    "dccBand",
     "debugTxctl(Tile|SampleNegedge)",
-    "debugDriverctl_\\d+",
     "debugMuxSel_\\d+",
     "mainClkSel|txClkDiv|txClkPhase|clkPhaseSel|clkEn|clkGateEdgeSel",
     "rxClkEn|rxClkFromTxQ|txDividerRst|rxDividerRst",
     "phyTestClk(Div|BypassEn|SrcSel|En)|sbClk(Div|BypassEn|SrcSel|En)",
     "pll(8|12)(En|AutoEn|Kp|Ki|CodeInit|CodeByp|Dbias|Dcoarse)",
+    "psijTracker(Rst|AutoEn|Gain|EarlyInvert|Delay)",
+    "psijPll(En|AutoEn|Kp|Ki|CodeInit|CodeByp|Dbias|Dcoarse)",
+    "psijPll(LmsEn|TrnAuto|W0Manual|TrkEn|Freeze|PhisSel|MuSh0|MuSh1)",
+    "psijPll(GearEn|TrkSel|ListenSel|ThrK|MonSel|MonHold)|txDebugClkFromPsijPll",
     // The raw overrides (`UcieAnalogRegs`)
     "(tx|rx)DccRaw_\\d+_(enN|enPB|misc)(_\\d+)?",
-    "(debugDriver|sbDriver)Raw_\\d+_(pu|pdB|en)",
     "debugMuxRaw_\\d+",
     "pll(8|12)Raw_(loop|dco)|mainClkSelRaw|clkGateRaw|phyTestDivRaw|sbDivRaw",
-    "phyRstRaw_(txTile|rxTile|divider|rxClkGate)|phyTestRstRaw"
+    "phyRstRaw_(txTile|rxTile|divider|rxClkGate)|phyTestRstRaw",
+    "psijPllRaw_(reset|dbias|debugDivRst)|psijCodeRaw"
   ).map(r => s"^($r)$$".r)
 
   /** Every raw override's select, each a field of select bits. */
   def rawSelects: Seq[(BigInt, Int)] =
-    Codegen.ucieRegmap.flatMap { case (offset, fields) =>
+    regmap.flatMap { case (offset, fields) =>
       fields
         .filter(_.desc.exists(_.name.endsWith("RawSel")))
         .map(f => (BigInt(offset), f.width))
@@ -173,7 +195,7 @@ bind ${m.name} cpmon_${m.name} cpmon(.*);
   }
 
   def flips: Seq[Flip] =
-    Codegen.ucieRegmap.flatMap { case (offset, fields) =>
+    regmap.flatMap { case (offset, fields) =>
       var pos = 0
       fields.flatMap { f =>
         val here = pos
@@ -211,10 +233,14 @@ bind ${m.name} cpmon_${m.name} cpmon(.*);
       "sense_en_b" -> "sense_en",
       "cmp_swap_b" -> "cmp_swap"
     )
-    (Seq("TX_EDIT4_DCC", "RX_EDIT_DCC", "RX_CKP").flatMap(m =>
-      dcc.map { case (b, a) => (m, b) -> a }
-    ) ++ Seq(
+    (Seq(
+      "TX_EDIT4_DCC",
+      "RX_EDIT_DCC",
+      "RX_CKP",
+      "RX_with_psij_tracker_top"
+    ).flatMap(m => dcc.map { case (b, a) => (m, b) -> a }) ++ Seq(
       ("pll8g_top", "Dcoarseb") -> "Dcoarse",
+      ("psij_pll_top", "Dcoarseb") -> "Dcoarse",
       (
         "main_clk_sel_core",
         "TxClkQDiv2PhaseS2DSel_B"
@@ -341,7 +367,8 @@ bind ${m.name} cpmon_${m.name} cpmon(.*);
   }
 
   /** Every blackbox the UCIe block instantiates, by module name, read off its
-    * elaborated circuit.
+    * elaborated circuit. The link has the PSIJ macros, as the test's does, so
+    * theirs are checked too.
     */
   def designBlackboxes: Set[String] = {
     implicit val p: Parameters = Parameters.empty
@@ -349,7 +376,7 @@ bind ${m.name} cpmon_${m.name} cpmon(.*);
       LazyModule(
         new RTLHarness(
           new UcieTL(
-            Codegen.ucieParams,
+            params,
             Seq(AddressSet(0x0, 0xffffL)),
             32,
             32
@@ -445,7 +472,10 @@ class ControlPinSpec extends AnyFunSpec {
     os.makeDir.all(workDir)
     os.write.over(probe, s"run ${fl.length * 200 + 2000}ns\n")
     Utils.simulate(
-      new SimTop(new ControlPinTestDriver(fl, monitorSv(ports), raw)),
+      new SimTop(
+        new ControlPinTestDriver(fl, monitorSv(ports), raw),
+        psij = true
+      ),
       // The sweep passes through settings the macros' models reject; they
       // report them instead of stopping
       Utils.writeXrunSimScriptWith(probe, Seq("UCIE_PIN_SWEEP")),

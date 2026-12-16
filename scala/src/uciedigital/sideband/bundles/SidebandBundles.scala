@@ -18,7 +18,7 @@ class SidebandLaneIO(sbParams: SidebandParams) extends Bundle {
 }
 
 // Half rate bits for the sideband bump drivers, which do the 2:1. `d0` goes
-// out while `clk` is high and `d1` while it is low.
+// out first, while `clk` is low, and `d1` next, while it is high.
 class SidebandTxPins(sbLinkWidth: Int) extends Bundle {
   val clk = Output(Clock())
   val d0 = Output(UInt(sbLinkWidth.W))

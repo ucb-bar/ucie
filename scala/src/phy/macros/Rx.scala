@@ -4,6 +4,11 @@ import chisel3._
 import chisel3.util._
 
 import edu.berkeley.cs.uciedigital.phy.Phy
+import edu.berkeley.cs.uciedigital.phy.macros.clocking.{
+  PsijTracker,
+  PsijTrackerCfgIO,
+  PsijTrackerStatusIO
+}
 
 /** Front-end control of an RX tile, passed to its pins unchanged. */
 class RxLaneCtlIO extends Bundle {
@@ -44,19 +49,18 @@ class RxDataLaneIO extends Bundle {
   val rst = Input(AsyncReset())
   val ctl = Input(new RxLaneCtlIO)
 
-  /** The tile's duty-cycle corrector. */
-  val dcc = Input(new DccPinsIO)
+  /** The controller of the tile's duty-cycle corrector. */
+  val dcc = new DccLaneIO
 
-  /** The corrector's pins as written, in place of `dcc` while selected. */
+  /** The corrector's pins as written, in place of `dccCal`'s while selected.
+    */
   val dccRaw = Input(new RawOverride(new DccRawPinsIO))
-
-  /** The corrector's comparator decision, asynchronous. */
-  val cmpQ = Output(Bool())
 }
 
 /** One UCIe RX data tile: termination, a front end with its own offset loop,
   * odd and even samplers on the two clock edges, and a 1:32 deserializer, on a
-  * clock through a local delay line and a duty-cycle corrector.
+  * clock through a local delay line and a duty-cycle corrector. The corrector's
+  * controller, `dccCal`, sits beside the tile.
   *
   * The tile hands over `O_ST5<k>`, the k-th rising-edge sample, and `E_ST5<k>`,
   * the k-th falling-edge one. Interleaving them gives the word in arrival
@@ -64,12 +68,13 @@ class RxDataLaneIO extends Bundle {
   * left reset and on the channel; the PHY's UI delays realign them. An odd
   * rotation swaps which edge carries the TX's even bits.
   */
-class RxDataLane(implicit includeDefaultModels: Boolean = false)
-    extends RawModule {
+class RxDataLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
+    includeDefaultModels: Boolean = false
+) extends RawModule {
   val io = IO(new RxDataLaneIO)
 
   val verilogBlackBox = Module(new VerilogRxDataLane)
-  RxDataLane.connect(io, verilogBlackBox.io)
+  RxDataLane.connect(io, verilogBlackBox.io, dccCalImpl)
 }
 
 object RxDataLane {
@@ -88,8 +93,13 @@ object RxDataLane {
   /** `VREF` out of reset: mid-scale. */
   val VrefMid = 1 << (VrefBits - 1)
 
-  /** Wires an RX tile's pins, data or clock lane, to the lane's bundle. */
-  def connect(io: RxDataLaneIO, bb: RxTilePins): Unit = {
+  /** Wires an RX tile's pins, data or clock lane, to the lane's bundle, and
+    * puts the corrector's controller beside the tile. `Dctrl` goes to the tile
+    * only if it has the pins.
+    */
+  def connect(io: RxDataLaneIO, bb: RxTileBasePins, dccCalImpl: DccCalImpl)(
+      implicit includeDefaultModels: Boolean
+  ): Unit = {
     bb.D2D_RX := io.din
     bb.CLK_IN_RX := io.clk
     bb.RESET := io.rst
@@ -100,37 +110,29 @@ object RxDataLane {
     ).asUInt
     io.divclk := bb.CLK16
 
-    bb.Dctrl := io.ctl.Dctrl
+    bb match {
+      case t: RxTilePins => t.Dctrl := io.ctl.Dctrl
+      case _             =>
+    }
     bb.RES_ON := io.ctl.RES_ON
     bb.VREF := io.ctl.VREF
 
-    val dcc = Mux(io.dccRaw.sel, io.dccRaw.pins, DccRawPinsIO(io.dcc))
-    bb.en_n := dcc.en_n
-    bb.en_p_b := dcc.en_p_b
-    bb.cap_sel := dcc.cap_sel
-    bb.cap_sel_b := ~dcc.cap_sel
-    bb.sense_en := dcc.sense_en
-    bb.sense_en_b := !dcc.sense_en
-    bb.rdac_code := dcc.rdac_code
-    bb.cmp_swap := dcc.cmp_swap
-    bb.cmp_swap_b := !dcc.cmp_swap
-    bb.cmp_clk := dcc.cmp_clk
-    io.cmpQ := bb.cmp_q
+    DccCal.attach(io.dcc, bb, dccCalImpl, io.dccRaw)
   }
 }
 
-/** The pins of the RX data tile, `RX_EDIT_DCC`, under its names. Left off are
-  * the supplies (VDD, VSS), which the physical flow connects, and the internal
-  * nodes the tile brings out for probing.
+/** The pins of the RX data tile, `RX_EDIT_DCC`, under its names, all but its
+  * delay line's `Dctrl`. Left off are the supplies (VDD, VSS), which the
+  * physical flow connects, and the internal nodes the tile brings out for
+  * probing.
   */
-class RxTilePins extends Bundle {
+class RxTileBasePins extends Bundle {
   val D2D_RX = Input(Bool())
   val CLK_IN_RX = Input(Clock())
   val RESET = Input(AsyncReset())
   val CLK16 = Output(Bool())
   val O_ST5 = Output(Bits((Phy.SerdesRatio / 2).W))
   val E_ST5 = Output(Bits((Phy.SerdesRatio / 2).W))
-  val Dctrl = Input(Bits(RxDataLane.DelayTaps.W))
   val RES_ON = Input(Bits(RxDataLane.TerminationBits.W))
   val VREF = Input(Bits(RxDataLane.VrefBits.W))
   val en_n = Input(Bits(Dcc.PullDownSwitches.W))
@@ -144,6 +146,11 @@ class RxTilePins extends Bundle {
   val cmp_swap_b = Input(Bool())
   val cmp_clk = Input(Bool())
   val cmp_q = Output(Bool())
+}
+
+/** The pins of the RX data tile, `RX_EDIT_DCC`. */
+class RxTilePins extends RxTileBasePins {
+  val Dctrl = Input(Bits(RxDataLane.DelayTaps.W))
 }
 
 /** The RX data tile, `RX_EDIT_DCC`. */
@@ -176,12 +183,13 @@ class RxClkLaneIO extends RxDataLaneIO {
   * TX clock picked, the lane samples the forwarded clock as data, and software
   * can check from its words that a forwarded clock arrives at all.
   */
-class RxClkLane(implicit includeDefaultModels: Boolean = false)
-    extends RawModule {
+class RxClkLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
+    includeDefaultModels: Boolean = false
+) extends RawModule {
   val io = IO(new RxClkLaneIO)
 
   val verilogBlackBox = Module(new VerilogRxClkLane)
-  RxDataLane.connect(io, verilogBlackBox.io)
+  RxDataLane.connect(io, verilogBlackBox.io, dccCalImpl)
   io.clkout := verilogBlackBox.io.CLK_OUT
 }
 
@@ -208,6 +216,89 @@ class VerilogRxClkLane(implicit includeDefaultModels: Boolean = false)
 
   if (includeDefaultModels) {
     addResource("/vsrc/RX_CKP.v")
+  }
+}
+
+class RxPsijLaneIO extends RxDataLaneIO {
+
+  /** The tracker's reference: the RX clock from the tree's root, divided by 16
+    * (`clk_clean_divided`).
+    */
+  val psijRefClk = Input(Clock())
+  val psijCfg = Input(new PsijTrackerCfgIO)
+  val psijStatus = Output(new PsijTrackerStatusIO)
+
+  /** The tracker's manual code as written, in place of the `Dctrl` count while
+    * selected.
+    */
+  val psijCodeRaw = Input(new RawOverride(UInt(PsijTracker.codeWidth.W)))
+}
+
+/** An RX data tile with the PSIJ tracker built in. The tracker drives the
+  * tile's local delay line, and its replica runs on the tile's own clock. The
+  * tile has no `Dctrl` pins, so `ctl.Dctrl` reaches it as the tracker's manual
+  * code: with `psijCfg.autoEn` low, the delay line takes as many taps as
+  * `ctl.Dctrl` sets, up to `PsijTracker.maxCode`, from the tracker's next
+  * update. The tracker's code order differs from the register's, so the same
+  * count gives about the same delay.
+  */
+class RxPsijLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
+    includeDefaultModels: Boolean = false
+) extends RawModule {
+  val io = IO(new RxPsijLaneIO)
+
+  val verilogBlackBox = Module(new VerilogRxPsijLane)
+  RxDataLane.connect(io, verilogBlackBox.io, dccCalImpl)
+
+  val bb = verilogBlackBox.io
+  bb.clk_clean_divided := io.psijRefClk
+  bb.global_delayline_Dctrl := io.psijCfg.delay
+  bb.psij_digital_arst := io.psijCfg.rst
+  bb.psij_digital_auto_enable := io.psijCfg.autoEn
+  bb.psij_digital_gain := io.psijCfg.gain
+  bb.psij_digital_early_invert := io.psijCfg.earlyInvert
+  val taps = PopCount(io.ctl.Dctrl)
+  bb.psij_digital_code_manual := Mux(
+    io.psijCodeRaw.sel,
+    io.psijCodeRaw.pins,
+    Mux(taps > PsijTracker.maxCode.U, PsijTracker.maxCode.U, taps)
+  )
+  io.psijStatus.code := bb.psij_digital_code_monitor
+  io.psijStatus.early := bb.bbpd_early_out
+}
+
+/** The pins of the RX data tile with the PSIJ tracker: the data tile's but
+  * `Dctrl`, under the same names, and the tracker's, as in `PsijTrackerIO`.
+  */
+class RxPsijTilePins extends RxTileBasePins {
+  val clk_clean_divided = Input(Clock())
+  val global_delayline_Dctrl = Input(UInt(PsijTracker.delayTaps.W))
+  val psij_digital_arst = Input(Bool())
+  val psij_digital_auto_enable = Input(Bool())
+  val psij_digital_code_manual = Input(UInt(PsijTracker.codeWidth.W))
+  val psij_digital_gain = Input(UInt(PsijTracker.gainWidth.W))
+  val psij_digital_early_invert = Input(Bool())
+  val psij_digital_code_monitor = Output(UInt(PsijTracker.codeWidth.W))
+  val bbpd_early_out = Output(Bool())
+}
+
+/** The RX data tile with the PSIJ tracker, `RX_with_psij_tracker_top`.
+  *
+  * Its model instantiates the data tile's and the tracker's. Only
+  * [[VerilogRxDataLane]] adds the data tile's, as for [[VerilogRxClkLane]].
+  * This adds the tracker's, so it must not share a design with the bare
+  * tracker, `PsijTracker`.
+  */
+class VerilogRxPsijLane(implicit includeDefaultModels: Boolean = false)
+    extends BlackBox
+    with HasBlackBoxResource {
+  val io = IO(new RxPsijTilePins)
+
+  override val desiredName = "RX_with_psij_tracker_top"
+
+  if (includeDefaultModels) {
+    addResource("/vsrc/RX_with_psij_tracker_top.v")
+    addResource("/vsrc/psij_tracker_top_split.v")
   }
 }
 

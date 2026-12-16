@@ -3,6 +3,7 @@ package edu.berkeley.cs.uciedigital.tilelink
 import org.scalatest.funspec.AnyFunSpec
 import org.chipsalliance.cde.config.Parameters
 import edu.berkeley.cs.uciedigital.Utils
+import edu.berkeley.cs.uciedigital.phy.macros.DccMode
 
 /** PhyTest's diagnostics on a link the UCIe controller owns, in loopback: the
   * RX monitor's capture of the controller's words, the track counters, the RX
@@ -38,14 +39,21 @@ class ControllerDiagnosticsTestDriver extends SVTestDriver {
 
 object ControllerDiagnosticsTestDriver {
 
-  /** TX tiles the continuous calibration cycles through while the link carries
-    * traffic: data lanes 0 and 1 and the P forwarded-clock lane, in the DCC
-    * controller's TX order (`txctl` order, then the debug lane).
+  /** TX tiles that calibrate and track while the link carries traffic: data
+    * lanes 0 and 1 and the P forwarded-clock lane, each with its own
+    * controller, from code 0.
     */
-  val dccTxMask: BigInt = {
+  val dccTxLanes: Seq[DccRegsTestDriver.Lane] = {
+    import edu.berkeley.cs.uciedigital.phy.Phy
     val numLanes = UcieTLParams().numLanes
-    (BigInt(1) << 0) | (BigInt(1) << 1) |
-      (BigInt(1) << edu.berkeley.cs.uciedigital.phy.Phy.clkPLane(numLanes))
+    Seq(0, 1, Phy.clkPLane(numLanes)).map(i =>
+      DccRegsTestDriver.Lane(
+        true,
+        i,
+        s"SimTop.harness.ucieTL.phy.${Phy.laneName("tx", i, numLanes)}",
+        0
+      )
+    )
   }
 
   val items: String = """
@@ -189,28 +197,24 @@ begin : controller_diagnostics
   traffic(8, 64'h6666_0000_0000_0000);
   expect_up("with the trims back");
 
-  // 4. Continuous DCC calibration of the TX tiles while traffic flows.
+  // 4. Continuous DCC calibration of the TX tiles while traffic flows: each
+  // lane's own controller calibrates, then tracks.
   $$display("== continuous DCC calibration under traffic");
-  `WRITE_UCIE(regDrv, `DCC_CAL_SEARCH, 64'h${DccRegsTestDriver.search.toString(
-      16
-    )});
-  `WRITE_UCIE(regDrv, `DCC_CAL_TIMING, 64'h${DccRegsTestDriver.timing.toString(
-      16
-    )});
-  `WRITE_UCIE(regDrv, `DCC_CAL_TX_MASK, 64'h${dccTxMask.toString(16)});
-  `WRITE_UCIE(regDrv, `DCC_CAL_RX_MASK, 64'h0);
-  `WRITE_UCIE(regDrv, `DCC_MODE, 64'd2);
-  `WRITE_UCIE(regDrv, `DCC_CAL_START, 64'h1);
+${dccTxLanes.map(_.write(DccMode.TrackGated)).mkString("\n")}
   for (int round = 0; round < 4; round++)
     traffic(16, 64'h7777_0000_0000_0000 + (round << 32));
-  `READ_UCIE(regDrv, `DCC_CAL_BUSY, v);
-  `READ_UCIE(regDrv, `DCC_CLK_ACTIVE, w);
-  $$display("  DCC busy %0d, divided clocks active %h, after four rounds of traffic", v[0], w);
+${dccTxLanes
+      .map(l =>
+        s"""${l.readStatus}
+  $$display("  DCC ${l.name}: code %0d, calibrating %0d, tracking %0d, after four rounds of traffic",
+            $$signed(v[`DCC_STATUS_CODE_LSB +: 8]), v[`DCC_STATUS_CALIBRATING_LSB], v[`DCC_STATUS_TRACKING_LSB]);"""
+      )
+      .mkString("\n")}
   expect_up("with DCC calibrating continuously");
-  `WRITE_UCIE(regDrv, `DCC_MODE, 64'h0);
+${dccTxLanes.map(_.write(DccMode.Bypass)).mkString("\n")}
   #20000;
   traffic(8, 64'h8888_0000_0000_0000);
-  expect_up("after DCC back to open loop");
+  expect_up("after DCC back to bypass");
 
   // 5. A UCIe reset from a second agent, then the bring-up again. The reset
   // leaves the clocking as set; the controller comes back in reset with

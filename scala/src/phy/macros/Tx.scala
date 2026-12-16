@@ -133,14 +133,12 @@ class TxLaneIO extends Bundle {
   val dout = Output(Bool())
   val ctl = Input(new TxLaneCtlIO)
 
-  /** The tile's duty-cycle corrector. */
-  val dcc = Input(new DccPinsIO)
+  /** The controller of the tile's duty-cycle corrector. */
+  val dcc = new DccLaneIO
 
-  /** The corrector's pins as written, in place of `dcc` while selected. */
+  /** The corrector's pins as written, in place of `dccCal`'s while selected.
+    */
   val dccRaw = Input(new RawOverride(new DccRawPinsIO))
-
-  /** The corrector's comparator decision, asynchronous. */
-  val cmpQ = Output(Bool())
 }
 
 /** One UCIe TX tile: a 32:1 serializer on both clock edges, a delay line and
@@ -152,11 +150,13 @@ class TxLaneIO extends Bundle {
   * into its even and odd bits sends it bit 0 first, in plain order.
   *
   * Control reaches the tile's pins unchanged, so what the register file holds
-  * is what the driver sees. The corrector's code and band are decoded here,
-  * unless its raw override is selected, which drives every corrector pin as
-  * written.
+  * is what the driver sees. The corrector's controller, `dccCal`, sits beside
+  * the tile; the tile's raw override, while selected, drives every corrector
+  * pin as written instead.
   */
-class TxLane(implicit includeDefaultModels: Boolean = false) extends RawModule {
+class TxLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
+    includeDefaultModels: Boolean = false
+) extends RawModule {
   val io = IO(new TxLaneIO)
 
   val verilogBlackBox = Module(new VerilogTxLane)
@@ -177,18 +177,7 @@ class TxLane(implicit includeDefaultModels: Boolean = false) extends RawModule {
   bb.ENN_EQ := io.ctl.ENN_EQ
   bb.Dctrl := io.ctl.Dctrl
 
-  val dcc = Mux(io.dccRaw.sel, io.dccRaw.pins, DccRawPinsIO(io.dcc))
-  bb.en_n := dcc.en_n
-  bb.en_p_b := dcc.en_p_b
-  bb.cap_sel := dcc.cap_sel
-  bb.cap_sel_b := ~dcc.cap_sel
-  bb.sense_en := dcc.sense_en
-  bb.sense_en_b := !dcc.sense_en
-  bb.rdac_code := dcc.rdac_code
-  bb.cmp_swap := dcc.cmp_swap
-  bb.cmp_swap_b := !dcc.cmp_swap
-  bb.cmp_clk := dcc.cmp_clk
-  io.cmpQ := bb.cmp_q
+  DccCal.attach(io.dcc, bb, dccCalImpl, io.dccRaw)
 }
 
 /** The TX tile, `TX_EDIT4_DCC`, with port names matching its pins. Left off are

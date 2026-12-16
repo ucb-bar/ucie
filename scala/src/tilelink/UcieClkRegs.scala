@@ -10,7 +10,10 @@ import freechips.rocketchip.tilelink._
 import freechips.rocketchip.diplomacy.{SimpleDevice, AddressSet}
 import edu.berkeley.cs.uciedigital.phy.macros.clocking.{
   ClockingTile,
+  PhyPsijIO,
   PllCfgIO,
+  PsijPll,
+  PsijTracker,
   RstSync
 }
 import edu.berkeley.cs.uciedigital.utils.Sync3
@@ -130,6 +133,8 @@ class UcieClkRegs(
       // order.
       val meterClocks =
         Input(Vec(UcieClkRegs.meteredClocks.length, Clock()))
+      // The PHY's PSIJ tracker and trainer PLL.
+      val psij = Flipped(new PhyPsijIO)
     })
 
     // Reset values describe a part that has been told nothing:
@@ -1112,6 +1117,71 @@ class UcieClkRegs(
       sync2(io.pll12CodeInt)
     )
 
+    // PSIJ TRACKER AND TRAINER PLL
+    //
+    // Settings and status of the PHY's PSIJ macros, in a block of their own
+    // after the rate table (`UcieClkRegs.psijBase`). Settings go to the macros
+    // straight from their registers. A link without a macro keeps its
+    // registers' slots and names, but they read 0 and drop writes, so every
+    // link has one register layout.
+    val hasTracker = params.psijTrackerLane.isDefined
+    val hasPll = params.hasPsijPll
+
+    // Tracker. It resets out of the loop, so its lane takes the lane's own
+    // delay register; `psijTrackerAutoEn` closes the loop. Its inputs have no
+    // synchronizers: change the gain, sign and delay code with the loop open
+    // or in reset. `psijTrackerRst` holds the code at 16; the UCIe reset holds
+    // it too. Both reach the cell through one flop, so its asynchronous reset
+    // never sees a glitch. Release it with the RX clock stopped.
+    val psijTrackerRst = RegInit(false.B)
+    val psijTrackerAutoEn = RegInit(false.B)
+    val psijTrackerGain =
+      RegInit(PsijTracker.defaultGain.U(PsijTracker.gainWidth.W))
+    val psijTrackerEarlyInvert = RegInit(false.B)
+    val psijTrackerDelay = RegInit(0.U(PsijTracker.delayTaps.W))
+    if (hasTracker) {
+      io.psij.tracker.rst := RegNext(ucieRstReq || psijTrackerRst, true.B)
+      io.psij.tracker.autoEn := psijTrackerAutoEn
+      io.psij.tracker.gain := psijTrackerGain
+      io.psij.tracker.earlyInvert := psijTrackerEarlyInvert
+      io.psij.tracker.delay := psijTrackerDelay
+    } else {
+      io.psij.tracker := 0.U.asTypeOf(io.psij.tracker)
+    }
+    val (psijTrackerCode, psijTrackerEarly) =
+      (sync2(io.psij.trackerStatus.code), sync2(io.psij.trackerStatus.early))
+
+    // Trainer PLL: an enable and loop settings as PLL8's, and the canceller's
+    // settings, all at the cell's preferred values out of reset. Change them
+    // with the PLL off, or as the canceller's settings allow. The status
+    // moves while the PLL runs, so a read can mix two values; `monHold`
+    // freezes the learned state for reading.
+    val psijPllEn = RegInit(false.B)
+    val psijPllCfg = RegInit(
+      ClockingTile.pllCfgReset(ClockingTile.pll8Settings)
+    )
+    val psijPllDcoarse = RegInit(
+      ClockingTile.pll8Settings.dcoarse.U(ClockingTile.pllDcoarseWidth.W)
+    )
+    val psijPllCanceller = RegInit(PsijPll.cancellerReset)
+    // Clocks the TX data debug lane from the trainer PLL. Change it with the
+    // lane idle and reset the TX dividers after.
+    val txDebugClkFromPsijPll = RegInit(false.B)
+    if (hasPll) {
+      io.psij.pllEn := psijPllEn
+      io.psij.pllCfg := psijPllCfg
+      io.psij.pllDcoarse := psijPllDcoarse
+      io.psij.pllCanceller := psijPllCanceller
+      io.psij.txDebugClkFromPll := txDebugClkFromPsijPll
+    } else {
+      io.psij.pllEn := false.B
+      io.psij.pllCfg := 0.U.asTypeOf(io.psij.pllCfg)
+      io.psij.pllDcoarse := 0.U
+      io.psij.pllCanceller := 0.U.asTypeOf(io.psij.pllCanceller)
+      io.psij.txDebugClkFromPll := false.B
+    }
+    val psijPllStatus = io.psij.pllStatus
+
     val regmap: Seq[(Int, Seq[RegField])] = {
       val scalars = Seq(
         toRegFieldRw(mainClkSel, "mainClkSel"),
@@ -1198,11 +1268,67 @@ class UcieClkRegs(
           s"table starts at slot ${UcieClkRegs.rateCfgBase}; raise " +
           "`rateCfgBase` (and regenerate collateral) or drop a scalar."
       )
+      def tracker(f: RegField): RegField =
+        if (hasTracker) f
+        else RegField.r(f.width, 0.U(f.width.W), f.desc.orNull)
+      def pll(f: RegField): RegField =
+        if (hasPll) f else RegField.r(f.width, 0.U(f.width.W), f.desc.orNull)
+      val (c, st) = (psijPllCanceller, psijPllStatus)
+      val psijFields = Seq(
+        toRegFieldRw(psijTrackerRst, "psijTrackerRst"),
+        toRegFieldRw(psijTrackerAutoEn, "psijTrackerAutoEn"),
+        toRegFieldRw(psijTrackerGain, "psijTrackerGain"),
+        toRegFieldRw(psijTrackerEarlyInvert, "psijTrackerEarlyInvert"),
+        toRegFieldRw(psijTrackerDelay, "psijTrackerDelay"),
+        toRegFieldR(psijTrackerCode, "psijTrackerCode"),
+        toRegFieldR(psijTrackerEarly, "psijTrackerEarly")
+      ).map(tracker) ++ (Seq(
+        toRegFieldRw(psijPllEn, "psijPllEn"),
+        toRegFieldRw(psijPllCfg.autoEn, "psijPllAutoEn"),
+        toRegFieldRw(psijPllCfg.kp, "psijPllKp"),
+        toRegFieldRw(psijPllCfg.ki, "psijPllKi"),
+        toRegFieldRw(psijPllCfg.codeInit, "psijPllCodeInit"),
+        toRegFieldRw(psijPllCfg.codeByp, "psijPllCodeByp"),
+        toRegFieldRw(psijPllCfg.dbias, "psijPllDbias"),
+        toRegFieldRw(psijPllDcoarse, "psijPllDcoarse"),
+        toRegFieldRw(txDebugClkFromPsijPll, "txDebugClkFromPsijPll")
+      ) ++ Seq(
+        toRegFieldRw(c.lmsEn, "psijPllLmsEn"),
+        toRegFieldRw(c.trnAuto, "psijPllTrnAuto"),
+        toRegFieldRw(c.w0Manual, "psijPllW0Manual"),
+        toRegFieldRw(c.trkEn, "psijPllTrkEn"),
+        toRegFieldRw(c.freeze, "psijPllFreeze"),
+        toRegFieldRw(c.phisSel, "psijPllPhisSel"),
+        toRegFieldRw(c.muSh0, "psijPllMuSh0"),
+        toRegFieldRw(c.muSh1, "psijPllMuSh1"),
+        toRegFieldRw(c.gearEn, "psijPllGearEn"),
+        toRegFieldRw(c.trkSel, "psijPllTrkSel"),
+        toRegFieldRw(c.listenSel, "psijPllListenSel"),
+        toRegFieldRw(c.thrK, "psijPllThrK"),
+        toRegFieldRw(c.monSel, "psijPllMonSel"),
+        toRegFieldRw(c.monHold, "psijPllMonHold"),
+        toRegFieldR(sync2(st.codeInt), "psijPllCodeInt"),
+        toRegFieldR(sync2(st.codeFrac), "psijPllCodeFrac"),
+        toRegFieldR(sync2(st.stage), "psijPllStage"),
+        toRegFieldR(sync2(st.u), "psijPllU"),
+        toRegFieldR(sync2(st.w0), "psijPllW0"),
+        toRegFieldR(sync2(st.a), "psijPllA"),
+        toRegFieldR(sync2(st.b), "psijPllB"),
+        toRegFieldR(sync2(st.mon), "psijPllMon")
+      )).map(pll)
+      require(
+        UcieClkRegs.psijBase >= UcieClkRegs.rateCfgBase + UcieClkRegs.rateCfgs &&
+          (UcieClkRegs.psijBase + psijFields.length) * 8 <= regionSize,
+        s"UcieClkRegs' ${psijFields.length} PSIJ registers at slot " +
+          s"${UcieClkRegs.psijBase} overlap the rate table or leave the block"
+      )
       scalars.zipWithIndex.map { case (f, i) => (i * 8) -> Seq(f) } ++
         (0 until UcieClkRegs.rateCfgs).map { r =>
           ((UcieClkRegs.rateCfgBase + r) * 8) -> Seq(
             toRegFieldRw(rateCfg(r), s"rateCfg_$r")
           )
+        } ++ psijFields.zipWithIndex.map { case (f, i) =>
+          ((UcieClkRegs.psijBase + i) * 8) -> Seq(f)
         }
     }
 
@@ -1361,6 +1487,11 @@ object UcieClkRegs {
     * Fixed, not counted, so adding a scalar does not move every table entry.
     */
   val rateCfgBase = 64
+
+  /** Which 8-byte slot the PSIJ tracker's and trainer PLL's registers start at,
+    * after the rate table.
+    */
+  val psijBase = 96
 
   /** Where this block sits above `UcieTLParams.address`, clear of the PhyTest
     * and controller register blocks below it.

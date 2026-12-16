@@ -339,8 +339,12 @@ endmodule
     )
 }
 
+/** `driver` on a [[TestHarness]]; `psij` gives its link the PSIJ tracker (RX
+  * data lane 4) and trainer PLL.
+  */
 class SimTop[T <: SVTestDriver](
-    driver: => T
+    driver: => T,
+    psij: Boolean = false
 )(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
@@ -350,7 +354,7 @@ class SimTop[T <: SVTestDriver](
   withClockAndReset(drv.digitalClock, drv.reset) {
     val harness = Module(
       LazyModule(
-        new TestHarness
+        new TestHarness(psij)
       ).module
     )
     harness.io.ucieBypassClock := drv.ucieBypassClock
@@ -367,8 +371,10 @@ object TestHarness {
   val beatBytes = 8
 }
 
-class TestHarness(implicit p: Parameters, includeDefaultModels: Boolean = true)
-    extends LazyModule {
+class TestHarness(psij: Boolean = false)(implicit
+    p: Parameters,
+    includeDefaultModels: Boolean = true
+) extends LazyModule {
 
   val clockNode = ClockSourceNode(Seq(ClockSourceParameters()))
   val tltReg = LazyModule(
@@ -390,7 +396,9 @@ class TestHarness(implicit p: Parameters, includeDefaultModels: Boolean = true)
       UcieTLParams(
         includeDefaultModels = includeDefaultModels,
         sim = true,
-        maxInflight = 1
+        maxInflight = 1,
+        psijTrackerLane = Option.when(psij)(4),
+        hasPsijPll = psij
       ),
       Seq(AddressSet(0x0, 0xffffL)),
       TestHarness.beatBytes,
@@ -4135,17 +4143,17 @@ endfunction
 
 /** The duty-cycle correctors through the register block and the real lanes.
   *
-  * `DccSpec` checks the controller against the `dcc.v` model; this checks how
-  * it is wired: each controller lane drives the corrector of the tile its
-  * registers name, the masks select tiles, `dccClkActive` sees the divided
-  * clocks, results read back, and gating the TX clock mid-calibration pauses it
-  * rather than driving a code to its end. Every tile's model has a 50% input,
-  * so a calibrated code is near 0 and the RDAC near 63.
+  * `DccSpec` checks the controller model against `dcc.v`; this checks the
+  * wiring. Each lane's `txDcc_N`/`rxDcc_N` reaches the controller beside the
+  * tile it names, whose enables then spell the code. Each controller's status
+  * reads back from it. A calibration in mode 1 ends. The TX and RX `vin_gated`
+  * flags follow `clkEn` and `rxClkEn`. Every tile's model has a 50% input, so a
+  * calibrated code is near 0.
   *
-  * It calibrates the lanes at the ends of the controller's order: the PHY's
-  * last TX lane, PhyTest's loopback and debug TX lanes, the PHY's last RX data
-  * lane, its P clock lane and the loopback receiver. Short searches keep a lane
-  * to about a microsecond.
+  * It uses the lanes at the ends of each register array: the PHY's last TX
+  * lane, PhyTest's loopback and debug TX lanes, the PHY's last RX data lane,
+  * its P clock lane and the loopback receiver. Every other lane must stay in
+  * bypass at code 0.
   */
 class DccRegsTestDriver extends SVTestDriver {
   import DccRegsTestDriver._
@@ -4154,82 +4162,48 @@ class DccRegsTestDriver extends SVTestDriver {
     s"""
 begin : dcc
   reg [63:0] v;
+  reg busy;
   integer fails;
   longint t0;
   fails = 0;
 
   setup_ucie();
   #20000;
-  `READ_UCIE(regDrv, `DCC_CLK_ACTIVE, v);
-  if (v !== 64'h3) begin
-    $$display("FAIL: dccClkActive %h after setup_ucie, expected both divided clocks running", v);
-    fails = fails + 1;
-  end
 
-  `WRITE_UCIE(regDrv, `DCC_CAL_SEARCH, 64'h${search.toString(16)});
-  `WRITE_UCIE(regDrv, `DCC_CAL_TIMING, 64'h${timing.toString(16)});
-  `WRITE_UCIE(regDrv, `DCC_CAL_TX_MASK, 64'h${txMask.toString(16)});
-  `WRITE_UCIE(regDrv, `DCC_CAL_RX_MASK, 64'h${rxMask.toString(16)});
-  `WRITE_UCIE(regDrv, `DCC_MODE, 64'h1);
+  // 1. Mode 0: each code reaches its own tile and reads back.
+$writeBypass
+  #20000;
+$checkBypass
 
-  // 1. Calibrate the masked lanes. Only one tile senses at a time, and the
-  // tiles that do are exactly the masked ones.
-  dcc_seen = 0;
-  dcc_watch = 1;
-  `WRITE_UCIE(regDrv, `DCC_CAL_START, 64'h1);
+  // 2. Mode 1, from the same codes: each calibration ends.
+$writeHold
+  #20000;
   t0 = $$time;
   do begin
     #5000;
-    `READ_UCIE(regDrv, `DCC_CAL_BUSY, v);
-  end while (v[0] && $$time - t0 < 400_000_000);
-  dcc_watch = 0;
-  if (v[0]) begin
-    $$display("FAIL: still calibrating after %0d ps", $$time - t0);
+    busy = 0;
+$pollCalibrating
+  end while (busy && $$time - t0 < 20_000_000);
+  if (busy) begin
+    $$display("FAIL: lanes still calibrating after %0d ps", $$time - t0);
     fails = fails + 1;
   end
-  $$display("DCC calibration took %0d ns", ($$time - t0) / 1000);
-  if (dcc_seen !== ${numDcc}'h${expected.toString(16)}) begin
-    $$display("FAIL: tiles that sensed %h, expected %h", dcc_seen, ${numDcc}'h${expected
-        .toString(16)});
-    fails = fails + 1;
-  end
-  if (dcc_multi != 0) begin
-    $$display("FAIL: %0d samples with more than one tile sensing", dcc_multi);
-    fails = fails + 1;
-  end
-  check_results(fails);
+$checkHold
 
-  // 2. Again, with the TX clock gated partway through. The controller pauses
-  // with nothing sensing, and finishes once the clock is back.
-  `WRITE_UCIE(regDrv, `DCC_CAL_START, 64'h1);
-  #1_000_000;
+  // 3. The flags follow the clock enables.
+  check_flags(0, 0, fails);
   set_clk_en(0);
-  #3_000_000;
-  `READ_UCIE(regDrv, `DCC_CLK_ACTIVE, v);
-  if (v[0] !== 1'b0) begin
-    $$display("FAIL: dccClkActive %h with the TX clock gated", v);
-    fails = fails + 1;
-  end
-  `READ_UCIE(regDrv, `DCC_CAL_BUSY, v);
-  if (v[0] !== 1'b1) begin
-    $$display("FAIL: calibration finished with the TX clock gated");
-    fails = fails + 1;
-  end
-  if (dcc_sensing() !== '0) begin
-    $$display("FAIL: tiles %h sensing with the TX clock gated", dcc_sensing());
-    fails = fails + 1;
-  end
+  #20000;
+  check_flags(1, 0, fails);
   set_clk_en(1);
-  t0 = $$time;
-  do begin
-    #5000;
-    `READ_UCIE(regDrv, `DCC_CAL_BUSY, v);
-  end while (v[0] && $$time - t0 < 400_000_000);
-  if (v[0]) begin
-    $$display("FAIL: still calibrating %0d ps after the clock came back", $$time - t0);
-    fails = fails + 1;
-  end
-  check_results(fails);
+  #20000;
+  check_flags(0, 0, fails);
+  set_rx_clk_en(0);
+  #20000;
+  check_flags(0, 1, fails);
+  set_rx_clk_en(1);
+  #20000;
+  check_flags(0, 0, fails);
 
   if (fails != 0) $$fatal(1, "%0d DCC checks failed", fails);
 end
@@ -4240,10 +4214,7 @@ end
 
 object DccRegsTestDriver {
   import edu.berkeley.cs.uciedigital.phy.Phy
-  import edu.berkeley.cs.uciedigital.phy.macros.{
-    DccSearchParams,
-    DccTimingParams
-  }
+  import edu.berkeley.cs.uciedigital.phy.macros.{DccCtlIO, DccMode}
   import chisel3._
   import chisel3.experimental.BundleLiterals._
 
@@ -4251,111 +4222,123 @@ object DccRegsTestDriver {
   private val phy = "SimTop.harness.ucieTL.phy"
   private val test = "SimTop.harness.ucieTL.test"
 
-  /** The controller's lanes, in its order, by the tile each drives: every TX
-    * tile in `txctl` order then the debug lane, then every RX tile in `rxctl`
-    * order (no N clock lane) and the loopback receiver. The RX P clock lane is
-    * named after its `val` in `Phy`.
+  /** A lane under test: TX or RX, its index in `txDcc`/`rxDcc`, its tile's
+    * path, and the code it is given.
     */
-  val tiles: Seq[String] =
-    (0 until numLanes + 4).map(l =>
-      s"$phy.${Phy.laneName("tx", l, numLanes)}"
-    ) ++
-      Seq(s"$test.txloopback", s"$test.txdebug") ++
-      (0 until Phy.numRxLanes(numLanes)).map(l =>
-        if (l == Phy.clkPLane(numLanes)) s"$phy.rxClkP"
-        else s"$phy.${Phy.laneName("rx", l, numLanes)}"
-      ) :+
-      s"$test.rxloopback"
-  val numDcc = tiles.length
-  val numTx = numLanes + 6
+  case class Lane(tx: Boolean, index: Int, tile: String, code: Int) {
+    def name: String = s"${if (tx) "tx" else "rx"} $index"
+    def ctl: String = if (tx) "`TX_DCC" else "`RX_DCC"
+    def addr(reg: String): String =
+      s"$ctl$reg + $index * $ctl${reg}_WIDTH"
+    def write(mode: Int): String = {
+      val word = (new DccCtlIO)
+        .Lit(
+          _.mode -> mode.U,
+          _.band -> 2.U,
+          _.codeIn -> code.S(8.W)
+        )
+        .litValue
+      s"  `WRITE_UCIE(regDrv, ${addr("")}, 64'h${word.toString(16)});"
+    }
+    def readStatus: String = s"  `READ_UCIE(regDrv, ${addr("_STATUS")}, v);"
+  }
 
-  // The PHY's last TX lane, the loopback and debug TX lanes; the last RX data
-  // lane, the P clock lane and the loopback receiver (rxctl 20).
-  val txLanes = Seq(numLanes + 3, numLanes + 4, numLanes + 5)
-  val rxctlLanes = Seq(numLanes + 1, numLanes + 2, numLanes + 4)
-  val txMask = txLanes.map(BigInt(1) << _).sum
-  val rxMask = rxctlLanes.map(BigInt(1) << _).sum
-  // The same lanes in the controller's order, where the loopback receiver
-  // follows the last RX tile.
-  val expected = (txLanes ++ rxctlLanes.map(l =>
-    numTx + (if (l == numLanes + 4) Phy.numRxLanes(numLanes) else l)
-  )).map(BigInt(1) << _).sum
+  val lanes: Seq[Lane] = Seq(
+    Lane(
+      true,
+      numLanes + 3,
+      s"$phy.${Phy.laneName("tx", numLanes + 3, numLanes)}",
+      7
+    ),
+    Lane(true, numLanes + 4, s"$test.txloopback", -5),
+    Lane(true, numLanes + 5, s"$test.txdebug", 12),
+    Lane(
+      false,
+      numLanes + 1,
+      s"$phy.${Phy.laneName("rx", numLanes + 1, numLanes)}",
+      -9
+    ),
+    Lane(false, Phy.clkPLane(numLanes), s"$phy.rxClkP", 4),
+    Lane(false, numLanes + 4, s"$test.rxloopback", 10)
+  )
 
-  val search: BigInt = (new DccSearchParams)
-    .Lit(
-      _.startCode -> 0.S(8.W),
-      _.target -> 63.U,
-      _.coarse -> 8.U,
-      _.coarseEvery -> 4.U,
-      _.fineEvery -> 2.U,
-      _.settleMax -> 8.U,
-      _.avgLog2 -> 2.U,
-      _.settle -> 2.U
-    )
-    .litValue
-  val timing: BigInt = (new DccTimingParams)
-    .Lit(
-      _.halfPeriod -> 3.U,
-      _.activityWindow -> 64.U,
-      _.trackInterval -> 16.U
-    )
-    .litValue
+  // Lanes left alone, which must stay at code 0.
+  val untouched: Seq[(String, String)] = Seq(
+    ("tx 0", s"$phy.${Phy.laneName("tx", 0, numLanes)}"),
+    ("rx 0", s"$phy.${Phy.laneName("rx", 0, numLanes)}")
+  )
+
+  def writeBypass: String =
+    lanes.map(_.write(DccMode.Bypass)).mkString("\n")
+  def writeHold: String = lanes.map(_.write(DccMode.Hold)).mkString("\n")
+
+  def checkBypass: String = (lanes.map { l =>
+    s"""  check_tile("${l.name}", ${l.tile}.verilogBlackBox.en_n, ${l.tile}.verilogBlackBox.en_p_b, ${l.code}, fails);
+${l.readStatus}
+  check_status("${l.name}", v, 1, ${l.code}, fails);"""
+  } ++ untouched.map { case (name, tile) =>
+    s"""  check_tile("$name", $tile.verilogBlackBox.en_n, $tile.verilogBlackBox.en_p_b, 0, fails);"""
+  }).mkString("\n")
+
+  def pollCalibrating: String = lanes
+    .map(l => s"""  ${l.readStatus.trim}
+    busy = busy | v[`DCC_STATUS_CALIBRATING_LSB];""")
+    .map("  " + _)
+    .mkString("\n")
+
+  def checkHold: String = lanes
+    .map(l => s"""${l.readStatus}
+  check_status("${l.name}", v, 0, 0, fails);""")
+    .mkString("\n")
 
   def items: String = {
-    val sense = tiles.zipWithIndex
-      .map { case (t, i) => s"  v[$i] = $t.verilogBlackBox.sense_en;" }
-      .mkString("\n")
-    val txChecks = txLanes
-      .map(l =>
-        s"  `READ_UCIE(regDrv, `TX_DCC_RESULT + $l * `TX_DCC_RESULT_WIDTH, v); check_one(\"tx $l\", v, 1, fails);"
-      )
-      .mkString("\n")
-    val rxChecks = rxctlLanes
-      .map(l =>
-        s"  `READ_UCIE(regDrv, `RX_DCC_RESULT + $l * `RX_DCC_RESULT_WIDTH, v); check_one(\"rx $l\", v, 1, fails);"
-      )
-      .mkString("\n")
-    // One lane on each side that was not calibrated.
-    val unmasked =
-      s"  `READ_UCIE(regDrv, `TX_DCC_RESULT, v); check_one(\"tx 0\", v, 0, fails);\n" +
-        s"  `READ_UCIE(regDrv, `RX_DCC_RESULT, v); check_one(\"rx 0\", v, 0, fails);"
-    s"""
-bit dcc_watch = 0;
-bit [${numDcc - 1}:0] dcc_seen = 0;
-integer dcc_multi = 0;
-
-// Each tile's corrector `sense_en`, in the controller's lane order.
-function automatic [${numDcc - 1}:0] dcc_sensing();
-  reg [${numDcc - 1}:0] v;
-$sense
-  return v;
-endfunction
-
-always #1000 if (dcc_watch) begin
-  dcc_seen = dcc_seen | dcc_sensing();
-  if ($$countones(dcc_sensing()) > 1) dcc_multi = dcc_multi + 1;
-end
-
-// A result: code [16:9], RDAC [8:2], calibrated [1], cmp_q [0].
-task automatic check_one(input string name, input [63:0] v, input bit cal, inout integer fails);
-  automatic integer code = $$signed(v[16:9]);
-  automatic integer rdac = v[8:2];
-  $$display("DCC %s: code %0d, RDAC %0d, calibrated %0d", name, code, rdac, v[1]);
-  if (v[1] !== cal) begin
-    $$display("FAIL: %s calibrated = %0d, expected %0d", name, v[1], cal);
+    val txFlags = lanes
+      .filter(l => l.tx || l.tile.endsWith("rxloopback"))
+      .map(l => s"${l.tile}.dccCal.vin_gated")
+    val rxFlags = lanes
+      .filter(l => !l.tx && !l.tile.endsWith("rxloopback"))
+      .map(l => s"${l.tile}.dccCal.vin_gated")
+    def flagChecks(flags: Seq[String], want: String, what: String) =
+      flags
+        .map(f => s"""  if ($f !== $want) begin
+    $$display("FAIL: $f is %b, expected %b ($what)", $f, $want);
     fails = fails + 1;
-  end
-  if (cal && (code > 3 || code < -3 || rdac > 65 || rdac < 61)) begin
-    $$display("FAIL: %s code %0d, RDAC %0d, expected near 0 and 63", name, code, rdac);
+  end""")
+        .mkString("\n")
+    s"""
+// The enables a tile takes for `code`: +k turns off pull-down switches 0 to
+// k-1, -k pull-up switches 0 to k-1.
+task automatic check_tile(input string name, input [82:0] en_n, input [78:0] en_p_b, input integer code, inout integer fails);
+  reg [82:0] want_n;
+  reg [78:0] want_p;
+  for (int k = 0; k < 83; k++) want_n[k] = !(code > k);
+  for (int k = 0; k < 79; k++) want_p[k] = -code > k;
+  if (en_n !== want_n || en_p_b !== want_p) begin
+    $$display("FAIL: %s enables %h %h, expected code %0d", name, en_n, en_p_b, code);
     fails = fails + 1;
   end
 endtask
 
-task automatic check_results(inout integer fails);
-  reg [63:0] v;
-$txChecks
-$rxChecks
-$unmasked
+// A status word, in bypass (`code` exact) or after a calibration (near 0).
+task automatic check_status(input string name, input [63:0] v, input bit bypass, input integer code, inout integer fails);
+  automatic integer got = $$signed(v[`DCC_STATUS_CODE_LSB +: 8]);
+  $$display("DCC %s: code %0d, calibrating %0d, tracking %0d", name, got,
+            v[`DCC_STATUS_CALIBRATING_LSB], v[`DCC_STATUS_TRACKING_LSB]);
+  if (v[`DCC_STATUS_CALIBRATING_LSB] || v[`DCC_STATUS_TRACKING_LSB]) begin
+    $$display("FAIL: %s still running", name);
+    fails = fails + 1;
+  end
+  if (bypass ? got != code : (got > 3 || got < -3)) begin
+    $$display("FAIL: %s code %0d, expected %s%0d", name, got, bypass ? "" : "near ", code);
+    fails = fails + 1;
+  end
+endtask
+
+// Every controller's `vin_gated`: the TX clock's lanes, the loopback
+// receiver among them, and the RX clock's.
+task automatic check_flags(input bit tx, input bit rx, inout integer fails);
+${flagChecks(txFlags, "tx", "TX")}
+${flagChecks(rxFlags, "rx", "RX")}
 endtask
 """
   }

@@ -30,7 +30,9 @@ import edu.berkeley.cs.uciedigital.phytest.{
   TxTestState
 }
 import edu.berkeley.cs.uciedigital.phy.macros.{
-  PadDriverCtlIO,
+  DccCtlIO,
+  DccMode,
+  DccStatusIO,
   RxDataLane,
   TxLane,
   TxLaneCtlIO
@@ -318,10 +320,6 @@ object Codegen {
   val defaultValid: BigInt = BigInt(0x0f0f0f0fL)
   val defaultTrack: BigInt = BigInt(0x55555555L)
 
-  // Standalone drivers (sideband, debug clocks), which are a different cell
-  // from the driver inside a TX tile.
-  val enableDriverCtl: BigInt = PadDriverCtlIO.full.litValue
-
   // TX tile at full driver strength with the equalizer branch off and no added
   // clock delay, which is enough to get a lane transmitting during bring-up.
   val enableTxCtl: BigInt = TxLaneCtlIO.full.litValue
@@ -383,6 +381,35 @@ object Codegen {
     txCtlLsb("ENP_EQ", TxLaneCtlIO.raw(0, 0, 1, 0, 0))
   val txCtlEnnEqLsb: BigInt =
     txCtlLsb("ENN_EQ", TxLaneCtlIO.raw(0, 0, 0, 1, 0))
+
+  /** Positions of the fields of `txDcc_N`/`rxDcc_N` and of their status, each
+    * from a word with only that field's lowest bit set, so a new field cannot
+    * silently move one.
+    */
+  private def dccCtlLsb(mode: Int, band: Int, codeIn: Int): BigInt =
+    BigInt(
+      (new DccCtlIO)
+        .Lit(_.mode -> mode.U, _.band -> band.U, _.codeIn -> codeIn.S(8.W))
+        .litValue
+        .lowestSetBit
+    )
+  private def dccStatusLsb(cal: Boolean, track: Boolean, code: Int): BigInt =
+    BigInt(
+      (new DccStatusIO)
+        .Lit(
+          _.calibrating -> cal.B,
+          _.tracking -> track.B,
+          _.code -> code.S(8.W)
+        )
+        .litValue
+        .lowestSetBit
+    )
+  val dccCtlModeLsb: BigInt = dccCtlLsb(1, 0, 0)
+  val dccCtlBandLsb: BigInt = dccCtlLsb(0, 1, 0)
+  val dccCtlCodeInLsb: BigInt = dccCtlLsb(0, 0, 1)
+  val dccStatusCalibratingLsb: BigInt = dccStatusLsb(true, false, 0)
+  val dccStatusTrackingLsb: BigInt = dccStatusLsb(false, true, 0)
+  val dccStatusCodeLsb: BigInt = dccStatusLsb(false, false, 1)
 
   /** The centred global delay on the quadrature clock in simulation, set with
     * [[digitalClkGateEdgeSel]]: the forwarded clock samples each UI half a UI
@@ -763,10 +790,6 @@ object Codegen {
     reqs += write("txValid", defaultValid)
     reqs += write("rxValid", defaultValid)
 
-    for (i <- 0 until PhyTest.NumDebugDrivers) {
-      reqs += write(s"debugDriverctl_$i", enableDriverCtl)
-    }
-
     reqs += write("debugTxctlTile", enableTxCtl)
 
     // The UCIe main clock and RX forwarded clock are off out of reset. The
@@ -1081,7 +1104,6 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("defaultClkN", Codegen.defaultClkN),
         ("defaultValid", Codegen.defaultValid),
         ("defaultTrack", Codegen.defaultTrack),
-        ("enableDriverCtl", Codegen.enableDriverCtl),
         ("enableTxCtl", Codegen.enableTxCtl),
         ("rxTermination", Codegen.rxTermination),
         ("rxVrefTerminated", Codegen.rxVrefTerminated),
@@ -1091,7 +1113,6 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("pllLockWindows", BigInt(Codegen.pllLockWindows)),
         ("pllLockDitherCodes", BigInt(Codegen.pllLockDitherCodes)),
         ("pllLockRetries", BigInt(Codegen.pllLockRetries)),
-        ("disableDriverCtl", PadDriverCtlIO.off.litValue),
         ("disableTxCtl", TxLaneCtlIO.off.litValue),
         ("txCtlDelayMask", Codegen.txCtlDelayMask),
         ("txCtlDelayLsb", Codegen.txCtlDelayLsb),
@@ -1162,7 +1183,19 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("trainSlipRatio", BigInt(Codegen.trainSlipRatio)),
         ("clkUngateSrcPllLock", ClkUngateSrc.pllLock.litValue),
         ("clkUngateSrcMmio", ClkUngateSrc.mmio.litValue),
-        ("clkUngateSrcDelay", ClkUngateSrc.delay.litValue)
+        ("clkUngateSrcDelay", ClkUngateSrc.delay.litValue),
+        // `txDcc_N`/`rxDcc_N`: the mode codes, and where each field starts.
+        ("dccModeBypass", BigInt(DccMode.Bypass)),
+        ("dccModeHold", BigInt(DccMode.Hold)),
+        ("dccModeTrack", BigInt(DccMode.Track)),
+        ("dccModeTrackGated", BigInt(DccMode.TrackGated)),
+        ("dccCtlModeLsb", Codegen.dccCtlModeLsb),
+        ("dccCtlBandLsb", Codegen.dccCtlBandLsb),
+        ("dccCtlCodeInLsb", Codegen.dccCtlCodeInLsb),
+        // `txDccStatus_N`/`rxDccStatus_N`: where each field starts.
+        ("dccStatusCalibratingLsb", Codegen.dccStatusCalibratingLsb),
+        ("dccStatusTrackingLsb", Codegen.dccStatusTrackingLsb),
+        ("dccStatusCodeLsb", Codegen.dccStatusCodeLsb)
       ) ++ PhyTest.DebugMuxInputs.zipWithIndex.map { case (input, i) =>
         // `debugMuxSel` codes, one per observation mux input.
         (s"debugMux${input.capitalize}", BigInt(i))
@@ -1828,14 +1861,16 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
   }
 
   /** Sets one RX lane's sampling point: `taps` of the delay line on its
-    * received data enabled.
+    * sampling clock enabled.
     *
-    * The RX counterpart of `set_tx_delay`. The delay is on this lane's data,
-    * behind its clock tree replica, so it moves this lane's sampling point in
-    * the UI and no other lane's. More taps delay the data relative to the
-    * clock, so the lane samples earlier in the UI. `Dctrl` is thermometer
-    * coded. On a clock lane it moves only that lane's own deserializer, not the
-    * clock it taps for the other lanes.
+    * The RX counterpart of `set_tx_delay`. The delay line is on the tile's
+    * clock, after the lane's arm of the RX clock tree, so it moves this lane's
+    * sampling point in the UI and no other lane's. More taps delay the clock,
+    * so the lane samples later in the UI. `Dctrl` is thermometer coded. On the
+    * P clock lane it moves only that lane's own deserializer, not the clock it
+    * taps for the other lanes. On the PSIJ tracker's lane, with the tracker's
+    * loop open, the count (up to 31) is the tracker's code, which the line
+    * takes at the tracker's next update, so only while the RX clock runs.
     */
   def formatSetRxDelayFn(): String = {
     val body = new StringBuilder
@@ -2566,37 +2601,6 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     f.formatFn("abandon_rate_change", body.toString)
   }
 
-  /** Turns every observation pad driver (`debugDriverctl_*`) and the TX data
-    * debug lane's driver on (`en` = 1) or off (`en` = 0).
-    */
-  def formatEnableDebugDriversFn(): String = {
-    val body = new StringBuilder
-    val loopBody = new StringBuilder
-    loopBody.append(
-      f.formatWriteReg(
-        "regDrv",
-        s"${f.formatConstantRef("debugDriverctl")} + 8 * i",
-        s"(en ? ${f.formatConstantRef("enableDriverCtl")} : " +
-          s"${f.formatConstantRef("disableDriverCtl")})"
-      )
-    )
-    body.append(
-      f.formatForLoop("i", PhyTest.NumDebugDrivers, loopBody.toString)
-    )
-    body.append(
-      formatWriteNamedReg(
-        "debugTxctlTile",
-        s"(en ? ${f.formatConstantRef("enableTxCtl")} : " +
-          s"${f.formatConstantRef("disableTxCtl")})"
-      )
-    )
-    f.formatFn(
-      "enable_debug_drivers",
-      body.toString,
-      args = Seq(Arg("en", Datatype.Long))
-    )
-  }
-
   def formatSetupUcieFn(): String = {
     val sb = new StringBuilder
     val body = new StringBuilder
@@ -2654,11 +2658,28 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       formatWriteNamedReg("rxValid", f.formatConstantRef("defaultValid"))
     )
 
-    // Every observation driver off. Driving full-rate clocks off chip disturbs
-    // the link (on Kodiak the TX clock tap put every 6 GHz lane at 50%). Link
-    // tests run with them off; `enable_debug_drivers` turns them on for a
-    // scope.
-    body.append(f.formatFnCall("enable_debug_drivers", Seq(f.formatLong(0))))
+    // Both observation bumps on their reset select, which holds still while
+    // the sideband is idle, and the TX debug lane's driver off. A clock on a
+    // bump disturbs the link (on Kodiak the TX clock tap put every 6 GHz lane
+    // at 50%), and the bumps' drivers have no enable.
+    val parkMux = new StringBuilder
+    parkMux.append(
+      f.formatWriteReg(
+        "regDrv",
+        s"${f.formatConstantRef("debugMuxSel")} + i * " +
+          f.formatConstantRef("debugMuxSelWidth"),
+        f.formatLong(0)
+      )
+    )
+    body.append(
+      f.formatForLoop("i", PhyTest.NumDebugDrivers, parkMux.toString)
+    )
+    body.append(
+      formatWriteNamedReg(
+        "debugTxctlTile",
+        f.formatConstantRef("disableTxCtl")
+      )
+    )
     // The clocks back on. After this the clock gate is enough. It switches
     // only between pulses, so gating loses no edge and the dividers resume
     // where they stopped. A delay code change needs only a quiet clock, not a
@@ -2784,7 +2805,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * (`UcieDigitalTop`) instead of PhyTest. Enables the mainband pad drivers,
     * starts DVSEC link training, and gives the mainband/sideband muxes to
     * `ucieDigital` through `controllerSel`. Unlike `setup_ucie`, it skips the
-    * PhyTest-only settings (manual clock/valid patterns, debug drivers,
+    * PhyTest-only settings (manual clock/valid patterns, debug bumps,
     * `reset_fsms`), which the digital controller neither reads nor is reset by.
     *
     * Returns only after DVSEC `LinkStatus` reports link-up, so the caller can
@@ -3893,7 +3914,6 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatSetRxVrefFn())
     sb.append(formatSetRxTerminationFn())
     sb.append(formatSetRxDelayFn())
-    sb.append(formatEnableDebugDriversFn())
     sb.append(formatSetupUcieFn())
     sb.append(formatSetupUcieDigitalFn())
     sb.append(formatSetupUcieDigitalFn(atRate = true))
@@ -4009,7 +4029,6 @@ object GenUcieHeader {
     sb.append(cg.formatSetRxTerminationFn())
     sb.append(cg.formatSetRxDelayFn())
     sb.append("\n")
-    sb.append(cg.formatEnableDebugDriversFn())
     sb.append(cg.formatSetupUcieFn())
     sb.append("\n")
     // In C a function has to come before its callers: `setup_ucie_digital`

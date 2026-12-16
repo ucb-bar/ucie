@@ -8,7 +8,12 @@ import org.chipsalliance.cde.config.Parameters
 import freechips.rocketchip.regmapper.{RegField, RegWriteFn, RegFieldDesc}
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.diplomacy.{SimpleDevice, AddressSet}
-import edu.berkeley.cs.uciedigital.phy.{Phy, PhyRawIO, PhyRstRawPinsIO}
+import edu.berkeley.cs.uciedigital.phy.{
+  Phy,
+  PhyRawIO,
+  PhyRstRawPinsIO,
+  PsijPllRawPinsIO
+}
 import edu.berkeley.cs.uciedigital.phy.macros._
 import edu.berkeley.cs.uciedigital.phy.macros.clocking._
 import edu.berkeley.cs.uciedigital.phytest.{PhyTest, PhyTestRawIO}
@@ -19,11 +24,10 @@ import edu.berkeley.cs.uciedigital.phytest.{PhyTest, PhyTestRawIO}
   * Most macro pins already come straight from one register bit each (a TX
   * tile's driver segments and delay taps, an RX tile's termination, `VREF` and
   * delay, the global delay line). The rest are decoded from a smaller field
-  * (the correctors' switches from a signed code, the pad drivers' segments from
-  * a count, the clocking tile's selects from a rate), derived from another pin
-  * (the `_b` complements), shared by several pins (every tile's divider reset),
-  * tied off (the sideband drivers), or held by logic with no register (the
-  * clocking tile's resets). Bring-up may need a setting the decoding can't
+  * (the correctors' switches from a signed code, the clocking tile's selects
+  * from a rate), derived from another pin (the `_b` complements), shared by
+  * several pins (every tile's divider reset), or held by logic with no register
+  * (the clocking tile's resets). Bring-up may need a setting the decoding can't
   * make, so each such macro has a raw override here: its pins as written, one
   * register bit each, in force while its select bit is set. A `_b` complement
   * still follows its pair; nothing needs a pair apart. The decoded path stays
@@ -105,8 +109,6 @@ class UcieAnalogRegs(
     val numRxctl = numLanes + 5
     val txDccSel = RegInit(0.U(numTx.W))
     val rxDccSel = RegInit(0.U(numRxctl.W))
-    // Debug driver 0, debug driver 1, sideband clock, sideband data
-    val driverSel = RegInit(0.U(4.W))
     // PLL8, PLL12, main clock select, TX clock gate, PHY test divider, TX
     // sideband divider
     val clkTileSel = RegInit(0.U(6.W))
@@ -187,25 +189,11 @@ class UcieAnalogRegs(
     val testRst = RegInit(0.U(3.W))
     drive(io.test.rst, rstSel(1), testRst)
 
-    // PAD DRIVERS: the debug drivers reset off, as their registers do; the
-    // sideband drivers full on, as they are tied
-    val debugDriver = Seq.fill(PhyTest.NumDebugDrivers)(
-      rawReg(PadDriverRawPinsIO.off)
-    )
-    val sbDriver = Seq.fill(2)(rawReg(PadDriverRawPinsIO.full))
     // DEBUG MUXES: the cell's Gray-coded select, input 0 out of reset
     val debugMux =
       Seq.fill(PhyTest.NumDebugDrivers)(RegInit(0.U(ClkMux.selWidth.W)))
     for (i <- 0 until PhyTest.NumDebugDrivers)
       drive(io.test.debugMux(i), debugMuxSel(i), debugMux(i))
-    for (i <- 0 until PhyTest.NumDebugDrivers)
-      drive(io.test.debugDriver(i), driverSel(i), debugDriver(i))
-    for (i <- 0 until 2)
-      drive(
-        io.phy.sbDriver(i),
-        driverSel(PhyTest.NumDebugDrivers + i),
-        sbDriver(i)
-      )
 
     // CORRECTORS, every switch on, in `txctl` and `rxctl` order
     val txDcc = Seq.fill(numTx)(rawReg(DccRawPinsIO.idle))
@@ -239,11 +227,6 @@ class UcieAnalogRegs(
       val loop = (new PllLoopPinsIO).getWidth
       carve(r, name, Seq("loop" -> loop, "dco" -> (r.getWidth - loop)))
     }
-    val driverParts = Seq(
-      "pu" -> PadDriver.DriverSegments,
-      "pdB" -> PadDriver.DriverSegments,
-      "en" -> 2
-    )
     // The corrector's scalars share one field, `misc`
     val dccParts = Seq(
       "enN" -> Dcc.PullDownSwitches,
@@ -261,7 +244,6 @@ class UcieAnalogRegs(
     val fields: Seq[RegField] =
       slice(txDccSel, 0, numTx, "txDccRawSel") ++
         slice(rxDccSel, 0, numRxctl, "rxDccRawSel") ++
-        slice(driverSel, 0, 4, "driverRawSel") ++
         slice(clkTileSel, 0, 6, "clkTileRawSel") ++
         slice(rstSel, 0, 2, "rstRawSel") ++
         slice(debugMuxSel, 0, PhyTest.NumDebugDrivers, "debugMuxRawSel") ++
@@ -273,12 +255,6 @@ class UcieAnalogRegs(
         slice(sbDiv, 0, sbDiv.getWidth, "sbDivRaw") ++
         carve(phyRst, "phyRstRaw", rstParts) ++
         slice(testRst, 0, 3, "phyTestRstRaw") ++
-        (0 until PhyTest.NumDebugDrivers).flatMap(i =>
-          carve(debugDriver(i), s"debugDriverRaw_$i", driverParts)
-        ) ++
-        (0 until 2).flatMap(i =>
-          carve(sbDriver(i), s"sbDriverRaw_$i", driverParts)
-        ) ++
         (0 until PhyTest.NumDebugDrivers).flatMap(i =>
           slice(debugMux(i), 0, ClkMux.selWidth, s"debugMuxRaw_$i")
         ) ++
@@ -307,12 +283,37 @@ class UcieAnalogRegs(
           }
         }
 
+    // PSIJ: the trainer PLL off (loop held, RDAC at zero, debug divider held)
+    // and the tracker's code at the count of the lane's reset `Dctrl`, 0. Bit
+    // 0 of the select is the PLL, bit 1 the code. Every link has them, so all
+    // share one layout; a link without the macros ignores them.
+    val psijSel = RegInit(0.U(2.W))
+    val psijPll = rawReg(
+      (new PsijPllRawPinsIO).Lit(
+        _.reset -> true.B,
+        _.Dbias -> 0.U,
+        _.debugDivRst -> true.B
+      )
+    )
+    val psijCode = RegInit(0.U(PsijTracker.codeWidth.W))
+    drive(io.phy.psijPll, psijSel(0), psijPll)
+    drive(io.phy.psijCode, psijSel(1), psijCode)
+    val psijFields: Seq[RegField] =
+      slice(psijSel, 0, 2, "psijRawSel") ++
+        carve(
+          psijPll,
+          "psijPllRaw",
+          Seq("reset" -> 1, "dbias" -> 9, "debugDivRst" -> 1)
+        ) ++
+        slice(psijCode, 0, psijCode.getWidth, "psijCodeRaw")
+    val allFields = fields ++ psijFields
+
     require(
-      fields.size * 8 <= regionSize,
+      allFields.size * 8 <= regionSize,
       "the analog override registers outgrew their region"
     )
     val regmap: Seq[(Int, Seq[RegField])] =
-      fields.zipWithIndex.map { case (f, i) => (i * 8) -> Seq(f) }
+      allFields.zipWithIndex.map { case (f, i) => (i * 8) -> Seq(f) }
     node.regmap(regmap: _*)
   }
 }

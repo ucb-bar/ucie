@@ -3,7 +3,7 @@ package edu.berkeley.cs.uciedigital.phytest
 import chisel3._
 import edu.berkeley.cs.uciedigital.phy.macros.SbDriver
 import edu.berkeley.cs.uciedigital.phy.macros.{
-  DccPinsIO,
+  DccCtlIO,
   RxDataLane,
   TxLaneCtlIO
 }
@@ -100,7 +100,7 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
   dut.io.debug.phyTestClk := clock
   Seq(
     dut.io.debug.txClkQDiv16,
-    dut.io.debug.txClkQDiv256,
+    dut.io.debug.psijPllDiv16,
     dut.io.debug.digitalBypassClk,
     dut.io.debug.sidebandBypassClk,
     dut.io.debug.refClk,
@@ -109,6 +109,8 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
   ).flatten.foreach(_ := false.B.asClock)
   dut.io.debug.rxDataLsb := false.B
   dut.io.debug.txDataLsb := false.B
+  // The correctors stay in bypass, which ignores it.
+  dut.io.debug.txDccVinGated := false.B
   // The sideband tester stays in reset below, so its serializer's clock is the
   // main one.
   dut.io.sbTxClock := clock
@@ -170,10 +172,10 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
   dut.io.regs.loopbackRxctl.tile.Dctrl := 0.U
   dut.io.regs.loopbackRxctl.tile.RES_ON := 0.U
   dut.io.regs.loopbackRxctl.tile.VREF := RxDataLane.VrefMid.U
-  // Every corrector at its reset value: no correction, sensing off.
-  dut.io.regs.loopbackTxctl.dcc := DccPinsIO.idle
-  dut.io.regs.loopbackRxctl.dcc := DccPinsIO.idle
-  dut.io.regs.txctl.dcc := DccPinsIO.idle
+  // Every corrector at its reset value: bypass at code 0.
+  dut.io.regs.loopbackTxctl.dcc := DccCtlIO.bypass
+  dut.io.regs.loopbackRxctl.dcc := DccCtlIO.bypass
+  dut.io.regs.txctl.dcc := DccCtlIO.bypass
   // The debug lane stays off so it cannot disturb the loopback pair.
   dut.io.regs.txctl.tile := TxLaneCtlIO.off
 
