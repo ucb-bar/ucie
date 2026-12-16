@@ -884,8 +884,25 @@ class UcieStreamEngineSpec extends AnyFunSpec with ChiselSim {
   }
 }
 
-// The default TL frame next to the original framing (UcieTLFrame with
-// UcieTXA/UcieTXD), plus the default unpack of it.
+// The original framing's A and D payloads. A frame is one of them with a 1-bit
+// tag (1 for D) in bit 0.
+class UcieTXA(creditBits: Int) extends Bundle {
+  val tl_valid = Bool()
+  val credit_valid = Bool()
+  val credit_a = UInt(creditBits.W)
+  val credit_d = UInt(creditBits.W)
+  val tl = new UcieTLBundleA
+}
+
+class UcieTXD(creditBits: Int) extends Bundle {
+  val tl_valid = Bool()
+  val credit_valid = Bool()
+  val credit_a = UInt(creditBits.W)
+  val credit_d = UInt(creditBits.W)
+  val tl = new UcieTLBundleD
+}
+
+// The default TL frame next to the original framing, plus the default unpack of it
 class UcieTLFrameGoldenTest extends Module {
   val params = UcieTLParams()
   val layout = UcieStreamLayout(
@@ -900,7 +917,12 @@ class UcieTLFrameGoldenTest extends Module {
     val golden = Output(UInt(frameBits.W))
     val back = Output(new UcieFrameContents(layout))
   })
-  require(frameBits == UcieTLFrame.frameBits(params.creditBits))
+  require(
+    frameBits == math.max(
+      new UcieTXA(params.creditBits).getWidth,
+      new UcieTXD(params.creditBits).getWidth
+    ) + 1
+  )
 
   val a = Wire(new UcieTXA(params.creditBits))
   val d = Wire(new UcieTXD(params.creditBits))
@@ -914,7 +936,7 @@ class UcieTLFrameGoldenTest extends Module {
   d.credit_d := io.in.credits(1)
   a.tl := io.in.payload.asTypeOf(new UcieTLBundleA)
   d.tl := io.in.payload(d.tl.getWidth - 1, 0).asTypeOf(new UcieTLBundleD)
-  io.golden := UcieTLFrame(io.in.channel(0), d, a).pad(frameBits)
+  io.golden := Mux(io.in.channel(0), Cat(d.asUInt, 1.U), Cat(a.asUInt, 0.U)).pad(frameBits)
   io.packed := UcieFrameFormat.default.pack(layout, io.in)
   io.back := UcieFrameFormat.default.unpack(layout, io.packed)
 }

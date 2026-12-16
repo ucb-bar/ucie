@@ -7,7 +7,7 @@ import org.chipsalliance.diplomacy.lazymodule._
 import freechips.rocketchip.regmapper.RegField
 import freechips.rocketchip.tilelink.TLRegisterNode
 
-// Streaming protocols over UCIe. See docs/streaming-protocol.md.
+// Streaming protocols over UCIe
 
 sealed trait UcieFlowControl
 object UcieFlowControl {

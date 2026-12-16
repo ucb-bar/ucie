@@ -51,7 +51,7 @@ object UcieTLPortIO {
   }
 }
 
-// TileLink: A and D in separate pools, D first
+// TileLink: A and D in separate pools; D has priority
 class UcieTLProtocol(params: UcieTLParams)(implicit p: Parameters)
     extends UcieStreamingProtocol(params) {
   def pools: Seq[UcieCreditPool] = UcieTLProtocol.pools
@@ -87,7 +87,7 @@ class UcieTLProtocolImp(outer: UcieTLProtocol)
   io.tl.managerD <> engine.io.rxBeats(1)
   dontTouch(io.tl.managerD.bits.elements("opcode"))
 
-  // Latency monitor printfs. Log formats are in docs/streaming-protocol.md.
+  // Latency monitor printfs
   if (params.latencyMonitor) {
     val managerA = io.tl.managerA
     val managerD = io.tl.managerD

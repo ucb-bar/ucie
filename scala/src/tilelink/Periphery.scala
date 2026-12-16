@@ -49,9 +49,7 @@ trait CanHavePeripheryUcieTL { this: BaseSubsystem =>
   }
 }
 
-/** The chiplet-router port for a UCIe link: a `UcieTL` and its bumps, or with
-  * `UcieTLParams.phy` off a `UcieTLNoPhy` and its `UciePacketIO`.
-  */
+// The chiplet-router port for a UCIe link: UcieTL and its bumps, or without a PHY, UcieTLNoPhy
 class UcieChipletLink(
     val params: UcieTLParams,
     val sys_params: OffchipSubsystemParams,
@@ -102,9 +100,7 @@ class UcieChipletLink(
     else new UciePacketIO(ucieNoPhy.get.protocol.frameBits)
   )
 
-  /** UcieTL's register port, synchronous to this link's clock. A link without
-    * a PHY has no registers.
-    */
+  // UcieTL's register port, synchronous to this link's clock
   def regNode: TLInwardNode = {
     require(params.phy, s"UCIe link $id has no PHY, so no register port")
     ucieTL.get.regNode

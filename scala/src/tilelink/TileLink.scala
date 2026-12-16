@@ -996,9 +996,7 @@ class UcieTL(
   }
 }
 
-/** `UcieTL` without the PHY: the protocol (TL framing and credit flow) with
-  * its frames on a `UciePacketIO`.
-  */
+// UcieTL without the PHY: the protocol, with its frames on a UciePacketIO
 class UcieTLNoPhy(
     params: UcieTLParams,
     managerRegion: Seq[AddressSet],

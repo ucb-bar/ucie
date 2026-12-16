@@ -3,43 +3,23 @@ package edu.berkeley.cs.uciedigital.tilelink
 import chisel3._
 import chisel3.util._
 
-/** Which path the real link's TL frames take, which sets its frame rate. */
+// Timing of a real UCIe link, for modeling it on a UciePacketIO. See
+// docs/ucie-link-model.md.
+
+// The path the real link's frames take, which sets its frame rate
 sealed trait UcieLinkMode
 object UcieLinkMode {
-
-  /** Through the UCIe controller (`controllerSel = ucie`): limited by both the
-    * sideband clock the controller runs on and the PHY's `txDivClk`.
-    */
-  case object Controller extends UcieLinkMode
-
-  /** Straight onto the mainband (`mainbandMode = tl`): limited by `txDivClk`. */
-  case object MainbandTL extends UcieLinkMode
+  case object Controller extends UcieLinkMode // controllerSel = ucie
+  case object MainbandTL extends UcieLinkMode // mainbandMode = tl
 }
 
-/** Timing of a real UCIe link, for modeling it on a `UciePacketIO`.
-  *
-  * The model is a frame rate, applied by `UcieLinkModel` at each sender, and a
-  * constant one-way latency, which whatever carries the frames applies (a
-  * delay line in RTL sim, `+d2d_latency` in FireSim).
-  *
-  * @param mode the path the real link's frames take
-  * @param laneRateGTs the mainband lane rate; one frame is one 32-bit-per-lane
-  *   word, so `txDivClk` is `laneRateGTs / 32`
-  * @param fSbusMHz the frequency the dies' links run at (the system bus's)
-  * @param linkLatency one-way latency in `fSbusMHz` cycles, sender's protocol
-  *   to receiver's. Measured on the controller + PHY RTL at 16 GT/s with
-  *   `tests/ucie-latency.c` (see `UCIE_LINK_MODEL_PLAN.md`): 83 at 1 GHz, 44
-  *   at 500 MHz
-  * @param sidebandMHz the sideband clock, which the controller runs on
-  * @param bypass leave the link unthrottled (one frame per cycle)
-  */
 case class UcieLinkModelParams(
     mode: UcieLinkMode = UcieLinkMode.Controller,
     laneRateGTs: Double = 16.0,
-    fSbusMHz: Double = 1000.0,
-    linkLatency: Int = 83,
-    sidebandMHz: Double = 800.0,
-    bypass: Boolean = false
+    fSbusMHz: Double = 1000.0, // The dies' link clock
+    linkLatency: Int = 83, // One-way, in fSbusMHz cycles; measured at 16 GT/s
+    sidebandMHz: Double = 800.0, // The controller's clock
+    bypass: Boolean = false // One frame per cycle
 ) {
   require(laneRateGTs > 0 && fSbusMHz > 0 && sidebandMHz > 0)
   require(linkLatency >= 0, s"linkLatency must be non-negative: $linkLatency")
@@ -53,36 +33,22 @@ case class UcieLinkModelParams(
 
   def txDivClkMHz: Double = laneRateGTs * 1000.0 / 32
 
-  /** Frames per second the real link can carry, in MHz. */
   def fLimitMHz: Double = mode match {
     case UcieLinkMode.Controller => math.min(sidebandMHz, txDivClkMHz)
     case UcieLinkMode.MainbandTL => txDivClkMHz
   }
 
-  /** Frames per `fSbusMHz` cycle, at most one. */
   def framesPerCycle: Double =
     if (bypass) 1.0 else math.min(1.0, fLimitMHz / fSbusMHz)
 
-  /** The one-way latency the carrier must add, in `fSbusMHz` cycles. */
   def latencyCycles: Int = linkLatency
 }
 
-/** Limits a sender to `framesPerCycle` frames per cycle with a token bucket:
-  * each cycle adds `framesPerCycle` of a frame, each frame sent takes one, and
-  * `ready` is high while the bucket holds a whole frame.
-  *
-  * A bucket that holds a frame nobody sends stays at one frame, so an idle link
-  * cannot save up a burst. Below that it keeps filling, and what it holds past
-  * one frame when it becomes ready carries over to the next, so a sender that
-  * always has a frame gets exactly `framesPerCycle`.
-  *
-  * Rates are in fixed point with `fracBits` fraction bits, rounded to nearest.
-  */
+// Limits a sender to framesPerCycle frames per cycle. An idle link can't save up a burst.
 class UcieTokenBucket(framesPerCycle: Double, fracBits: Int = 16)
     extends Module {
   require(framesPerCycle > 0 && framesPerCycle <= 1)
   val io = IO(new Bundle {
-    /** A frame was sent this cycle (only while `ready`). */
     val fire = Input(Bool())
     val ready = Output(Bool())
   })
@@ -106,11 +72,7 @@ class UcieTokenBucket(framesPerCycle: Double, fracBits: Int = 16)
 
 object UcieLinkModel {
 
-  /** Applies `params`' frame rate to the frames `io`'s die sends, in the
-    * link's clock domain. Call it after `connect` (or the like), which leaves
-    * `txReady` high. The latency is the carrier's to add
-    * (`params.latencyCycles`).
-    */
+  // Rate-limits io's sends. Call it after `connect`, which leaves txReady high.
   def apply(io: UciePacketIO, params: UcieLinkModelParams): Unit = {
     if (params.framesPerCycle >= 1.0) {
       io.txReady := true.B
@@ -123,10 +85,7 @@ object UcieLinkModel {
     }
   }
 
-  /** Joins two dies' links as the real link would: each sender limited to
-    * `params`' rate, and each frame arriving `params.latencyCycles` after it
-    * was sent. For RTL sims; both links must share a clock.
-    */
+  // Joins two dies' links with the model's rate and latency. RTL sim only; one clock.
   def connect(a: UciePacketIO, b: UciePacketIO, params: UcieLinkModelParams)
       : Unit = {
     Seq(a, b).foreach(apply(_, params))
@@ -143,13 +102,7 @@ object UcieLinkModel {
   }
 }
 
-/** The timing of the controller's RX clock crossing, from a slower clock into
-  * this one: frames are delivered only on cycles where the slower clock has an
-  * edge (`ratio` of them, from a free-running fixed-point phase), and a frame
-  * that arrives on a cycle without one waits for the next. At 800 MHz into
-  * 1 GHz that is 4 cycles in 5, so a frame due on the fifth lands next to the
-  * one after it, as in the RTL.
-  */
+// The controller's RX crossing from a slower clock: frames land only on that clock's edges
 class UcieRxCrossingModel(frameBits: Int, ratio: Double, depth: Int = 4,
     fracBits: Int = 16) extends Module {
   require(ratio > 0 && ratio <= 1)
