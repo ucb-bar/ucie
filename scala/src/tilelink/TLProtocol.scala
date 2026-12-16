@@ -42,11 +42,20 @@ object UcieTLPortIO {
     port.managerA.bits := UcieWireBundle.toWire(aGen, managerA.bits, tlIgnore)
     managerA.ready := port.managerA.ready
     manager.d <> managerBuffer(
-      port.managerD.map(UcieWireBundle.fromWire(chiselTypeOf(manager.d.bits), _))
+      port.managerD.map(
+        UcieWireBundle.fromWire(chiselTypeOf(manager.d.bits), _)
+      )
     )
-    client.a <> port.clientA.map(UcieWireBundle.fromWire(chiselTypeOf(client.a.bits), _))
+    client.a <> port.clientA.map(
+      UcieWireBundle.fromWire(chiselTypeOf(client.a.bits), _)
+    )
     port.clientD.valid := client.d.valid
-    port.clientD.bits := UcieWireBundle.toWire(dGen, client.d.bits, tlIgnore, tlTruncate)
+    port.clientD.bits := UcieWireBundle.toWire(
+      dGen,
+      client.d.bits,
+      tlIgnore,
+      tlTruncate
+    )
     client.d.ready := port.clientD.ready
   }
 }
@@ -74,7 +83,9 @@ object UcieTLProtocol extends UcieProtocolFactory {
     UcieCreditPool(UcieStreamChannel("d", new UcieTLBundleD, priority = 1))
   )
 
-  def build(params: UcieTLParams, regBase: Option[BigInt])(implicit p: Parameters) =
+  def build(params: UcieTLParams, regBase: Option[BigInt])(implicit
+      p: Parameters
+  ) =
     new UcieTLProtocol(params)
 }
 

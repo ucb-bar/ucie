@@ -53,7 +53,11 @@ class SidebandSerialSpec extends AnyFunSpec with ChiselSim {
   // The width the TileLink-over-sideband path runs at: wide, and not a power of
   // two, so an off-by-one in the bit counter shows up as a corrupted packet.
   val frameBits = UcieFrameFormat.default.frameBits(
-    UcieStreamLayout(UcieTLProtocol.pools, UcieFlowControl.Credits, UcieTLParams().creditBits)
+    UcieStreamLayout(
+      UcieTLProtocol.pools,
+      UcieFlowControl.Credits,
+      UcieTLParams().creditBits
+    )
   )
   val queueDepth = UcieTLParams().sbRxQueueDepth
 

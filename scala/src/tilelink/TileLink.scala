@@ -102,6 +102,7 @@ class UciePacketIO(val frameBits: Int) extends ChipletIO {
 }
 
 object UcieTL {
+
   /** Width of the register port and every register block behind it, except the
     * mainband's. The registers are 64 bits apart, and a narrower port keeps the
     * async queues into the PHY test and TX sideband clocks small.
@@ -245,7 +246,9 @@ class UcieTL(
   val clientNode = TLClientNode(Seq(UcieTL.clientPortParams(params)))
   require(params.protocols.nonEmpty, "a link needs at least one protocol")
   val protocols = params.protocols.zipWithIndex.map { case (f, i) =>
-    LazyModule(f.build(params, Some(params.address + UcieProtocolRegs.protocolOffset(i))))
+    LazyModule(
+      f.build(params, Some(params.address + UcieProtocolRegs.protocolOffset(i)))
+    )
   }
   val protocolRegs = Option.when(protocols.size > 1)(
     LazyModule(new UcieProtocolRegs(params, UcieTL.regBeatBytes))
@@ -634,7 +637,9 @@ class UcieTL(
     val sbTlFrameBits = protocols.head.frameBits
     val sbFits = protocols.map(_.frameBits <= sbTlFrameBits)
     for ((p, fits) <- protocols.zip(sbFits) if !fits)
-      println(s"UCIe: ${p.className} (${p.frameBits}-bit frames) is held off the ${sbTlFrameBits}-bit sideband")
+      println(
+        s"UCIe: ${p.className} (${p.frameBits}-bit frames) is held off the ${sbTlFrameBits}-bit sideband"
+      )
     val sbTl = withClockAndReset(childClock, childReset) {
       Module(new SidebandSerial(sbTlFrameBits, params.sbRxQueueDepth))
     }
@@ -737,7 +742,10 @@ class UcieTL(
       val protocolTx = Wire(Decoupled(UInt(frameBits.W)))
       val protocolRx = Wire(Valid(UInt(frameBits.W)))
       protocolTx.valid := Mux1H(selected, protocolImps.map(_.io.tx.valid))
-      protocolTx.bits := Mux1H(selected, protocolImps.map(_.io.tx.bits.pad(frameBits)))
+      protocolTx.bits := Mux1H(
+        selected,
+        protocolImps.map(_.io.tx.bits.pad(frameBits))
+      )
       for ((imp, i) <- protocolImps.zipWithIndex) {
         imp.io.tx.ready := protocolTx.ready && selected(i)
         imp.io.rx.valid := protocolRx.valid && selected(i)
@@ -764,7 +772,10 @@ class UcieTL(
       // whenever the bus clock is faster than the packet clock, and every
       // frame would wait through all of it.
       txTlFifo.io.enq.valid := selMbTl && protocolTx.valid
-      txTlFifo.io.enq.bits.valid := Mux1H(selected, protocolImps.map(_.io.txValid))
+      txTlFifo.io.enq.bits.valid := Mux1H(
+        selected,
+        protocolImps.map(_.io.txValid)
+      )
       // Overwritten at the PHY end; see `tlTxWord`.
       txTlFifo.io.enq.bits.track := "h55555555".U
       txTlFifo.io.enq.bits.clkp := "h55555555".U

@@ -629,11 +629,13 @@ class ScalaTlSimpleTestDriver extends ScalaTestDriver {
 
 // Selects protocols(1) before bringing the link up
 class ScalaTlSelectTestDriver extends ScalaTlSimpleTestDriver {
-  override def regReqs = ScalaTlSelectTestDriver.select +: Codegen.tlSimpleRegReqs
+  override def regReqs =
+    ScalaTlSelectTestDriver.select +: Codegen.tlSimpleRegReqs
 }
 
 class ScalaTlSelectSidebandTestDriver extends ScalaTlSidebandTestDriver {
-  override def regReqs = ScalaTlSelectTestDriver.select +: Codegen.tlSidebandRegReqs
+  override def regReqs =
+    ScalaTlSelectTestDriver.select +: Codegen.tlSidebandRegReqs
 }
 
 object ScalaTlSelectTestDriver {
@@ -655,9 +657,12 @@ class ScalaDmaTestDriver extends ScalaTestDriver {
 
 object ScalaDmaTestDriver {
   def reg(name: String): BigInt =
-    UcieTLParams().address + UcieProtocolRegs.protocolOffset(1) + UcieDma.offset(name)
-  def write(name: String, value: BigInt) = TLRequestDescriptor(reg(name), isWrite = true, data = value)
-  def read(name: String, value: BigInt) = TLRequestDescriptor(reg(name), isWrite = false, data = value)
+    UcieTLParams().address + UcieProtocolRegs.protocolOffset(1) + UcieDma
+      .offset(name)
+  def write(name: String, value: BigInt) =
+    TLRequestDescriptor(reg(name), isWrite = true, data = value)
+  def read(name: String, value: BigInt) =
+    TLRequestDescriptor(reg(name), isWrite = false, data = value)
   val reqs = Seq(
     write("dmaRxBase", 0x8000),
     write("dmaRxSize", 0x1000),
@@ -665,7 +670,9 @@ object ScalaDmaTestDriver {
     write("dmaTxBase", 0),
     write("dmaTxCount", 4),
     write("dmaTxGo", 1)
-  ) ++ Seq.fill(300)(write("dmaTxGap", 0)) ++ Seq( // Time for the packets to land
+  ) ++ Seq.fill(300)(
+    write("dmaTxGap", 0)
+  ) ++ Seq( // Time for the packets to land
     read("dmaTxSent", 4),
     read("dmaRxCount", 4),
     read("dmaRxDropped", 0),
@@ -4879,28 +4886,43 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
       )
     }
 
-    it("should support simple Scala TL test with TL and AXI4 built, TL selected, using VCS") {
+    it(
+      "should support simple Scala TL test with TL and AXI4 built, TL selected, using VCS"
+    ) {
       implicit val p = Parameters.empty
       Utils.simulate(
-        new ScalaSimTop(new ScalaTlSimpleTestDriver, Seq(UcieTLProtocol, UcieAXI4Protocol)),
+        new ScalaSimTop(
+          new ScalaTlSimpleTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
         Utils.writeVcsSimScript,
         Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_test_with_TL_and_AXI4_TL_selected_using_VCS"
       )
     }
 
-    it("should support simple Scala TL test with TL and AXI4 built, AXI4 selected, using VCS") {
+    it(
+      "should support simple Scala TL test with TL and AXI4 built, AXI4 selected, using VCS"
+    ) {
       implicit val p = Parameters.empty
       Utils.simulate(
-        new ScalaSimTop(new ScalaTlSelectTestDriver, Seq(UcieTLProtocol, UcieAXI4Protocol)),
+        new ScalaSimTop(
+          new ScalaTlSelectTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
         Utils.writeVcsSimScript,
         Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_test_with_TL_and_AXI4_AXI4_selected_using_VCS"
       )
     }
 
-    it("should support simple Scala TL sideband test with TL and AXI4 built, AXI4 selected, using VCS") {
+    it(
+      "should support simple Scala TL sideband test with TL and AXI4 built, AXI4 selected, using VCS"
+    ) {
       implicit val p = Parameters.empty
       Utils.simulate(
-        new ScalaSimTop(new ScalaTlSelectSidebandTestDriver, Seq(UcieTLProtocol, UcieAXI4Protocol)),
+        new ScalaSimTop(
+          new ScalaTlSelectSidebandTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
         Utils.writeVcsSimScript,
         Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_sideband_test_with_TL_and_AXI4_AXI4_selected_using_VCS"
       )
@@ -4911,10 +4933,14 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
     // were ignored, AXI4 would carry the traffic and the run would pass.
     it("should hold a protocol too wide for the sideband off it, using VCS") {
       implicit val p = Parameters.empty
-      val dir = Utils.buildRoot / "UcieTL_should_hold_a_protocol_too_wide_for_the_sideband_off_it_using_VCS"
+      val dir =
+        Utils.buildRoot / "UcieTL_should_hold_a_protocol_too_wide_for_the_sideband_off_it_using_VCS"
       intercept[os.SubprocessException] {
         Utils.simulate(
-          new ScalaSimTop(new ScalaTlSelectSidebandTestDriver, Seq(UcieAXI4Protocol, UcieTLProtocol)),
+          new ScalaSimTop(
+            new ScalaTlSelectSidebandTestDriver,
+            Seq(UcieAXI4Protocol, UcieTLProtocol)
+          ),
           Utils.writeVcsSimScript,
           dir
         )
@@ -4922,10 +4948,15 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
       assert(os.read(dir / "sim" / "simulation.out").contains("Timeout"))
     }
 
-    it("should move DMA packets through the mainband, then switch back to TL, using VCS") {
+    it(
+      "should move DMA packets through the mainband, then switch back to TL, using VCS"
+    ) {
       implicit val p = Parameters.empty
       Utils.simulate(
-        new ScalaSimTop(new ScalaDmaTestDriver, Seq(UcieTLProtocol, UcieDmaProtocol())),
+        new ScalaSimTop(
+          new ScalaDmaTestDriver,
+          Seq(UcieTLProtocol, UcieDmaProtocol())
+        ),
         Utils.writeVcsSimScript,
         Utils.buildRoot / "UcieTL_should_move_DMA_packets_through_the_mainband_using_VCS"
       )

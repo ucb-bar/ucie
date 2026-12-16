@@ -15,7 +15,8 @@ import org.scalatest.funspec.AnyFunSpec
 sealed trait UcieNoPhyLink
 object UcieNoPhyLink {
 
-  /** One die, its frames fed back with `loopback`: it serves its own requests. */
+  /** One die, its frames fed back with `loopback`: it serves its own requests.
+    */
   case object Loopback extends UcieNoPhyLink
 
   /** Two dies joined with `connect`. */
@@ -77,6 +78,7 @@ class UcieTLNoPhyTest(
     val io = IO(new Bundle {
       val done = Output(Bool())
       val error = Output(Bool())
+
       /** Credits each die holds per channel (A, D). */
       val credits = Output(Vec(nDies, Vec(2, UInt(8.W))))
     })
@@ -201,11 +203,15 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
     }
   }
 
-  def expectElabError(message: String)(dut: Parameters => UcieTLNoPhyTest): Unit = {
+  def expectElabError(
+      message: String
+  )(dut: Parameters => UcieTLNoPhyTest): Unit = {
     val e = intercept[Exception] {
-      _root_.circt.stage.ChiselStage.emitCHIRRTL(LazyModule(dut(Parameters.empty)).module)
+      _root_.circt.stage.ChiselStage
+        .emitCHIRRTL(LazyModule(dut(Parameters.empty)).module)
     }
-    val messages = Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null)
+    val messages =
+      Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null)
     assert(
       messages.exists(t => Option(t.getMessage).exists(_.contains(message))),
       s"unexpected failure: $e"
@@ -220,7 +226,11 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
       run(UcieNoPhyLink.Delayed(40), protocol = UcieAXI4Protocol)
     }
     it("carries two-way traffic over the modeled 16 GT/s link at 1 GHz") {
-      run(UcieNoPhyLink.Modeled(UcieLinkModelParams()), timeout = 100000, protocol = UcieAXI4Protocol)
+      run(
+        UcieNoPhyLink.Modeled(UcieLinkModelParams()),
+        timeout = 100000,
+        protocol = UcieAXI4Protocol
+      )
     }
   }
 
@@ -238,35 +248,56 @@ class UcieTLNoPhySpec extends AnyFunSpec with ChiselSim {
       run(UcieNoPhyLink.Modeled(UcieLinkModelParams()), timeout = 100000)
     }
     it("carries two-way traffic with a frame format set in its params") {
-      run(UcieNoPhyLink.Delayed(40), frameFormat = UcieTestFrameFormats.headerLow)
+      run(
+        UcieNoPhyLink.Delayed(40),
+        frameFormat = UcieTestFrameFormats.headerLow
+      )
     }
     it("carries two-way traffic with wire bundles set in its params") {
       run(
         UcieNoPhyLink.Delayed(40),
-        wireBundles = Map("a" -> (() => new UcieTestWireA), "d" -> (() => new UcieTestWireD))
+        wireBundles = Map(
+          "a" -> (() => new UcieTestWireA),
+          "d" -> (() => new UcieTestWireD)
+        )
       )
     }
     it("carries two-way traffic over 8-byte TL ports") {
       run(UcieNoPhyLink.Delayed(40), beatBytes = 8)
     }
     it("refuses TL ports wider than the 32-byte wire format") {
-      expectElabError("wire format")(new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, beatBytes = 64)(_))
+      expectElabError("wire format")(
+        new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, beatBytes = 64)(_)
+      )
     }
     it("refuses a wire field narrower than the TL field") {
       expectElabError("narrower")(
-        new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, wireBundles = Map("a" -> (() => new UcieNarrowWireA)))(_)
+        new UcieTLNoPhyTest(
+          UcieNoPhyLink.Loopback,
+          1,
+          1,
+          wireBundles = Map("a" -> (() => new UcieNarrowWireA))
+        )(_)
       )
     }
     it("refuses wire bundles for a channel that does not exist") {
       expectElabError("not a channel")(
-        new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, wireBundles = Map("x" -> (() => new UcieTLBundleA)))(_)
+        new UcieTLNoPhyTest(
+          UcieNoPhyLink.Loopback,
+          1,
+          1,
+          wireBundles = Map("x" -> (() => new UcieTLBundleA))
+        )(_)
       )
     }
     it("refuses a frame format whose tag moves with the channel") {
       import UcieFrameField._
-      val format = UcieFrameFormat(Tag(), Payload(), BeatValid, CreditValid, Credits)
+      val format =
+        UcieFrameFormat(Tag(), Payload(), BeatValid, CreditValid, Credits)
       expectElabError("tag moves")(
-        new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, frameFormat = format)(_)
+        new UcieTLNoPhyTest(UcieNoPhyLink.Loopback, 1, 1, frameFormat = format)(
+          _
+        )
       )
     }
   }

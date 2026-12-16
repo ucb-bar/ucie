@@ -19,9 +19,9 @@ import freechips.rocketchip.diplomacy.{
 import freechips.rocketchip.tilelink._
 import org.scalatest.funspec.AnyFunSpec
 
-/** One die's half of a PHY-less UCIe TL link: the same manager and client
-  * nodes as `UcieTL`, with a `UcieTLProtocol` between them and its frame
-  * interface brought out, so two of these can be wired back to back.
+/** One die's half of a PHY-less UCIe TL link: the same manager and client nodes
+  * as `UcieTL`, with a `UcieTLProtocol` between them and its frame interface
+  * brought out, so two of these can be wired back to back.
   */
 class UcieTLProtocolDie(
     params: UcieTLParams,
@@ -83,8 +83,10 @@ class UcieTLProtocolDie(
 
 /** When to hold a channel off.
   *
-  * @param percent chance, in percent, that any one cycle is stalled
-  * @param windows `(start, length)` cycle ranges that are stalled outright
+  * @param percent
+  *   chance, in percent, that any one cycle is stalled
+  * @param windows
+  *   `(start, length)` cycle ranges that are stalled outright
   */
 case class Stalls(percent: Int = 0, windows: Seq[(Int, Int)] = Nil) {
   require(percent >= 0 && percent < 100)
@@ -196,6 +198,7 @@ class UcieTLTrafficDriver(
       val dReady = Input(Bool())
       val finished = Output(Bool())
       val error = Output(Bool())
+
       /** Index of the request whose response was wrong. */
       val errorReq = Output(UInt(32.W))
     })
@@ -307,9 +310,9 @@ class UcieTLCheckIO extends Bundle {
   val firstErrorCycle = Output(UInt(32.W))
 }
 
-/** Two dies joined by their frame links, each with a driver issuing requests
-  * to the partner and a RAM answering the partner's requests. The monitors tap
-  * the credit counters and RX buffers inside each `UcieTLProtocol`.
+/** Two dies joined by their frame links, each with a driver issuing requests to
+  * the partner and a RAM answering the partner's requests. The monitors tap the
+  * credit counters and RX buffers inside each `UcieTLProtocol`.
   */
 class UcieTLProtocolTest(val scenario: UcieTLScenario)(implicit p: Parameters)
     extends LazyModule {
@@ -546,7 +549,9 @@ class UcieTLProtocolSpec extends AnyFunSpec with ChiselSim {
       )
     }
 
-    it("survives a receiving RAM stalling until the sender runs out of credits") {
+    it(
+      "survives a receiving RAM stalling until the sender runs out of credits"
+    ) {
       // A fills B's RX A buffer while B's RAM is stalled. A's driver also
       // stops taking responses for a while, so the ones B sent before the
       // stall wait in A's RX D buffer. Once they drain, A owes B D credits
@@ -579,7 +584,9 @@ class UcieTLProtocolSpec extends AnyFunSpec with ChiselSim {
       run(UcieTLScenario(nReqsBtoA = 200, linkStalls = Stalls(percent = 30)))
     }
 
-    it("survives link stalls with credit returns enabled as on UcieTL's mainband") {
+    it(
+      "survives link stalls with credit returns enabled as on UcieTL's mainband"
+    ) {
       // Returns offered while the link can't take them must stay owed
       // (CREDIT_STATUS.md bug 4).
       run(
@@ -611,7 +618,17 @@ class UcieStreamEngineTest(
 ) extends Module {
   val params = UcieTLParams()
   val engines =
-    Seq.fill(2)(Module(new UcieStreamEngine(params, mkPools(), flowControl, format, params.tlBufferDepth)))
+    Seq.fill(2)(
+      Module(
+        new UcieStreamEngine(
+          params,
+          mkPools(),
+          flowControl,
+          format,
+          params.tlBufferDepth
+        )
+      )
+    )
   val layout = engines.head.layout
   val nCh = layout.nChannels
 
@@ -694,9 +711,11 @@ class UcieStreamEngineTest(
   // Done once every beat is accounted for (received or dropped) and the link
   // has been quiet long enough for owed credits to go back.
   val total = (n * nCh).U
-  val accounted = (0 until 2).map { i =>
-    io.sent(i) === total && io.received(1 - i) + io.dropped(1 - i) === total
-  }.reduce(_ && _)
+  val accounted = (0 until 2)
+    .map { i =>
+      io.sent(i) === total && io.received(1 - i) + io.dropped(1 - i) === total
+    }
+    .reduce(_ && _)
   val quiet = RegInit(0.U(32.W))
   when(accounted) { quiet := quiet + 1.U }
   io.done :=
@@ -760,8 +779,14 @@ class UcieStreamEngineSpec extends AnyFunSpec with ChiselSim {
         c.clock.step(16)
         cycles += 16
       }
-      assert(!c.io.error.peek().litToBoolean, "a beat arrived out of order or corrupted")
-      assert(c.io.done.peek().litToBoolean, s"traffic did not finish within $timeout cycles")
+      assert(
+        !c.io.error.peek().litToBoolean,
+        "a beat arrived out of order or corrupted"
+      )
+      assert(
+        c.io.done.peek().litToBoolean,
+        s"traffic did not finish within $timeout cycles"
+      )
       check(c, (0 until 2).map(i => c.io.dropped(i).peek().litValue))
     }
   }
@@ -774,22 +799,32 @@ class UcieStreamEngineSpec extends AnyFunSpec with ChiselSim {
         UcieTLParams().creditBits
       )
       val f = UcieFrameFormat.default
-      assert(f.resolve(l, 0) == Seq(UcieFrameField.Payload(512)) && f.frameBits(l) == 512)
+      assert(
+        f.resolve(l, 0) == Seq(UcieFrameField.Payload(512)) && f.frameBits(
+          l
+        ) == 512
+      )
     }
 
     it("delivers every beat in order with shared pools and slow sinks") {
-      run(threeChannels, UcieFlowControl.Credits, sinkPct = 20) { (c, dropped) =>
-        assert(dropped.forall(_ == 0), s"dropped $dropped")
-        for (i <- 0 until 2; p <- 0 until 2) {
-          val held = c.io.credits(i)(p).peek().litValue
-          assert(held == depth, s"die $i pool $p holds $held credits at rest")
-        }
+      run(threeChannels, UcieFlowControl.Credits, sinkPct = 20) {
+        (c, dropped) =>
+          assert(dropped.forall(_ == 0), s"dropped $dropped")
+          for (i <- 0 until 2; p <- 0 until 2) {
+            val held = c.io.credits(i)(p).peek().litValue
+            assert(held == depth, s"die $i pool $p holds $held credits at rest")
+          }
       }
     }
 
     it("delivers every beat in order over a long link") {
-      run(threeChannels, UcieFlowControl.Credits, linkLatency = 40, sinkPct = 90) {
-        (_, dropped) => assert(dropped.forall(_ == 0), s"dropped $dropped")
+      run(
+        threeChannels,
+        UcieFlowControl.Credits,
+        linkLatency = 40,
+        sinkPct = 90
+      ) { (_, dropped) =>
+        assert(dropped.forall(_ == 0), s"dropped $dropped")
       }
     }
 
@@ -808,13 +843,17 @@ class UcieStreamEngineSpec extends AnyFunSpec with ChiselSim {
     }
 
     it("delivers every beat in order with a custom frame format") {
-      run(threeChannels, UcieFlowControl.Credits, sinkPct = 20, format = UcieTestFrameFormats.fixedSlot) {
-        (c, dropped) =>
-          assert(dropped.forall(_ == 0), s"dropped $dropped")
-          for (i <- 0 until 2; p <- 0 until 2) {
-            val held = c.io.credits(i)(p).peek().litValue
-            assert(held == depth, s"die $i pool $p holds $held credits at rest")
-          }
+      run(
+        threeChannels,
+        UcieFlowControl.Credits,
+        sinkPct = 20,
+        format = UcieTestFrameFormats.fixedSlot
+      ) { (c, dropped) =>
+        assert(dropped.forall(_ == 0), s"dropped $dropped")
+        for (i <- 0 until 2; p <- 0 until 2) {
+          val held = c.io.credits(i)(p).peek().litValue
+          assert(held == depth, s"die $i pool $p holds $held credits at rest")
+        }
       }
     }
   }
@@ -829,19 +868,34 @@ class UcieStreamEngineSpec extends AnyFunSpec with ChiselSim {
         val header = Map[UcieFrameField, BigInt](
           UcieFrameField.BeatValid -> BigInt(1, rand),
           UcieFrameField.CreditValid -> BigInt(1, rand)
-        ) ++ (0 until 2).map(p => (UcieFrameField.Credit(p, 0): UcieFrameField) -> BigInt(l.creditBits, rand))
-        val fields = wire.map { case (n, hi, lo) => n -> BigInt(hi - lo + 1, rand) }.toMap
+        ) ++ (0 until 2).map(p =>
+          (UcieFrameField.Credit(p, 0): UcieFrameField) -> BigInt(
+            l.creditBits,
+            rand
+          )
+        )
+        val fields = wire.map { case (n, hi, lo) =>
+          n -> BigInt(hi - lo + 1, rand)
+        }.toMap
         c.io.beatValid.poke(header(UcieFrameField.BeatValid) == 1)
         c.io.creditValid.poke(header(UcieFrameField.CreditValid) == 1)
-        for (p <- 0 until 2) c.io.credits(p).poke(header(UcieFrameField.Credit(p, 0)).U)
+        for (p <- 0 until 2)
+          c.io.credits(p).poke(header(UcieFrameField.Credit(p, 0)).U)
         for ((n, v) <- fields) c.io.a.elements(n).asInstanceOf[UInt].poke(v.U)
         val packed = c.io.packed.peek().litValue
-        def bits(hi: Int, lo: Int) = (packed >> lo) & ((BigInt(1) << (hi - lo + 1)) - 1)
+        def bits(hi: Int, lo: Int) =
+          (packed >> lo) & ((BigInt(1) << (hi - lo + 1)) - 1)
         for ((f, hi, lo) <- format.ranges(l, 0)) f match {
-          case UcieFrameField.Credit(p, _) => assert(bits(hi, lo) == header(UcieFrameField.Credit(p, 0)), s"credit$p")
+          case UcieFrameField.Credit(p, _) =>
+            assert(
+              bits(hi, lo) == header(UcieFrameField.Credit(p, 0)),
+              s"credit$p"
+            )
           case UcieFrameField.Payload(_) =>
-            for ((n, fhi, flo) <- wire) assert(bits(lo + fhi, lo + flo) == fields(n), n)
-          case UcieFrameField.Tag(_) | UcieFrameField.Pad(_) => assert(bits(hi, lo) == 0, s"$f")
+            for ((n, fhi, flo) <- wire)
+              assert(bits(lo + fhi, lo + flo) == fields(n), n)
+          case UcieFrameField.Tag(_) | UcieFrameField.Pad(_) =>
+            assert(bits(hi, lo) == 0, s"$f")
           case _ => assert(bits(hi, lo) == header(f), s"$f")
         }
       }
@@ -936,7 +990,8 @@ class UcieTLFrameGoldenTest extends Module {
   d.credit_d := io.in.credits(1)
   a.tl := io.in.payload.asTypeOf(new UcieTLBundleA)
   d.tl := io.in.payload(d.tl.getWidth - 1, 0).asTypeOf(new UcieTLBundleD)
-  io.golden := Mux(io.in.channel(0), Cat(d.asUInt, 1.U), Cat(a.asUInt, 0.U)).pad(frameBits)
+  io.golden := Mux(io.in.channel(0), Cat(d.asUInt, 1.U), Cat(a.asUInt, 0.U))
+    .pad(frameBits)
   io.packed := UcieFrameFormat.default.pack(layout, io.in)
   io.back := UcieFrameFormat.default.unpack(layout, io.packed)
 }
@@ -970,9 +1025,16 @@ object UcieTestFrameFormats {
 
   // Tag on top at a fixed width, credits in byte slots, payload padded to 100 bits
   val fixedSlot = UcieFrameFormat(
-    BeatValid, CreditValid, Pad(2), Tag(4), Credit(1, 8), Credit(0, 8), Payload(padTo = 100)
+    BeatValid,
+    CreditValid,
+    Pad(2),
+    Tag(4),
+    Credit(1, 8),
+    Credit(0, 8),
+    Payload(padTo = 100)
   )
 
   // Header below the payload, tag at the bottom
-  val headerLow = UcieFrameFormat(Payload(), Credits, CreditValid, BeatValid, Tag())
+  val headerLow =
+    UcieFrameFormat(Payload(), Credits, CreditValid, BeatValid, Tag())
 }

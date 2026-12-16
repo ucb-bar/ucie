@@ -13,23 +13,41 @@ import edu.berkeley.cs.uciedigital.phy.Phy
 // DMA mode: raw packets, one per mainband word, between memory and the link,
 // for partners that speak none of our protocols. No credits, so RX drops what
 // it has no room for.
-case class UcieDmaProtocol(rxBufferDepth: Int = 8, maxInflight: Int = 8) extends UcieProtocolFactory {
-  def build(params: UcieTLParams, regBase: Option[BigInt])(implicit p: Parameters) = {
-    require(regBase.isDefined, "DMA mode needs a register port, which a link without a PHY lacks")
+case class UcieDmaProtocol(rxBufferDepth: Int = 8, maxInflight: Int = 8)
+    extends UcieProtocolFactory {
+  def build(params: UcieTLParams, regBase: Option[BigInt])(implicit
+      p: Parameters
+  ) = {
+    require(
+      regBase.isDefined,
+      "DMA mode needs a register port, which a link without a PHY lacks"
+    )
     new UcieDma(params, regBase.get, rxBufferDepth, maxInflight)
   }
 }
 
-class UcieDma(params: UcieTLParams, regBase: BigInt, bufferDepth: Int, val maxInflight: Int = 8)(implicit
+class UcieDma(
+    params: UcieTLParams,
+    regBase: BigInt,
+    bufferDepth: Int,
+    val maxInflight: Int = 8
+)(implicit
     p: Parameters
 ) extends UcieStreamingProtocol(params) {
   require(isPow2(maxInflight), "maxInflight must be a power of 2")
-  require(2 * maxInflight <= (1 << params.clientIdBits), "maxInflight needs 2 * maxInflight client sources")
+  require(
+    2 * maxInflight <= (1 << params.clientIdBits),
+    "maxInflight needs 2 * maxInflight client sources"
+  )
   val packetBits = params.numLanes * Phy.SerdesRatio
 
-  def pools = Seq(UcieCreditPool(UcieStreamChannel("packet", UInt(packetBits.W))))
+  def pools = Seq(
+    UcieCreditPool(UcieStreamChannel("packet", UInt(packetBits.W)))
+  )
   override def flowControl = UcieFlowControl.NoCredits
-  override def frameFormat = UcieFrameFormat(UcieFrameField.Payload()) // Raw, whatever params.frameFormat says
+  override def frameFormat = UcieFrameFormat(
+    UcieFrameField.Payload()
+  ) // Raw, whatever params.frameFormat says
   override def rxBufferDepth = bufferDepth
 
   val node = TLRegisterNode(
@@ -84,17 +102,22 @@ class UcieDmaImp(outer: UcieDma) extends UcieStreamingProtocolImp(outer) {
   val beatBytes = beatBits / 8
   val packetBeats = packetBytes / beatBytes
   val lgBeatBytes = log2Ceil(beatBytes)
-  val n = outer.maxInflight // Reads or writes outstanding per direction; sources [0, n) write, [n, 2n) read
+  val n =
+    outer.maxInflight // Reads or writes outstanding per direction; sources [0, n) write, [n, 2n) read
 
   // ---------------------------------------------------------------- registers
 
   val rxBase = RegInit(0.U(64.W))
   val rxSize = RegInit(0.U(64.W)) // Bytes the RX buffer may take
-  val rxBytesPerPacket = RegInit(packetBytes.U(8.W)) // 8, 16, 32 or 64; others act as 64
+  val rxBytesPerPacket = RegInit(
+    packetBytes.U(8.W)
+  ) // 8, 16, 32 or 64; others act as 64
   val rxStride = RegInit(packetBytes.U(64.W))
   val rxRing = RegInit(false.B) // Wrap at rxSize instead of stopping
   val rxEnable = RegInit(false.B)
-  val rxMatchMask = RegInit(0.U(64.W)) // Store only if (packet & mask) == (pattern & mask), low 64 bits
+  val rxMatchMask = RegInit(
+    0.U(64.W)
+  ) // Store only if (packet & mask) == (pattern & mask), low 64 bits
   val rxMatchPattern = RegInit(0.U(64.W))
   val rxCount = RegInit(0.U(32.W))
   val rxDropped = RegInit(0.U(32.W))
@@ -122,7 +145,14 @@ class UcieDmaImp(outer: UcieDma) extends UcieStreamingProtocolImp(outer) {
   val d = clientD.bits.asTypeOf(new UcieTLBundleD)
   clientD.ready := true.B
 
-  def aBeat(opcode: UInt, lgSize: UInt, source: UInt, address: UInt, mask: UInt, data: UInt): UcieTLBundleA = {
+  def aBeat(
+      opcode: UInt,
+      lgSize: UInt,
+      source: UInt,
+      address: UInt,
+      mask: UInt,
+      data: UInt
+  ): UcieTLBundleA = {
     val a = Wire(new UcieTLBundleA)
     a.opcode := opcode
     a.param := 0.U
@@ -153,7 +183,9 @@ class UcieDmaImp(outer: UcieDma) extends UcieStreamingProtocolImp(outer) {
   val rxDone = !rxRing && !fits
 
   val rxIdle = RegInit(true.B)
-  val rxFree = RegInit(VecInit(Seq.fill(n)(true.B))) // Sources without a write outstanding
+  val rxFree = RegInit(
+    VecInit(Seq.fill(n)(true.B))
+  ) // Sources without a write outstanding
   val rxSrc = Reg(UInt(log2Ceil(n).W))
   val rxPacket = Reg(UInt(packetBits.W))
   val rxAddr = Reg(UInt(64.W))
@@ -219,7 +251,9 @@ class UcieDmaImp(outer: UcieDma) extends UcieStreamingProtocolImp(outer) {
   val txSlotDenied = Reg(Vec(n, Bool()))
   val txFetchPtr = RegInit(0.U(log2Ceil(n).W))
   val txSendPtr = RegInit(0.U(log2Ceil(n).W))
-  val txUsed = RegInit(0.U(log2Ceil(n + 1).W)) // Slots fetched or being fetched, not yet freed
+  val txUsed = RegInit(
+    0.U(log2Ceil(n + 1).W)
+  ) // Slots fetched or being fetched, not yet freed
   val txAbort = RegInit(false.B) // A read was denied: drain, then stop
   val txDBeat = RegInit(0.U(log2Up(packetBeats).W))
   val txDDenied = RegInit(false.B)
@@ -332,7 +366,11 @@ class UcieDmaImp(outer: UcieDma) extends UcieStreamingProtocolImp(outer) {
   val fields = Map(
     rw(rxBase, "dmaRxBase", "Address of the first RX record"),
     rw(rxSize, "dmaRxSize", "Bytes the RX buffer may take"),
-    rw(rxBytesPerPacket, "dmaRxBytesPerPacket", "Bytes stored per packet: 8, 16, 32 or 64"),
+    rw(
+      rxBytesPerPacket,
+      "dmaRxBytesPerPacket",
+      "Bytes stored per packet: 8, 16, 32 or 64"
+    ),
     rw(rxStride, "dmaRxStride", "Bytes between records"),
     rw(rxRing, "dmaRxRing", "Wrap at dmaRxSize instead of stopping"),
     "dmaRxEnable" -> RegField(
@@ -351,19 +389,34 @@ class UcieDmaImp(outer: UcieDma) extends UcieStreamingProtocolImp(outer) {
         }
         true.B
       }),
-      RegFieldDesc("dmaRxEnable", "Arm the receiver; clearing it resets the counts")
+      RegFieldDesc(
+        "dmaRxEnable",
+        "Arm the receiver; clearing it resets the counts"
+      )
     ),
-    rw(rxMatchMask, "dmaRxMatchMask", "Low-64-bit match mask; 0 stores every packet"),
+    rw(
+      rxMatchMask,
+      "dmaRxMatchMask",
+      "Low-64-bit match mask; 0 stores every packet"
+    ),
     rw(rxMatchPattern, "dmaRxMatchPattern", "Low-64-bit match pattern"),
     ro(rxCount, "dmaRxCount", "Records written"),
-    ro(rxDropped, "dmaRxDropped", "Packets dropped: buffer full or limit reached"),
+    ro(
+      rxDropped,
+      "dmaRxDropped",
+      "Packets dropped: buffer full or limit reached"
+    ),
     ro(rxDone, "dmaRxDone", "The next record would pass dmaRxSize"),
     ro(rxOverflow, "dmaRxOverflow", "Sticky: a packet was dropped"),
     ro(rxBusError, "dmaRxBusError", "Sticky: a write was denied"),
     rw(txBase, "dmaTxBase", "Address of the first packet to send"),
     rw(txCount, "dmaTxCount", "Packets to send"),
     rw(txGap, "dmaTxGap", "Chip cycles between packets"),
-    rw(txValidPattern, "dmaTxValidPattern", "Valid-lane pattern per packet under PhyTest"),
+    rw(
+      txValidPattern,
+      "dmaTxValidPattern",
+      "Valid-lane pattern per packet under PhyTest"
+    ),
     "dmaTxGo" -> RegField.w(
       1,
       RegWriteFn((valid, data) => {
@@ -374,9 +427,14 @@ class UcieDmaImp(outer: UcieDma) extends UcieStreamingProtocolImp(outer) {
     ),
     ro(txBusy, "dmaTxBusy", "Send in progress"),
     ro(txSent, "dmaTxSent", "Packets sent"),
-    ro(txBusError, "dmaTxBusError", "Sticky until the next send: a read was denied")
+    ro(
+      txBusError,
+      "dmaTxBusError",
+      "Sticky until the next send: a read was denied"
+    )
   )
   require(fields.keySet == regNames.toSet)
-  override val regmap: Seq[RegField.Map] = regNames.map(n => UcieDma.offset(n) -> Seq(fields(n)))
+  override val regmap: Seq[RegField.Map] =
+    regNames.map(n => UcieDma.offset(n) -> Seq(fields(n)))
   outer.node.regmap(regmap: _*)
 }

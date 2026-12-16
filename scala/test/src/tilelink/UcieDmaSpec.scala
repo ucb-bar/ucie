@@ -13,20 +13,37 @@ import org.scalatest.funspec.AnyFunSpec
 
 // The DMA protocol with its frames looped back, a RAM and an error device on
 // its client port, and a test master that reaches the RAM and the registers
-class UcieDmaTest(rxBufferDepth: Int)(implicit p: Parameters) extends LazyModule {
+class UcieDmaTest(rxBufferDepth: Int)(implicit p: Parameters)
+    extends LazyModule {
   val params = UcieTLParams()
   val dma = LazyModule(new UcieDma(params, UcieDmaTest.regBase, rxBufferDepth))
 
   val master = TLClientNode(
-    Seq(TLMasterPortParameters.v1(Seq(TLMasterParameters.v1("test", sourceId = IdRange(0, 1)))))
+    Seq(
+      TLMasterPortParameters.v1(
+        Seq(TLMasterParameters.v1("test", sourceId = IdRange(0, 1)))
+      )
+    )
   )
   val clientNode = TLClientNode(Seq(UcieTL.clientPortParams(params)))
   val managerNode = TLManagerNode( // The remote window, unused in DMA mode
-    Seq(UcieTL.managerPortParams(Seq(AddressSet(0x100000, 0xfff)), new SimpleDevice("remote", Nil), 32, 64))
+    Seq(
+      UcieTL.managerPortParams(
+        Seq(AddressSet(0x100000, 0xfff)),
+        new SimpleDevice("remote", Nil),
+        32,
+        64
+      )
+    )
   )
-  val ram = LazyModule(new TLRAM(UcieDmaTest.ram, cacheable = false, beatBytes = 32))
+  val ram = LazyModule(
+    new TLRAM(UcieDmaTest.ram, cacheable = false, beatBytes = 32)
+  )
   val error = LazyModule(
-    new TLError(DevNullParams(Seq(UcieDmaTest.error), maxAtomic = 1, maxTransfer = 64), beatBytes = 32)
+    new TLError(
+      DevNullParams(Seq(UcieDmaTest.error), maxAtomic = 1, maxTransfer = 64),
+      beatBytes = 32
+    )
   )
 
   val xbar = TLXbar()
@@ -49,7 +66,9 @@ class UcieDmaTest(rxBufferDepth: Int)(implicit p: Parameters) extends LazyModule
         val data = UInt(64.W)
         val denied = Bool()
       })
-      val inject = Flipped(Valid(UInt(dma.packetBits.W))) // Received frames besides the loopback
+      val inject = Flipped(
+        Valid(UInt(dma.packetBits.W))
+      ) // Received frames besides the loopback
       val txValid = Output(UInt(32.W))
     })
 
@@ -90,7 +109,10 @@ class UcieDmaTest(rxBufferDepth: Int)(implicit p: Parameters) extends LazyModule
     when(out.d.fire) {
       busy := false.B
       respValid := true.B
-      respData := (out.d.bits.data >> Cat(Mux(out.a.fire, lane, laneReg), 0.U(6.W)))(63, 0)
+      respData := (out.d.bits.data >> Cat(
+        Mux(out.a.fire, lane, laneReg),
+        0.U(6.W)
+      ))(63, 0)
       respDenied := out.d.bits.denied
     }
     io.resp.valid := respValid
@@ -109,7 +131,9 @@ object UcieDmaTest {
 
   // Word j of test packet i; its low byte is i, for the match filter
   def word(i: Int, j: Int): BigInt =
-    BigInt(i) | (BigInt(j) << 8) | (BigInt(0x5ac3) << 16) | (BigInt(i * 8 + j) << 40)
+    BigInt(i) | (BigInt(j) << 8) | (BigInt(0x5ac3) << 16) | (BigInt(
+      i * 8 + j
+    ) << 40)
   val sentinel = BigInt("deadbeefcafef00d", 16)
 }
 
@@ -122,22 +146,34 @@ class UcieDmaSpec extends AnyFunSpec with ChiselSim {
   )
 
   class Driver(val c: UcieDmaTest#Impl) {
-    def op(addr: BigInt, write: Boolean, data: BigInt = 0): (BigInt, Boolean) = {
+    def op(
+        addr: BigInt,
+        write: Boolean,
+        data: BigInt = 0
+    ): (BigInt, Boolean) = {
       c.io.req.valid.poke(true.B)
       c.io.req.bits.addr.poke(addr.U)
       c.io.req.bits.write.poke(write.B)
       c.io.req.bits.data.poke(data.U)
       var n = 0
-      while (!c.io.req.ready.peek().litToBoolean) { c.clock.step(); n += 1; assert(n < 1000, "request stuck") }
+      while (!c.io.req.ready.peek().litToBoolean) {
+        c.clock.step(); n += 1; assert(n < 1000, "request stuck")
+      }
       c.clock.step()
       c.io.req.valid.poke(false.B)
       n = 0
-      while (!c.io.resp.valid.peek().litToBoolean) { c.clock.step(); n += 1; assert(n < 1000, "no response") }
-      val r = (c.io.resp.bits.data.peek().litValue, c.io.resp.bits.denied.peek().litToBoolean)
+      while (!c.io.resp.valid.peek().litToBoolean) {
+        c.clock.step(); n += 1; assert(n < 1000, "no response")
+      }
+      val r = (
+        c.io.resp.bits.data.peek().litValue,
+        c.io.resp.bits.denied.peek().litToBoolean
+      )
       c.clock.step()
       r
     }
-    def write(addr: BigInt, data: BigInt): Unit = assert(!op(addr, write = true, data)._2, f"write to $addr%x denied")
+    def write(addr: BigInt, data: BigInt): Unit =
+      assert(!op(addr, write = true, data)._2, f"write to $addr%x denied")
     def read(addr: BigInt): BigInt = op(addr, write = false)._1
     def set(name: String, value: BigInt): Unit = write(reg(name), value)
     def get(name: String): BigInt = read(reg(name))
@@ -145,9 +181,15 @@ class UcieDmaSpec extends AnyFunSpec with ChiselSim {
     def fill(base: BigInt, bytes: Int, value: BigInt): Unit =
       for (k <- 0 until bytes / 8) write(base + k * 8, value)
     def loadPackets(n: Int): Unit =
-      for (i <- 0 until n; j <- 0 until 8) write(src + i * 64 + j * 8, word(i, j))
+      for (i <- 0 until n; j <- 0 until 8)
+        write(src + i * 64 + j * 8, word(i, j))
 
-    def armRx(size: BigInt, bytes: Int = 64, stride: Int = 64, ring: Boolean = false): Unit = {
+    def armRx(
+        size: BigInt,
+        bytes: Int = 64,
+        stride: Int = 64,
+        ring: Boolean = false
+    ): Unit = {
       set("dmaRxBase", dst)
       set("dmaRxSize", size)
       set("dmaRxBytesPerPacket", bytes)
@@ -161,16 +203,23 @@ class UcieDmaSpec extends AnyFunSpec with ChiselSim {
       set("dmaTxCount", n)
       set("dmaTxGo", 1)
       var k = 0
-      while (get("dmaTxBusy") != 0) { k += 1; assert(k < 1000, "send never finished") }
+      while (get("dmaTxBusy") != 0) {
+        k += 1; assert(k < 1000, "send never finished")
+      }
       c.clock.step(200) // The last packet's write
     }
     def checkRecord(at: BigInt, i: Int, words: Int = 8): Unit =
       for (j <- 0 until words)
-        assert(read(at + j * 8) == word(i, j), f"record at $at%x word $j: expected packet $i")
+        assert(
+          read(at + j * 8) == word(i, j),
+          f"record at $at%x word $j: expected packet $i"
+        )
   }
 
   def run(rxBufferDepth: Int = 8)(test: Driver => Unit): Unit =
-    simulate(LazyModule(new UcieDmaTest(rxBufferDepth)(Parameters.empty)).module) { c =>
+    simulate(
+      LazyModule(new UcieDmaTest(rxBufferDepth)(Parameters.empty)).module
+    ) { c =>
       c.io.inject.valid.poke(false.B)
       c.io.req.valid.poke(false.B)
       c.reset.poke(true.B)
@@ -205,8 +254,10 @@ class UcieDmaSpec extends AnyFunSpec with ChiselSim {
 
     it("stops at a denied read, drains, and sends again") {
       run() { d =>
-        val nearEnd = ram.base + ram.mask + 1 - 3 * 64 // Three packets, then the error device
-        for (i <- 0 until 3; j <- 0 until 8) d.write(nearEnd + i * 64 + j * 8, word(i, j))
+        val nearEnd =
+          ram.base + ram.mask + 1 - 3 * 64 // Three packets, then the error device
+        for (i <- 0 until 3; j <- 0 until 8)
+          d.write(nearEnd + i * 64 + j * 8, word(i, j))
         d.armRx(size = 0x1000)
         d.send(6, base = nearEnd)
         assert(d.get("dmaTxBusError") == 1)
@@ -232,7 +283,8 @@ class UcieDmaSpec extends AnyFunSpec with ChiselSim {
         assert(d.get("dmaRxDropped") == 2)
         assert(d.get("dmaRxOverflow") == 1)
         for (i <- 0 until 2) d.checkRecord(dst + i * 64, i)
-        for (k <- 0 until 16) assert(d.read(dst + 128 + k * 8) == sentinel, "wrote past dmaRxSize")
+        for (k <- 0 until 16)
+          assert(d.read(dst + 128 + k * 8) == sentinel, "wrote past dmaRxSize")
       }
     }
 
@@ -270,7 +322,11 @@ class UcieDmaSpec extends AnyFunSpec with ChiselSim {
         assert(d.get("dmaRxCount") == 4)
         for (i <- 0 until 4) {
           d.checkRecord(dst + i * 32, i, words = 2)
-          for (k <- 2 until 4) assert(d.read(dst + i * 32 + k * 8) == sentinel, "wrote past the record")
+          for (k <- 2 until 4)
+            assert(
+              d.read(dst + i * 32 + k * 8) == sentinel,
+              "wrote past the record"
+            )
         }
       }
     }
@@ -299,7 +355,10 @@ class UcieDmaSpec extends AnyFunSpec with ChiselSim {
         val written = d.get("dmaRxCount")
         val dropped = d.get("dmaRxDropped")
         assert(dropped > 0, "expected drops")
-        assert(written + dropped == 16, s"$written written + $dropped dropped != 16")
+        assert(
+          written + dropped == 16,
+          s"$written written + $dropped dropped != 16"
+        )
         assert(d.get("dmaRxOverflow") == 1)
       }
     }

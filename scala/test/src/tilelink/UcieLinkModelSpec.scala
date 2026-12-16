@@ -5,8 +5,8 @@ import chisel3.simulator.HasSimulator
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.funspec.AnyFunSpec
 
-/** `UcieTokenBucket` under a sender that always has a frame: frames must go
-  * out at the configured rate, and no faster over any window.
+/** `UcieTokenBucket` under a sender that always has a frame: frames must go out
+  * at the configured rate, and no faster over any window.
   */
 class UcieLinkModelSpec extends AnyFunSpec with ChiselSim {
   implicit val simulator: HasSimulator = HasSimulator.simulators.vcs(

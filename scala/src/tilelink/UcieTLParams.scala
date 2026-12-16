@@ -56,8 +56,10 @@ case class UcieTLParams(
     // Protocols carried over the link as raw streaming frames, built side by
     // side. protocolSel picks one at run time; the first is selected out of reset.
     protocols: Seq[UcieProtocolFactory] = Seq(UcieTLProtocol),
-    frameFormat: UcieFrameFormat = UcieFrameFormat.default, // Frame fields, MSB first
-    wireBundles: Map[String, () => Bundle] = Map.empty, // Payload bundle overrides, by channel name
+    frameFormat: UcieFrameFormat =
+      UcieFrameFormat.default, // Frame fields, MSB first
+    wireBundles: Map[String, () => Bundle] =
+      Map.empty, // Payload bundle overrides, by channel name
     // UCIe interrupts out of UcieTL, in UcieRegTop's source order. Off by
     // default. An SoC that turns it on connects `UcieTL.intNode`.
     includeInterrupts: Boolean = false,

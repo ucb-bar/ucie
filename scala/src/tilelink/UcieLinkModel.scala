@@ -86,8 +86,11 @@ object UcieLinkModel {
   }
 
   // Joins two dies' links with the model's rate and latency. RTL sim only; one clock.
-  def connect(a: UciePacketIO, b: UciePacketIO, params: UcieLinkModelParams)
-      : Unit = {
+  def connect(
+      a: UciePacketIO,
+      b: UciePacketIO,
+      params: UcieLinkModelParams
+  ): Unit = {
     Seq(a, b).foreach(apply(_, params))
     withClockAndReset(a.clock, a.reset) {
       for ((from, to) <- Seq((a, b), (b, a))) {
@@ -103,8 +106,12 @@ object UcieLinkModel {
 }
 
 // The controller's RX crossing from a slower clock: frames land only on that clock's edges
-class UcieRxCrossingModel(frameBits: Int, ratio: Double, depth: Int = 4,
-    fracBits: Int = 16) extends Module {
+class UcieRxCrossingModel(
+    frameBits: Int,
+    ratio: Double,
+    depth: Int = 4,
+    fracBits: Int = 16
+) extends Module {
   require(ratio > 0 && ratio <= 1)
   val io = IO(new Bundle {
     val in = Flipped(Valid(UInt(frameBits.W)))

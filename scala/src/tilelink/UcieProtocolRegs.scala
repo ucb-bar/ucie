@@ -9,11 +9,17 @@ import freechips.rocketchip.diplomacy.{SimpleDevice, AddressSet}
 import org.chipsalliance.diplomacy.lazymodule._
 
 // protocolSel, on the chip clock. Only built with more than one protocol.
-class UcieProtocolRegs(params: UcieTLParams, beatBytes: Int)(implicit p: Parameters)
-    extends LazyModule {
+class UcieProtocolRegs(params: UcieTLParams, beatBytes: Int)(implicit
+    p: Parameters
+) extends LazyModule {
   val device = new SimpleDevice("ucie_protocol", Seq("ucbbar,ucie-protocol"))
   val node = TLRegisterNode(
-    Seq(AddressSet(params.address + UcieProtocolRegs.offset, UcieProtocolRegs.regionSize - 1)),
+    Seq(
+      AddressSet(
+        params.address + UcieProtocolRegs.offset,
+        UcieProtocolRegs.regionSize - 1
+      )
+    ),
     device,
     "reg/control",
     beatBytes = beatBytes
@@ -33,7 +39,10 @@ class UcieProtocolRegs(params: UcieTLParams, beatBytes: Int)(implicit p: Paramet
         RegField(
           protocolSel.getWidth,
           protocolSel,
-          RegFieldDesc("protocolSel", "Index into UcieTLParams.protocols; switch with the link idle")
+          RegFieldDesc(
+            "protocolSel",
+            "Index into UcieTLParams.protocols; switch with the link idle"
+          )
         )
       )
     )
@@ -42,8 +51,10 @@ class UcieProtocolRegs(params: UcieTLParams, beatBytes: Int)(implicit p: Paramet
 }
 
 object UcieProtocolRegs {
-  val offset = 0x11000 // Above UcieTLParams.address, next to the clock registers
+  val offset =
+    0x11000 // Above UcieTLParams.address, next to the clock registers
   val regionSize = 0x1000
-  def protocolOffset(i: Int): Int = 0x12000 + i * 0x1000 // Protocol i's own registers
+  def protocolOffset(i: Int): Int =
+    0x12000 + i * 0x1000 // Protocol i's own registers
   def selBits(params: UcieTLParams): Int = log2Up(params.protocols.size)
 }
