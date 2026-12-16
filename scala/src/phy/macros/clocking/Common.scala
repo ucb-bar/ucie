@@ -96,8 +96,8 @@ object ClockingTile {
     * roughly 4 MHz fine step at Dbias 142 (loop gain Kp * Kdco / N kept), Kp
     * 3053/4096 and Ki 401/4096. Dbias 142 puts the DCO at the knee of its bias
     * curve, where the fine range (about 11.9-12.4 GHz) covers 12.0 GHz; at
-    * higher Dbias the bias current saturates and the range sits above it.
-    * It has no coarse band, so `dcoarse` is unused.
+    * higher Dbias the bias current saturates and the range sits above it. It
+    * has no coarse band, so `dcoarse` is unused.
     */
   val pll12Settings = PllSettings(true, 3053, 401, 72, 72 << 12, 142, 0)
 
