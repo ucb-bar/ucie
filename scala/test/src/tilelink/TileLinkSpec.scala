@@ -387,7 +387,7 @@ class TestHarness(psij: Boolean = false)(implicit
     LazyModule(
       new TLRAM(
         AddressSet(0x0, 0xffffL),
-        beatBytes = TestHarness.beatBytes,
+        beatBytes = UcieTLFrame.beatBytes,
         cacheable = false
       )
     )
@@ -401,15 +401,15 @@ class TestHarness(psij: Boolean = false)(implicit
         hasPsijPll = psij
       ),
       Seq(AddressSet(0x0, 0xffffL)),
-      TestHarness.beatBytes,
-      TestHarness.beatBytes
+      UcieTLFrame.beatBytes,
+      UcieTLFrame.beatBytes
     )
   )
 
   ucieTL.digitalClockNode := clockNode
   ucieTL.regNode := tltReg.node
   tlRam.node := ucieTL.clientNode
-  ucieTL.managerNode := tltMb.node
+  ucieTL.managerNode := TLWidthWidget(TestHarness.beatBytes) := tltMb.node
 
   lazy val module = new Impl
   class Impl extends LazyModuleImp(this) {
@@ -511,7 +511,8 @@ class ScalaTestHarness(
     delayCycles: Int = 32,
     startupDelayCycles: Int = 8,
     mbMaxInflight: Int = 1,
-    stallCycles: Int = 0
+    stallCycles: Int = 0,
+    protocols: Seq[UcieProtocolFactory] = Seq(UcieTLProtocol)
 )(implicit p: Parameters, includeDefaultModels: Boolean = true)
     extends LazyModule {
 
@@ -522,7 +523,7 @@ class ScalaTestHarness(
     LazyModule(
       new TLRAM(
         AddressSet(0x0, 0xffffL),
-        beatBytes = TestHarness.beatBytes,
+        beatBytes = UcieTLFrame.beatBytes,
         cacheable = false
       )
     )
@@ -531,11 +532,12 @@ class ScalaTestHarness(
       UcieTLParams(
         includeDefaultModels = includeDefaultModels,
         sim = true,
-        maxInflight = mbMaxInflight
+        maxInflight = mbMaxInflight,
+        protocols = protocols
       ),
       Seq(AddressSet(0x0, 0xffffL)),
-      TestHarness.beatBytes,
-      TestHarness.beatBytes
+      UcieTLFrame.beatBytes,
+      UcieTLFrame.beatBytes
     )
   )
   val backpressure = LazyModule(new TLBackpressureTestWidget(stallCycles))
@@ -543,8 +545,9 @@ class ScalaTestHarness(
   ucieTL.digitalClockNode := clockNode
   ucieTL.regNode := regDriver.node
   backpressure.node := ucieTL.clientNode
-  tlRam.node := backpressure.node
-  ucieTL.managerNode := mbDriver.node
+  // Block-sized transfers, as a system bus takes; DMA moves 64-byte packets
+  tlRam.node := TLFragmenter(UcieTLFrame.beatBytes, 64) := backpressure.node
+  ucieTL.managerNode := TLWidthWidget(TestHarness.beatBytes) := mbDriver.node
 
   lazy val module = new Impl
   class Impl extends LazyModuleImp(this) {
@@ -600,7 +603,8 @@ class ScalaTestHarness(
 }
 
 class ScalaSimTop[T <: ScalaTestDriver](
-    driver: => T
+    driver: => T,
+    protocols: Seq[UcieProtocolFactory] = Seq(UcieTLProtocol)
 )(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
@@ -614,7 +618,8 @@ class ScalaSimTop[T <: ScalaTestDriver](
           regReqs = drv.regReqs,
           mbReqs = drv.mbReqs,
           mbMaxInflight = drv.mbMaxInflight,
-          stallCycles = drv.stallCycles
+          stallCycles = drv.stallCycles,
+          protocols = protocols
         )
       ).module
     )
@@ -628,6 +633,60 @@ class ScalaSimTop[T <: ScalaTestDriver](
 class ScalaTlSimpleTestDriver extends ScalaTestDriver {
   override def regReqs = Codegen.tlSimpleRegReqs
   override def mbReqs = Codegen.tlSimpleMbReqs
+}
+
+// Selects protocols(1) before bringing the link up
+class ScalaTlSelectTestDriver extends ScalaTlSimpleTestDriver {
+  override def regReqs =
+    ScalaTlSelectTestDriver.select +: Codegen.tlSimpleRegReqs
+}
+
+class ScalaTlSelectSidebandTestDriver extends ScalaTlSidebandTestDriver {
+  override def regReqs =
+    ScalaTlSelectTestDriver.select +: Codegen.tlSidebandRegReqs
+}
+
+object ScalaTlSelectTestDriver {
+  val select = TLRequestDescriptor(
+    UcieTLParams().address + UcieProtocolRegs.offset,
+    isWrite = true,
+    data = 1
+  )
+}
+
+// Selects the DMA protocol (protocols(1)), loops 4 packets through the
+// mainband and reads back the counts, then switches back to TL for the
+// mainband requests
+class ScalaDmaTestDriver extends ScalaTestDriver {
+  override def regReqs =
+    ScalaTlSelectTestDriver.select +: (Codegen.tlSimpleRegReqs ++ ScalaDmaTestDriver.reqs)
+  override def mbReqs = Codegen.tlSimpleMbReqs
+}
+
+object ScalaDmaTestDriver {
+  def reg(name: String): BigInt =
+    UcieTLParams().address + UcieProtocolRegs.protocolOffset(1) + UcieDma
+      .offset(name)
+  def write(name: String, value: BigInt) =
+    TLRequestDescriptor(reg(name), isWrite = true, data = value)
+  def read(name: String, value: BigInt) =
+    TLRequestDescriptor(reg(name), isWrite = false, data = value)
+  val reqs = Seq(
+    write("dmaRxBase", 0x8000),
+    write("dmaRxSize", 0x1000),
+    write("dmaRxEnable", 1),
+    write("dmaTxBase", 0),
+    write("dmaTxCount", 4),
+    write("dmaTxGo", 1)
+  ) ++ Seq.fill(300)(
+    write("dmaTxGap", 0)
+  ) ++ Seq( // Time for the packets to land
+    read("dmaTxSent", 4),
+    read("dmaRxCount", 4),
+    read("dmaRxDropped", 0),
+    read("dmaRxBusError", 0),
+    ScalaTlSelectTestDriver.select.copy(data = 0)
+  )
 }
 
 class ScalaTlSidebandTestDriver extends ScalaTestDriver {
@@ -4826,6 +4885,109 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
         new ScalaSimTop(new ScalaTlLongTestDriver),
         Utils.writeVerilatorSimScript,
         Utils.buildRoot / "UcieTL_should_support_long_Scala_TL_test_using_Verilator"
+      )
+    }
+
+    it("should support simple Scala TL test over AXI4 using VCS") {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(new ScalaTlSimpleTestDriver, Seq(UcieAXI4Protocol)),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_test_over_AXI4_using_VCS"
+      )
+    }
+
+    it("should support long Scala TL test over AXI4 using VCS") {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(new ScalaTlLongTestDriver, Seq(UcieAXI4Protocol)),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_long_Scala_TL_test_over_AXI4_using_VCS"
+      )
+    }
+
+    it("should support simple Scala TL sideband test over AXI4 using VCS") {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(new ScalaTlSidebandTestDriver, Seq(UcieAXI4Protocol)),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_sideband_test_over_AXI4_using_VCS"
+      )
+    }
+
+    it(
+      "should support simple Scala TL test with TL and AXI4 built, TL selected, using VCS"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(
+          new ScalaTlSimpleTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_test_with_TL_and_AXI4_TL_selected_using_VCS"
+      )
+    }
+
+    it(
+      "should support simple Scala TL test with TL and AXI4 built, AXI4 selected, using VCS"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(
+          new ScalaTlSelectTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_test_with_TL_and_AXI4_AXI4_selected_using_VCS"
+      )
+    }
+
+    it(
+      "should support simple Scala TL sideband test with TL and AXI4 built, AXI4 selected, using VCS"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(
+          new ScalaTlSelectSidebandTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_sideband_test_with_TL_and_AXI4_AXI4_selected_using_VCS"
+      )
+    }
+
+    // AXI4 first sizes the sideband to its 306 bits; selecting TL (386 bits)
+    // must then hold the sideband off, so the run times out. If protocolSel
+    // were ignored, AXI4 would carry the traffic and the run would pass.
+    it("should hold a protocol too wide for the sideband off it, using VCS") {
+      implicit val p = Parameters.empty
+      val dir =
+        Utils.buildRoot / "UcieTL_should_hold_a_protocol_too_wide_for_the_sideband_off_it_using_VCS"
+      intercept[os.SubprocessException] {
+        Utils.simulate(
+          new ScalaSimTop(
+            new ScalaTlSelectSidebandTestDriver,
+            Seq(UcieAXI4Protocol, UcieTLProtocol)
+          ),
+          Utils.writeVcsSimScript,
+          dir
+        )
+      }
+      assert(os.read(dir / "sim" / "simulation.out").contains("Timeout"))
+    }
+
+    it(
+      "should move DMA packets through the mainband, then switch back to TL, using VCS"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(
+          new ScalaDmaTestDriver,
+          Seq(UcieTLProtocol, UcieDmaProtocol())
+        ),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_move_DMA_packets_through_the_mainband_using_VCS"
       )
     }
 

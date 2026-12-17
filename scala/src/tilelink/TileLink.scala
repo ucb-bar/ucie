@@ -72,8 +72,36 @@ class UcieBumpsIO(numLanes: Int = 16, hasTxDebugLane: Boolean = true)
   }
 }
 
+class UciePacketIO(val frameBits: Int) extends ChipletIO {
+  val clock = Output(Clock())
+  val reset = Output(Bool())
+  val tx = Valid(UInt(frameBits.W))
+  val txReady = Input(Bool())
+  val rx = Flipped(Valid(UInt(frameBits.W)))
+
+  def tieoff: Unit = {
+    txReady := true.B
+    rx.valid := false.B
+    rx.bits := DontCare
+  }
+
+  def connect(io: ChipletIO): Unit = io match {
+    case io: UciePacketIO => {
+      txReady := true.B
+      io.txReady := true.B
+      rx := io.tx
+      io.rx := tx
+    }
+    case _ => assert(false, s"IO does not match UciePacketIO: ${io.getClass}")
+  }
+
+  def loopback: Unit = {
+    txReady := true.B
+    rx := tx
+  }
+}
+
 object UcieTL {
-  val dataBits = 256
 
   /** Width of the register port and every register block behind it, except the
     * mainband's. The registers are 64 bits apart, and a narrower port keeps the
@@ -94,54 +122,40 @@ object UcieTL {
     */
   val regsInFlight = 4
 
-  /** Bits in a framed TL packet: the wider of the two channel payloads plus the
-    * one-bit tag that says which channel it is. The mainband pads this out to
-    * `numLanes * Phy.SerdesRatio` bits; the sideband shifts exactly this many.
-    */
-  def frameBits(creditBits: Int): Int =
-    math.max(
-      new UcieTXA(creditBits).getWidth,
-      new UcieTXD(creditBits).getWidth
-    ) + 1
-}
+  /** The manager port to the partner die: one manager per region. */
+  def managerPortParams(
+      managerRegion: Seq[AddressSet],
+      device: SimpleDevice,
+      beatBytes: Int,
+      blockBytes: Int
+  ): TLSlavePortParameters =
+    TLSlavePortParameters.v1(
+      managers = managerRegion.map { as =>
+        TLSlaveParameters.v1(
+          address = AddressSet.misaligned(as.base, as.mask + 1),
+          resources = device.reg,
+          regionType =
+            RegionType.UNCACHED, // Should be changed to CACHED eventually
+          executable = true,
+          supportsGet = TransferSizes(1, blockBytes),
+          supportsPutFull = TransferSizes(1, blockBytes),
+          supportsPutPartial = TransferSizes(1, blockBytes),
+          fifoId = Some(0)
+        )
+      },
+      beatBytes = beatBytes
+    )
 
-class UcieTLBundleA extends Bundle {
-  val opcode = UInt(3.W)
-  val param = UInt(3.W)
-  val size = UInt(4.W)
-  val address = UInt(64.W) // to
-  val mask = UInt((UcieTL.dataBits / 8).W)
-  val data = UInt(UcieTL.dataBits.W)
-  val source = UInt(8.W) // to
-  val corrupt = Bool()
-}
-
-class UcieTLBundleD extends Bundle {
-  // fixed fields during multibeat:
-  val opcode = UInt(3.W)
-  val param = UInt(2.W)
-  val size = UInt(4.W)
-  val data = UInt(UcieTL.dataBits.W)
-  val source = UInt(8.W) // to
-  val sink = UInt(1.W) // from
-  val denied = Bool() // implies corrupt iff *Data
-  val corrupt = Bool()
-}
-
-class UcieTXA(creditBits: Int = 5) extends Bundle {
-  val tl_valid = Bool()
-  val credit_valid = Bool()
-  val credit_a = UInt(creditBits.W)
-  val credit_d = UInt(creditBits.W)
-  val tl = new UcieTLBundleA
-}
-
-class UcieTXD(creditBits: Int = 5) extends Bundle {
-  val tl_valid = Bool()
-  val credit_valid = Bool()
-  val credit_a = UInt(creditBits.W)
-  val credit_d = UInt(creditBits.W)
-  val tl = new UcieTLBundleD
+  /** The client port that issues the partner die's requests on this one. */
+  def clientPortParams(params: UcieTLParams): TLMasterPortParameters =
+    TLMasterPortParameters.v1(
+      Seq(
+        TLMasterParameters.v1(
+          name = "ucie-client",
+          sourceId = IdRange(0, 1 << params.clientIdBits)
+        )
+      )
+    )
 }
 
 class UcieTL(
@@ -229,37 +243,18 @@ class UcieTL(
   val device = new SimpleDevice("ucie", Seq("ucbbar,ucie"))
   // Manager node to send and acquire traffic to partner die
   val managerNode = TLManagerNode(
-    Seq(
-      TLSlavePortParameters.v1(
-        managers = managerRegion.map { as =>
-          TLSlaveParameters.v1(
-            address = AddressSet.misaligned(as.base, as.mask + 1),
-            resources = device.reg,
-            regionType =
-              RegionType.UNCACHED, // Should be changed to CACHED eventually
-            executable = true,
-            supportsGet = TransferSizes(1, blockBytes),
-            supportsPutFull = TransferSizes(1, blockBytes),
-            supportsPutPartial = TransferSizes(1, blockBytes),
-            fifoId = Some(0)
-          )
-        },
-        beatBytes = beatBytes
-      )
-    )
+    Seq(UcieTL.managerPortParams(managerRegion, device, beatBytes, blockBytes))
   )
   // Client node to reply to send and acquire traffic from partner die
-  val clientNode = TLClientNode(
-    Seq(
-      TLMasterPortParameters.v1(
-        Seq(
-          TLMasterParameters.v1(
-            name = "ucie-client",
-            sourceId = IdRange(0, 1 << params.clientIdBits)
-          )
-        )
-      )
+  val clientNode = TLClientNode(Seq(UcieTL.clientPortParams(params)))
+  require(params.protocols.nonEmpty, "a link needs at least one protocol")
+  val protocols = params.protocols.zipWithIndex.map { case (f, i) =>
+    LazyModule(
+      f.build(params, Some(params.address + UcieProtocolRegs.protocolOffset(i)))
     )
+  }
+  val protocolRegs = Option.when(protocols.size > 1)(
+    LazyModule(new UcieProtocolRegs(params, UcieTL.regBeatBytes))
   )
   val clkRegs = LazyModule(new UcieClkRegs(params, UcieTL.regBeatBytes))
   // Raw overrides of the analog macros' pins, on the chip clock like the
@@ -291,6 +286,8 @@ class UcieTL(
     regXbar
   clkRegs.node := regXbar
   analogRegs.node := regXbar
+  protocolRegs.foreach(_.node := regXbar)
+  protocols.foreach(_.regNode.foreach(_ := regXbar))
   val regNode: TLInwardNode =
     regXbar :=* TLFIFOFixer(TLFIFOFixer.all) :=*
       TLSourceShrinker(UcieTL.regsInFlight) :=* TLNameNode("regs")
@@ -310,6 +307,14 @@ class UcieTL(
       } ++
       analogRegs.module.regmap.map { case (off, fields) =>
         (off + UcieAnalogRegs.offset) -> fields
+      } ++
+      protocolRegs.toSeq.flatMap(_.module.regmap.map { case (off, fields) =>
+        (off + UcieProtocolRegs.offset) -> fields
+      }) ++
+      protocols.zipWithIndex.flatMap { case (p, i) =>
+        p.module.regmap.map { case (off, fields) =>
+          (off + UcieProtocolRegs.protocolOffset(i)) -> fields
+        }
       }
     val io = IO(new UcieBumpsIO(params.numLanes, params.hasTxDebugLane))
 
@@ -644,7 +649,13 @@ class UcieTL(
     // instead, one frame at a time. The link is in the chip clock domain with
     // the rest of the TL path. Its serializer runs on the TX sideband clock and
     // its deserializer on the RX sideband clock, each behind a queue.
-    val sbTlFrameBits = UcieTL.frameBits(params.creditBits)
+    // The sideband carries only protocols that fit the first one's frames
+    val sbTlFrameBits = protocols.head.frameBits
+    val sbFits = protocols.map(_.frameBits <= sbTlFrameBits)
+    for ((p, fits) <- protocols.zip(sbFits) if !fits)
+      println(
+        s"UCIe: ${p.className} (${p.frameBits}-bit frames) is held off the ${sbTlFrameBits}-bit sideband"
+      )
     val sbTl = withClockAndReset(childClock, childReset) {
       Module(new SidebandSerial(sbTlFrameBits, params.sbRxQueueDepth))
     }
@@ -697,120 +708,78 @@ class UcieTL(
 
     withClockAndReset(childClock, childReset) {
       val clientTl = clientNode.out(0)._1
-      // The manager port's A channel, through `params.managerBuffer`; its D
-      // channel goes out through the same below (`managerD`).
       val managerPort = managerNode.in(0)._1
-      val managerA = params.managerBuffer(managerPort.a)
+      for (p <- protocols)
+        require(
+          p.frameBits <= params.numLanes * Phy.SerdesRatio,
+          s"${p.name}'s ${p.frameBits}-bit frames do not fit the mainband"
+        )
+      // The selected protocol gets the TL ports and the frames. The others see
+      // neither. An out-of-range protocolSel selects nothing.
+      UcieStreamingProtocol.checkWireBundles(params, protocols)
+      val protocolSel = protocolRegs.map(_.module.io.protocolSel).getOrElse(0.U)
+      val selected = protocols.indices.map(protocolSel === _.U)
+      val protocolImps = protocols.map(_.module)
 
-      val ucieClientTlD = Wire(new UcieTLBundleD)
-      val ucieManagerTlA = Wire(new UcieTLBundleA)
+      // `params.managerBuffer` goes between the manager port and the protocol
+      if (protocols.size == 1) {
+        UcieTLPortIO.connect(
+          protocolImps.head.io.tl,
+          managerPort,
+          clientTl,
+          params.managerBuffer
+        )
+      } else {
+        // Each protocol converts to its own copy of the TL ports
+        val (ms, cs) = protocolImps.map { imp =>
+          val m = WireDefault(chiselTypeOf(managerPort), DontCare)
+          val c = WireDefault(chiselTypeOf(clientTl), DontCare)
+          UcieTLPortIO.connect(imp.io.tl, m, c, params.managerBuffer)
+          (m, c)
+        }.unzip
+        managerPort.a.ready := Mux1H(selected, ms.map(_.a.ready))
+        managerPort.d.valid := Mux1H(selected, ms.map(_.d.valid))
+        managerPort.d.bits := Mux1H(selected, ms.map(_.d.bits))
+        clientTl.a.valid := Mux1H(selected, cs.map(_.a.valid))
+        clientTl.a.bits := Mux1H(selected, cs.map(_.a.bits))
+        clientTl.d.ready := Mux1H(selected, cs.map(_.d.ready))
+        for (i <- protocols.indices) {
+          ms(i).a.valid := managerPort.a.valid && selected(i)
+          ms(i).a.bits := managerPort.a.bits
+          ms(i).d.ready := managerPort.d.ready && selected(i)
+          cs(i).a.ready := clientTl.a.ready && selected(i)
+          cs(i).d.valid := clientTl.d.valid && selected(i)
+          cs(i).d.bits := clientTl.d.bits
+        }
+      }
 
-      require(ucieClientTlD.opcode.getWidth >= clientTl.d.bits.opcode.getWidth)
-      require(ucieClientTlD.param.getWidth >= clientTl.d.bits.param.getWidth)
-      require(ucieClientTlD.size.getWidth >= clientTl.d.bits.size.getWidth)
-      require(ucieClientTlD.data.getWidth >= clientTl.d.bits.data.getWidth)
-      require(ucieClientTlD.source.getWidth >= clientTl.d.bits.source.getWidth)
-      require(ucieClientTlD.denied.getWidth >= clientTl.d.bits.denied.getWidth)
-      require(
-        ucieClientTlD.corrupt.getWidth >= clientTl.d.bits.corrupt.getWidth
+      // Frames, as wide as the widest protocol's
+      val frameBits = protocols.map(_.frameBits).max
+      val protocolTx = Wire(Decoupled(UInt(frameBits.W)))
+      val protocolRx = Wire(Valid(UInt(frameBits.W)))
+      protocolTx.valid := Mux1H(selected, protocolImps.map(_.io.tx.valid))
+      protocolTx.bits := Mux1H(
+        selected,
+        protocolImps.map(_.io.tx.bits.pad(frameBits))
       )
-      ucieClientTlD.opcode := clientTl.d.bits.opcode
-      ucieClientTlD.param := clientTl.d.bits.param
-      ucieClientTlD.size := clientTl.d.bits.size
-      ucieClientTlD.data := clientTl.d.bits.data
-      ucieClientTlD.source := clientTl.d.bits.source
-      ucieClientTlD.sink := clientTl.d.bits.sink(
-        ucieClientTlD.sink.getWidth - 1,
-        0
-      ) // Truncate since sink will always be 0
-      ucieClientTlD.denied := clientTl.d.bits.denied
-      ucieClientTlD.corrupt := clientTl.d.bits.corrupt
-
-      require(
-        ucieManagerTlA.opcode.getWidth >= managerA.bits.opcode.getWidth
-      )
-      require(ucieManagerTlA.param.getWidth >= managerA.bits.param.getWidth)
-      require(ucieManagerTlA.size.getWidth >= managerA.bits.size.getWidth)
-      require(
-        ucieManagerTlA.address.getWidth >= managerA.bits.address.getWidth
-      )
-      require(ucieManagerTlA.mask.getWidth >= managerA.bits.mask.getWidth)
-      require(ucieManagerTlA.data.getWidth >= managerA.bits.data.getWidth)
-      require(
-        ucieManagerTlA.source.getWidth >= managerA.bits.source.getWidth
-      )
-      require(
-        ucieManagerTlA.corrupt.getWidth >= managerA.bits.corrupt.getWidth
-      )
-      ucieManagerTlA.opcode := managerA.bits.opcode
-      ucieManagerTlA.param := managerA.bits.param
-      ucieManagerTlA.size := managerA.bits.size
-      ucieManagerTlA.address := managerA.bits.address
-      ucieManagerTlA.mask := managerA.bits.mask
-      ucieManagerTlA.data := managerA.bits.data
-      ucieManagerTlA.source := managerA.bits.source
-      ucieManagerTlA.corrupt := managerA.bits.corrupt
-
-      val creditBits = params.creditBits
-
-      // Credits to return to the partner: first half = A channel, second half = D channel.
-      val aCreditsToReturn = RegInit(0.U(creditBits.W))
-      val dCreditsToReturn = RegInit(0.U(creditBits.W))
-      val creditRetValid = Wire(Bool())
-      val creditRetTimer =
-        RegInit(0.U(params.creditRetTimerWidth.W)) // Arbitrary width for now
-      val creditsFull = Wire(Bool())
-      val aAvail = Wire(Bool())
-      val dAvail = Wire(Bool())
-      // Whether the selected TL path can take a frame this cycle.
-      val txPathReady = Wire(Bool())
-
-      creditRetTimer := creditRetTimer + 1.U
-      creditsFull := aCreditsToReturn === 0.U && dCreditsToReturn === 0.U
-      creditRetValid := ((clientTl.d.fire ||
-        managerA.fire ||
-        creditRetTimer === (1 << params.creditRetTimerWidth - 1).U ||
-        aCreditsToReturn > params.creditRetThreshhold.U ||
-        dCreditsToReturn > params.creditRetThreshhold.U) &&
-        !creditsFull &&
-        (selUcie || selMbTl || selSbTl) &&
-        // Returning credits clears the counters whether or not the frame goes
-        // out, so hold the return off until the selected path can take it.
-        txPathReady)
-
-      val ucieClientTxD = Wire(new UcieTXD(creditBits))
-      ucieClientTxD.tl_valid := clientTl.d.fire
-      ucieClientTxD.credit_valid := creditRetValid
-      ucieClientTxD.credit_a := aCreditsToReturn
-      ucieClientTxD.credit_d := dCreditsToReturn
-      dontTouch(ucieClientTxD.tl_valid)
-      dontTouch(ucieClientTxD.credit_valid)
-      dontTouch(ucieClientTxD.credit_a)
-      dontTouch(ucieClientTxD.credit_d)
-      ucieClientTxD.tl := ucieClientTlD
-
-      val ucieManagerTxA = Wire(new UcieTXA(creditBits))
-      ucieManagerTxA.tl_valid := managerA.fire
-      ucieManagerTxA.credit_valid := creditRetValid
-      ucieManagerTxA.credit_a := aCreditsToReturn
-      ucieManagerTxA.credit_d := dCreditsToReturn
-      dontTouch(ucieManagerTxA.tl_valid)
-      dontTouch(ucieManagerTxA.credit_valid)
-      dontTouch(ucieManagerTxA.credit_a)
-      dontTouch(ucieManagerTxA.credit_d)
-      ucieManagerTxA.tl := ucieManagerTlA
+      for ((imp, i) <- protocolImps.zipWithIndex) {
+        imp.io.tx.ready := protocolTx.ready && selected(i)
+        imp.io.rx.valid := protocolRx.valid && selected(i)
+        imp.io.rx.bits := protocolRx.bits(protocols(i).frameBits - 1, 0)
+        imp.io.creditFlowEnable := regs.module.io.creditFlowEnable
+        // The protocol only clears owed credits when the frame carrying them is
+        // taken, so returns need no gating on the path's ready.
+        imp.io.creditRetEnable := selUcie || selMbTl || selSbTl
+      }
+      val sbFitsSel = Mux1H(selected, sbFits.map(_.B))
 
       val lastSeenAddr = RegInit(0.U(64.W))
-      when(managerA.valid) {
-        lastSeenAddr := managerA.bits.address
+      when(managerPort.a.valid) {
+        lastSeenAddr := managerPort.a.bits.address
       }
       regs.module.io.lastSeenTLReq := lastSeenAddr
       regs.module.io.sbTlRxOverflow := sbTl.io.rxOverflow
 
-      val rxABuffer =
-        Module(new Queue(new UcieTLBundleA, params.tlBufferDepth))
-      val rxDBuffer =
-        Module(new Queue(new UcieTLBundleD, params.tlBufferDepth))
       val txTlFifo =
         Module(new AsyncQueue(new TxIO(params.numLanes), params.queueParams))
       // Only frames that carry something go in. The PHY end sends an idle
@@ -818,19 +787,16 @@ class UcieTL(
       // waits behind idle ones. Queuing idle frames would keep the queue full
       // whenever the bus clock is faster than the packet clock, and every
       // frame would wait through all of it.
-      val txValid = clientTl.d.fire || managerA.fire || creditRetValid
-      txTlFifo.io.enq.valid := selMbTl && txValid
-      txTlFifo.io.enq.bits.valid := "h0000ffff".U
+      txTlFifo.io.enq.valid := selMbTl && protocolTx.valid
+      txTlFifo.io.enq.bits.valid := Mux1H(
+        selected,
+        protocolImps.map(_.io.txValid)
+      )
       // Overwritten at the PHY end; see `tlTxWord`.
       txTlFifo.io.enq.bits.track := "h55555555".U
       txTlFifo.io.enq.bits.clkp := "h55555555".U
       txTlFifo.io.enq.bits.clkn := "haaaaaaaa".U
-      val txFramedData = Mux(
-        clientTl.d.valid,
-        Cat(ucieClientTxD.asUInt, 1.U),
-        Cat(ucieManagerTxA.asUInt, 0.U)
-      )
-      txTlFifo.io.enq.bits.data := txFramedData.asTypeOf(
+      txTlFifo.io.enq.bits.data := protocolTx.bits.asTypeOf(
         txTlFifo.io.enq.bits.data
       )
 
@@ -845,11 +811,8 @@ class UcieTL(
         )
       )
 
-      val ucieTxBeat = (clientTl.d.valid && dAvail) ||
-        (managerA.valid && aAvail && !clientTl.d.valid) ||
-        creditRetValid
-      txAQ.io.enq.valid := selUcie && ucieTxBeat
-      txAQ.io.enq.bits.data := txFramedData.asTypeOf(txAQ.io.enq.bits.data)
+      txAQ.io.enq.valid := selUcie && protocolTx.valid
+      txAQ.io.enq.bits.data := protocolTx.bits.asTypeOf(txAQ.io.enq.bits.data)
       txAQ.io.enq_clock := childClock
       txAQ.io.enq_reset := childReset
       txAQ.io.deq_clock := digitalClkRst.txDivClk
@@ -860,42 +823,21 @@ class UcieTL(
 
       // Sideband TX: the same framed data, offered only when there is
       // something to send, since the sideband has no idle frame to hide a beat
-      // in. `sbTl.io.tx.ready` is a plain register, so its feedback into the
-      // offer through `creditRetValid` cannot form a combinational loop.
-      sbTl.io.tx.valid := selSbTl && ((clientTl.d.valid && dAvail) ||
-        (managerA.valid && aAvail && !clientTl.d.valid) ||
-        creditRetValid)
-      sbTl.io.tx.bits := txFramedData
+      // in.
+      sbTl.io.tx.valid := selSbTl && sbFitsSel && protocolTx.valid
+      sbTl.io.tx.bits := protocolTx.bits(sbTlFrameBits - 1, 0)
 
       // With no TL path selected there is nowhere for a beat to go, so hold
       // the channels off rather than accepting beats that would be dropped.
-      val txEnqReady = Mux(
+      protocolTx.ready := Mux(
         selUcie,
         txAQ.io.enq.ready,
         Mux(
           selMbTl,
           txTlFifo.io.enq.ready,
-          Mux(selSbTl, sbTl.io.tx.ready, false.B)
+          Mux(selSbTl, sbTl.io.tx.ready && sbFitsSel, false.B)
         )
       )
-
-      txPathReady := txEnqReady
-
-      clientTl.d.ready := txEnqReady && dAvail
-      managerA.ready := txEnqReady && aAvail && !clientTl.d.valid
-
-      when(rxABuffer.io.deq.fire) {
-        aCreditsToReturn := aCreditsToReturn + 1.U
-      }
-      when(creditRetValid) {
-        aCreditsToReturn := Mux(rxABuffer.io.deq.fire, 1.U, 0.U)
-      }
-      when(rxDBuffer.io.deq.fire) {
-        dCreditsToReturn := dCreditsToReturn + 1.U
-      }
-      when(creditRetValid) {
-        dCreditsToReturn := Mux(rxDBuffer.io.deq.fire, 1.U, 0.U)
-      }
 
       txTlFifo.io.enq_clock := childClock
       txTlFifo.io.enq_reset := childReset
@@ -938,8 +880,6 @@ class UcieTL(
       }
       // Replace decoupled IOs that need ready to be true with validIO
       validFramer.io.digital.ready := true.B
-      rxABuffer.io.enq.valid := false.B
-      rxDBuffer.io.enq.valid := false.B
 
       // chipFacing RX: ucieDigital's 512b (ucie mode) feeds the credit path,
       // crossing rxDivClk -> childClock. Muxed with the tl-path ValidFramer
@@ -975,7 +915,7 @@ class UcieTL(
 
       val framedBits = Mux(
         selSbTl,
-        sbTl.io.rx.bits,
+        sbTl.io.rx.bits.pad(params.numLanes * Phy.SerdesRatio),
         Mux(
           selUcie,
           rxAQ.io.deq.bits.data,
@@ -988,47 +928,8 @@ class UcieTL(
         Mux(selUcie, rxAQ.io.deq.valid, validFramer.io.digital.valid)
       )
 
-      val tlBits = framedBits(framedBits.getWidth - 1, 1)
-      val rxIsD = framedBits.asUInt(0)
-      val rxFrameA = tlBits.asTypeOf(new UcieTXA(creditBits))
-      val rxFrameD = tlBits.asTypeOf(new UcieTXD(creditBits))
-      val rxTlValid = Mux(rxIsD, rxFrameD.tl_valid, rxFrameA.tl_valid)
-      rxABuffer.io.enq.bits := rxFrameA.tl
-      rxDBuffer.io.enq.bits := rxFrameD.tl
-      when(framedValid && rxTlValid) {
-        when(rxIsD) {
-          rxDBuffer.io.enq.valid := true.B
-        }.otherwise {
-          rxABuffer.io.enq.valid := true.B
-        }
-      }
-
-      clientTl.a <> rxABuffer.io.deq.map(bits => {
-        val tlBundleA = Wire(chiselTypeOf(clientTl.a.bits))
-        tlBundleA.opcode := bits.opcode
-        tlBundleA.param := bits.param
-        tlBundleA.size := bits.size
-        tlBundleA.address := bits.address
-        tlBundleA.mask := bits.mask
-        tlBundleA.data := bits.data
-        tlBundleA.source := bits.source
-        tlBundleA.corrupt := bits.corrupt
-        tlBundleA
-      })
-      val rxD = rxDBuffer.io.deq.map(bits => {
-        val tlBundleD = Wire(chiselTypeOf(managerPort.d.bits))
-        tlBundleD.opcode := bits.opcode
-        tlBundleD.param := bits.param
-        tlBundleD.size := bits.size
-        tlBundleD.data := bits.data
-        tlBundleD.source := bits.source
-        tlBundleD.sink := bits.sink
-        tlBundleD.denied := bits.denied
-        tlBundleD.corrupt := bits.corrupt
-        tlBundleD
-      })
-      val managerD = params.managerBuffer(rxD)
-      managerPort.d <> managerD
+      protocolRx.valid := framedValid
+      protocolRx.bits := framedBits(frameBits - 1, 0)
       dontTouch(managerPort.d.bits.opcode)
 
       // A TL frame as it goes on the lanes: data and valid from the queue,
@@ -1118,29 +1019,58 @@ class UcieTL(
         phyTxClean.clkp := regs.module.io.test.txClkP
         phyTxClean.clkn := regs.module.io.test.txClkN
       }
-
-      val rxCreditValid =
-        framedValid && Mux(rxIsD, rxFrameD.credit_valid, rxFrameA.credit_valid)
-
-      val aCreditCounter = Module(
-        new CreditCounter(params.creditCounterSize, params.tlBufferDepth)
-      )
-      aCreditCounter.io.used := managerA.fire
-      aCreditCounter.io.ret.valid := rxCreditValid
-      aCreditCounter.io.ret.bits :=
-        Mux(rxIsD, rxFrameD.credit_a, rxFrameA.credit_a)
-      aCreditCounter.io.mode := regs.module.io.creditFlowEnable
-      aAvail := aCreditCounter.io.avail
-
-      val dCreditCounter = Module(
-        new CreditCounter(params.creditCounterSize, params.tlBufferDepth)
-      )
-      dCreditCounter.io.used := clientTl.d.fire
-      dCreditCounter.io.ret.valid := rxCreditValid
-      dCreditCounter.io.ret.bits :=
-        Mux(rxIsD, rxFrameD.credit_d, rxFrameA.credit_d)
-      dCreditCounter.io.mode := regs.module.io.creditFlowEnable
-      dAvail := dCreditCounter.io.avail
     }
+  }
+}
+
+// UcieTL without the PHY: the protocol, with its frames on a UciePacketIO
+class UcieTLNoPhy(
+    params: UcieTLParams,
+    managerRegion: Seq[AddressSet],
+    beatBytes: Int,
+    blockBytes: Int
+)(implicit p: Parameters)
+    extends LazyModule {
+  override lazy val desiredName = s"UcieTLNoPhy${params.moduleSuffix}"
+
+  val device = new SimpleDevice("ucie", Seq("ucbbar,ucie"))
+  val managerNode = TLManagerNode(
+    Seq(UcieTL.managerPortParams(managerRegion, device, beatBytes, blockBytes))
+  )
+  val clientNode = TLClientNode(Seq(UcieTL.clientPortParams(params)))
+  require(
+    params.protocols.size == 1,
+    "a link without a PHY has no register port to select a protocol, so it carries one"
+  )
+  val protocol = LazyModule(params.protocols.head.build(params, None))
+
+  override lazy val module = new UcieTLNoPhyImpl
+  class UcieTLNoPhyImpl extends LazyModuleImp(this) {
+    val (managerTl, _) = managerNode.in(0)
+    val (clientTl, _) = clientNode.out(0)
+
+    val protocolImp = protocol.module
+    val io = IO(new UciePacketIO(protocol.frameBits))
+
+    UcieStreamingProtocol.checkWireBundles(params, Seq(protocol))
+    UcieTLPortIO.connect(protocolImp.io.tl, managerTl, clientTl)
+    protocolImp.io.creditFlowEnable := true.B
+    protocolImp.io.creditRetEnable := true.B
+
+    io.clock := clock
+    io.reset := reset.asBool
+    // Frames wait here, if anywhere, for the link to take them. The queue
+    // passes a frame straight through when empty, so it adds no latency.
+    val tx =
+      if (params.noPhyTxQueueDepth > 0)
+        Queue(protocolImp.io.tx, params.noPhyTxQueueDepth, flow = true)
+      else protocolImp.io.tx
+    io.tx.valid := tx.fire
+    io.tx.bits := tx.bits
+    tx.ready := io.txReady
+    protocolImp.io.rx :=
+      (if (params.noPhyRxClockRatio > 0)
+         UcieRxCrossingModel(io.rx, params.noPhyRxClockRatio)
+       else io.rx)
   }
 }
