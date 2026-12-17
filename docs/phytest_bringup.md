@@ -1535,7 +1535,8 @@ duty cycle, negative lowers it), and a comparator that says whether the filtered
 below an RDAC reference. The P clock lane's is on its deserializer's clock, not on the clock it
 taps. The N clock bump has no tile. Each tile has its own controller beside it, `dcc_cal`, on the
 PHY test clock (`scala/src/phy/macros/Dcc.scala`). On silicon it is the analog IP's controller;
-simulation runs a public model of it (`scala/resources/vsrc/dcc_cal.v`).
+simulation runs a public model of it (`scala/resources/vsrc/dcc_cal.v`), which behaves as it does,
+cycle for cycle.
 
 | Register | Fields, MSB first | Notes |
 |---|---|---|
@@ -1564,7 +1565,8 @@ comparator and disconnects the filter, and the RDAC keeps its code.
 its clock is stopped (`clkEn` or `rxClkEn` = 0). With the clock running at that rate (after step
 4), move the lane from mode 0 to mode 1, 2 or 3, with `rdacCodeIn` at the target (63).
 `calibrating` rises two PHY test cycles after the write, so read it after that. Once it falls,
-`code` is the calibrated code, and data may run a cycle later. Each lane has its own controller, so
+`code` is the calibrated code, and data may run a cycle later. A calibration takes at most about
+4,400 PHY test cycles, and its length depends on where it starts: poll `calibrating`. Each lane has its own controller, so
 all can calibrate at once. After a change of rate, set the band and calibrate again.
 
 **Order.** The lanes of one side calibrate together, but calibrate the TX side (both dies' TX
@@ -1611,9 +1613,9 @@ offset, the filter's level at a chosen code, or the effect of another target.
 **Reset.** The UCIe reset resets each controller, through a synchronizer beside it, to code 0 with
 every switch on. Assert it only with no data running.
 
-`DccSpec` checks the public model against the corrector's model, `dcc.v`. Its calibration is a
-short search of its own, so its timing and result are not the silicon controller's; modes 0 and 4
-are exact.
+`DccSpec` checks the public model against the corrector's model, `dcc.v`. Its results differ
+from silicon only as far as `dcc.v` differs from the cell: `dcc.v` has one step size and no filter
+settling.
 
 ---
 

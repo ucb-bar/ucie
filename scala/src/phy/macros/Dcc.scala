@@ -244,8 +244,8 @@ trait DccCalImpl {
 
 object DccCalImpl {
 
-  /** The public functional model, `dcc_cal.v`, for simulation. Modes 0 and 4
-    * are exact; a calibration is a short search of its own.
+  /** The public model, `dcc_cal.v`, for simulation. It behaves as the real
+    * controller does, cycle for cycle.
     */
   case object Model extends DccCalImpl {
     def resources(includeDefaultModels: Boolean) =
