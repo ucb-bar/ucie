@@ -391,7 +391,7 @@ class TestHarness(psij: Boolean = false)(implicit
     LazyModule(
       new TLRAM(
         AddressSet(0x0, 0xffffL),
-        beatBytes = TestHarness.beatBytes,
+        beatBytes = UcieTLFrame.beatBytes,
         cacheable = false
       )
     )
@@ -405,15 +405,15 @@ class TestHarness(psij: Boolean = false)(implicit
         hasPsijPll = psij
       ),
       Seq(AddressSet(0x0, 0xffffL)),
-      TestHarness.beatBytes,
-      TestHarness.beatBytes
+      UcieTLFrame.beatBytes,
+      UcieTLFrame.beatBytes
     )
   )
 
   ucieTL.digitalClockNode := clockNode
   ucieTL.regNode := tltReg.node
   tlRam.node := ucieTL.clientNode
-  ucieTL.managerNode := tltMb.node
+  ucieTL.managerNode := TLWidthWidget(TestHarness.beatBytes) := tltMb.node
 
   lazy val module = new Impl
   class Impl extends LazyModuleImp(this) {
@@ -515,7 +515,8 @@ class ScalaTestHarness(
     delayCycles: Int = 32,
     startupDelayCycles: Int = 8,
     mbMaxInflight: Int = 1,
-    stallCycles: Int = 0
+    stallCycles: Int = 0,
+    protocols: Seq[UcieProtocolFactory] = Seq(UcieTLProtocol)
 )(implicit p: Parameters, includeDefaultModels: Boolean = true)
     extends LazyModule {
 
@@ -526,7 +527,7 @@ class ScalaTestHarness(
     LazyModule(
       new TLRAM(
         AddressSet(0x0, 0xffffL),
-        beatBytes = TestHarness.beatBytes,
+        beatBytes = UcieTLFrame.beatBytes,
         cacheable = false
       )
     )
@@ -535,11 +536,12 @@ class ScalaTestHarness(
       UcieTLParams(
         includeDefaultModels = includeDefaultModels,
         sim = true,
-        maxInflight = mbMaxInflight
+        maxInflight = mbMaxInflight,
+        protocols = protocols
       ),
       Seq(AddressSet(0x0, 0xffffL)),
-      TestHarness.beatBytes,
-      TestHarness.beatBytes
+      UcieTLFrame.beatBytes,
+      UcieTLFrame.beatBytes
     )
   )
   val backpressure = LazyModule(new TLBackpressureTestWidget(stallCycles))
@@ -547,8 +549,9 @@ class ScalaTestHarness(
   ucieTL.digitalClockNode := clockNode
   ucieTL.regNode := regDriver.node
   backpressure.node := ucieTL.clientNode
-  tlRam.node := backpressure.node
-  ucieTL.managerNode := mbDriver.node
+  // Block-sized transfers, as a system bus takes; DMA moves 64-byte packets
+  tlRam.node := TLFragmenter(UcieTLFrame.beatBytes, 64) := backpressure.node
+  ucieTL.managerNode := TLWidthWidget(TestHarness.beatBytes) := mbDriver.node
 
   lazy val module = new Impl
   class Impl extends LazyModuleImp(this) {
@@ -604,7 +607,8 @@ class ScalaTestHarness(
 }
 
 class ScalaSimTop[T <: ScalaTestDriver](
-    driver: => T
+    driver: => T,
+    protocols: Seq[UcieProtocolFactory] = Seq(UcieTLProtocol)
 )(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
@@ -618,7 +622,8 @@ class ScalaSimTop[T <: ScalaTestDriver](
           regReqs = drv.regReqs,
           mbReqs = drv.mbReqs,
           mbMaxInflight = drv.mbMaxInflight,
-          stallCycles = drv.stallCycles
+          stallCycles = drv.stallCycles,
+          protocols = protocols
         )
       ).module
     )
@@ -632,6 +637,60 @@ class ScalaSimTop[T <: ScalaTestDriver](
 class ScalaTlSimpleTestDriver extends ScalaTestDriver {
   override def regReqs = Codegen.tlSimpleRegReqs
   override def mbReqs = Codegen.tlSimpleMbReqs
+}
+
+// Selects protocols(1) before bringing the link up
+class ScalaTlSelectTestDriver extends ScalaTlSimpleTestDriver {
+  override def regReqs =
+    ScalaTlSelectTestDriver.select +: Codegen.tlSimpleRegReqs
+}
+
+class ScalaTlSelectSidebandTestDriver extends ScalaTlSidebandTestDriver {
+  override def regReqs =
+    ScalaTlSelectTestDriver.select +: Codegen.tlSidebandRegReqs
+}
+
+object ScalaTlSelectTestDriver {
+  val select = TLRequestDescriptor(
+    UcieTLParams().address + UcieProtocolRegs.offset,
+    isWrite = true,
+    data = 1
+  )
+}
+
+// Selects the DMA protocol (protocols(1)), loops 4 packets through the
+// mainband and reads back the counts, then switches back to TL for the
+// mainband requests
+class ScalaDmaTestDriver extends ScalaTestDriver {
+  override def regReqs =
+    ScalaTlSelectTestDriver.select +: (Codegen.tlSimpleRegReqs ++ ScalaDmaTestDriver.reqs)
+  override def mbReqs = Codegen.tlSimpleMbReqs
+}
+
+object ScalaDmaTestDriver {
+  def reg(name: String): BigInt =
+    UcieTLParams().address + UcieProtocolRegs.protocolOffset(1) + UcieDma
+      .offset(name)
+  def write(name: String, value: BigInt) =
+    TLRequestDescriptor(reg(name), isWrite = true, data = value)
+  def read(name: String, value: BigInt) =
+    TLRequestDescriptor(reg(name), isWrite = false, data = value)
+  val reqs = Seq(
+    write("dmaRxBase", 0x8000),
+    write("dmaRxSize", 0x1000),
+    write("dmaRxEnable", 1),
+    write("dmaTxBase", 0),
+    write("dmaTxCount", 4),
+    write("dmaTxGo", 1)
+  ) ++ Seq.fill(300)(
+    write("dmaTxGap", 0)
+  ) ++ Seq( // Time for the packets to land
+    read("dmaTxSent", 4),
+    read("dmaRxCount", 4),
+    read("dmaRxDropped", 0),
+    read("dmaRxBusError", 0),
+    ScalaTlSelectTestDriver.select.copy(data = 0)
+  )
 }
 
 class ScalaTlSidebandTestDriver extends ScalaTestDriver {
@@ -4148,11 +4207,16 @@ endfunction
 /** The duty-cycle correctors through the register block and the real lanes.
   *
   * `DccSpec` checks the controller model against `dcc.v`; this checks the
-  * wiring. Each lane's `txDcc_N`/`rxDcc_N` reaches the controller beside the
+  * wiring. Every lane's settings reset to bypass at code 0 with the target at
+  * mid-scale. Each lane's `txDcc_N`/`rxDcc_N` reaches the controller beside the
   * tile it names, whose enables then spell the code. Each controller's status
   * reads back from it. A calibration in mode 1 ends. The TX and RX `vin_gated`
-  * flags follow `clkEn` and `rxClkEn`. Every tile's model has a 50% input, so a
-  * calibrated code is near 0.
+  * flags follow `clkEn` and `rxClkEn`. In mode 4 the RDAC code, swap and sense
+  * enable reach the tile, one write to `txDccCmpPulse`/`rxDccCmpPulse` pulses
+  * the comparator clock of the lanes it selects and no other, and each status
+  * reads the decision with `cmpBusy` low; so does a pulse of the `ovrCmpClk`
+  * bit. Every tile's model has a 50% input, so a calibrated code is near 0, and
+  * at code 0 a decision says which side of RDAC code 63 the RDAC is on.
   *
   * It uses the lanes at the ends of each register array: the PHY's last TX
   * lane, PhyTest's loopback and debug TX lanes, the PHY's last RX data lane,
@@ -4169,10 +4233,14 @@ begin : dcc
   reg busy;
   integer fails;
   longint t0;
+  integer pulses0 [${lanes.size}];
   fails = 0;
 
   setup_ucie();
   #20000;
+
+  // 0. Every lane's settings out of reset.
+$checkReset
 
   // 1. Mode 0: each code reaches its own tile and reads back.
 $writeBypass
@@ -4209,6 +4277,19 @@ $checkHold
   #20000;
   check_flags(0, 0, fails);
 
+  // 4. Mode 4: decisions from the pulse registers, either side of the
+  // target, straight and swapped.
+${decide(40, false)}
+${decide(90, false)}
+${decide(40, true)}
+${decide(90, true)}
+
+  // 5. A pulse reaches only the lanes it selects.
+$pulseOne
+
+  // 6. A decision from the `ovrCmpClk` bit.
+$decideLevel
+
   if (fails != 0) $$fatal(1, "%0d DCC checks failed", fails);
 end
           """.trim,
@@ -4218,7 +4299,7 @@ end
 
 object DccRegsTestDriver {
   import edu.berkeley.cs.uciedigital.phy.Phy
-  import edu.berkeley.cs.uciedigital.phy.macros.{DccCtlIO, DccMode}
+  import edu.berkeley.cs.uciedigital.phy.macros.{Dcc, DccCtlIO, DccMode}
   import chisel3._
   import chisel3.experimental.BundleLiterals._
 
@@ -4234,17 +4315,30 @@ object DccRegsTestDriver {
     def ctl: String = if (tx) "`TX_DCC" else "`RX_DCC"
     def addr(reg: String): String =
       s"$ctl$reg + $index * $ctl${reg}_WIDTH"
-    def write(mode: Int): String = {
+    def write(
+        mode: Int,
+        codeIn: Int = code,
+        rdac: Int = Dcc.RdacMid,
+        sense: Boolean = false,
+        swap: Boolean = false,
+        cmpClk: Boolean = false
+    ): String = {
       val word = (new DccCtlIO)
         .Lit(
+          _.ovrCmpClk -> cmpClk.B,
+          _.ovrCmpSwap -> swap.B,
+          _.ovrSenseEn -> sense.B,
+          _.rdacCodeIn -> rdac.U,
           _.mode -> mode.U,
           _.band -> 2.U,
-          _.codeIn -> code.S(8.W)
+          _.codeIn -> codeIn.S(8.W)
         )
         .litValue
       s"  `WRITE_UCIE(regDrv, ${addr("")}, 64'h${word.toString(16)});"
     }
+    def readCtl: String = s"  `READ_UCIE(regDrv, ${addr("")}, v);"
     def readStatus: String = s"  `READ_UCIE(regDrv, ${addr("_STATUS")}, v);"
+    def pins: String = s"$tile.verilogBlackBox"
   }
 
   val lanes: Seq[Lane] = Seq(
@@ -4271,6 +4365,95 @@ object DccRegsTestDriver {
     ("tx 0", s"$phy.${Phy.laneName("tx", 0, numLanes)}"),
     ("rx 0", s"$phy.${Phy.laneName("rx", 0, numLanes)}")
   )
+
+  def checkReset: String = {
+    val want = s"64'h${DccCtlIO.bypass.litValue.toString(16)}"
+    lanes
+      .map(l => s"""${l.readCtl}
+  if (v !== $want) begin
+    $$display("FAIL: ${l.name} settings %h out of reset, expected %h", v, $want);
+    fails = fails + 1;
+  end""")
+      .mkString("\n")
+  }
+
+  // The pulse register writes that select `ls`.
+  def writePulse(ls: Seq[Lane]): String =
+    Seq(true -> "`TX_DCC_CMP_PULSE", false -> "`RX_DCC_CMP_PULSE")
+      .map { case (tx, reg) =>
+        val mask = ls.filter(_.tx == tx).map(l => BigInt(1) << l.index).sum
+        s"  `WRITE_UCIE(regDrv, $reg, 64'h${mask.toString(16)});"
+      }
+      .mkString("\n")
+  def snapshotPulses: String =
+    s"  for (int k = 0; k < ${lanes.size}; k++) pulses0[k] = cmp_pulses[k];"
+  // Each lane's comparator clock rose once since the snapshot if in `ls`,
+  // else not at all.
+  def checkPulses(ls: Seq[Lane]): String = lanes.zipWithIndex
+    .map { case (l, k) =>
+      val n = if (ls.contains(l)) 1 else 0
+      s"""  if (cmp_pulses[$k] != pulses0[$k] + $n) begin
+    $$display("FAIL: ${l.name} cmp_clk rose %0d times, expected $n", cmp_pulses[$k] - pulses0[$k]);
+    fails = fails + 1;
+  end"""
+    }
+    .mkString("\n")
+  def checkDecisions(want: Boolean): String = lanes
+    .map(l => s"""${l.readStatus}
+  check_decision("${l.name}", v, ${if (want) 1 else 0}, fails);""")
+    .mkString("\n")
+  def writeOverride(rdac: Int, swap: Boolean, cmpClk: Boolean = false) =
+    lanes
+      .map(
+        _.write(
+          DccMode.Override,
+          codeIn = 0,
+          rdac = rdac,
+          sense = true,
+          swap = swap,
+          cmpClk = cmpClk
+        )
+      )
+      .mkString("\n")
+
+  // At code 0 the filter is at half the supply: with the inputs straight, the
+  // decision is high for an RDAC code above 63, whose reference is lower.
+  def decide(rdac: Int, swap: Boolean): String = {
+    val s = if (swap) 1 else 0
+    s"""${writeOverride(rdac, swap)}
+  #20000;
+${lanes
+        .map(l =>
+          s"""  check_sensing("${l.name}", ${l.pins}.sense_en, ${l.pins}.rdac_code, ${l.pins}.cmp_swap, $rdac, $s, fails);"""
+        )
+        .mkString("\n")}
+$snapshotPulses
+${writePulse(lanes)}
+${checkDecisions((rdac > Dcc.RdacMid) != swap)}
+${checkPulses(lanes)}"""
+  }
+
+  def pulseOne: String = {
+    val one = lanes.filter(l => l.tx && l.index == numLanes + 4)
+    s"""$snapshotPulses
+${writePulse(one)}
+  #20000;
+${checkPulses(one)}"""
+  }
+
+  // The RDAC and the swap settle before the comparator's clock rises.
+  def decideLevel: String = s"""${writeOverride(90, false)}
+  #20000;
+${writeOverride(90, false, cmpClk = true)}
+  #20000;
+${lanes
+      .map(l => s"""  if (${l.pins}.cmp_clk !== 1'b1) begin
+    $$display("FAIL: ${l.name} cmp_clk low with ovrCmpClk set");
+    fails = fails + 1;
+  end""")
+      .mkString("\n")}
+${writeOverride(90, false)}
+${checkDecisions(true)}"""
 
   def writeBypass: String =
     lanes.map(_.write(DccMode.Bypass)).mkString("\n")
@@ -4310,6 +4493,35 @@ ${l.readStatus}
   end""")
         .mkString("\n")
     s"""
+// Rising edges of each lane's comparator clock, in `lanes` order.
+integer cmp_pulses [${lanes.size}];
+initial for (int k = 0; k < ${lanes.size}; k++) cmp_pulses[k] = 0;
+${lanes.zipWithIndex
+        .map { case (l, k) =>
+          s"always @(posedge ${l.tile}.dccCal.cmp_clk) cmp_pulses[$k] = cmp_pulses[$k] + 1;"
+        }
+        .mkString("\n")}
+
+// Mode 4: a tile's sensing pins.
+task automatic check_sensing(input string name, input sense_en, input [6:0] rdac_code, input cmp_swap,
+                             input integer rdac, input bit swap, inout integer fails);
+  if (sense_en !== 1'b1 || rdac_code !== 7'(rdac) || cmp_swap !== swap) begin
+    $$display("FAIL: %s sense_en %b rdac_code %0d cmp_swap %b, expected 1 %0d %b", name, sense_en,
+              rdac_code, cmp_swap, rdac, swap);
+    fails = fails + 1;
+  end
+endtask
+
+// Mode 4: a status word holds the expected decision, with no pulse in flight.
+task automatic check_decision(input string name, input [63:0] v, input bit want, inout integer fails);
+  $$display("DCC %s: cmpDec %0d, cmpBusy %0d", name, v[`DCC_STATUS_CMP_DEC_LSB], v[`DCC_STATUS_CMP_BUSY_LSB]);
+  if (v[`DCC_STATUS_CMP_BUSY_LSB] || v[`DCC_STATUS_CMP_DEC_LSB] !== want) begin
+    $$display("FAIL: %s decision %b busy %b, expected %b", name, v[`DCC_STATUS_CMP_DEC_LSB],
+              v[`DCC_STATUS_CMP_BUSY_LSB], want);
+    fails = fails + 1;
+  end
+endtask
+
 // The enables a tile takes for `code`: +k turns off pull-down switches 0 to
 // k-1, -k pull-up switches 0 to k-1.
 task automatic check_tile(input string name, input [82:0] en_n, input [78:0] en_p_b, input integer code, inout integer fails);
@@ -4830,6 +5042,109 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
         new ScalaSimTop(new ScalaTlLongTestDriver),
         Utils.writeVerilatorSimScript,
         Utils.buildRoot / "UcieTL_should_support_long_Scala_TL_test_using_Verilator"
+      )
+    }
+
+    it("should support simple Scala TL test over AXI4 using VCS") {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(new ScalaTlSimpleTestDriver, Seq(UcieAXI4Protocol)),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_test_over_AXI4_using_VCS"
+      )
+    }
+
+    it("should support long Scala TL test over AXI4 using VCS") {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(new ScalaTlLongTestDriver, Seq(UcieAXI4Protocol)),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_long_Scala_TL_test_over_AXI4_using_VCS"
+      )
+    }
+
+    it("should support simple Scala TL sideband test over AXI4 using VCS") {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(new ScalaTlSidebandTestDriver, Seq(UcieAXI4Protocol)),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_sideband_test_over_AXI4_using_VCS"
+      )
+    }
+
+    it(
+      "should support simple Scala TL test with TL and AXI4 built, TL selected, using VCS"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(
+          new ScalaTlSimpleTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_test_with_TL_and_AXI4_TL_selected_using_VCS"
+      )
+    }
+
+    it(
+      "should support simple Scala TL test with TL and AXI4 built, AXI4 selected, using VCS"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(
+          new ScalaTlSelectTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_test_with_TL_and_AXI4_AXI4_selected_using_VCS"
+      )
+    }
+
+    it(
+      "should support simple Scala TL sideband test with TL and AXI4 built, AXI4 selected, using VCS"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(
+          new ScalaTlSelectSidebandTestDriver,
+          Seq(UcieTLProtocol, UcieAXI4Protocol)
+        ),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_support_simple_Scala_TL_sideband_test_with_TL_and_AXI4_AXI4_selected_using_VCS"
+      )
+    }
+
+    // AXI4 first sizes the sideband to its 306 bits; selecting TL (386 bits)
+    // must then hold the sideband off, so the run times out. If protocolSel
+    // were ignored, AXI4 would carry the traffic and the run would pass.
+    it("should hold a protocol too wide for the sideband off it, using VCS") {
+      implicit val p = Parameters.empty
+      val dir =
+        Utils.buildRoot / "UcieTL_should_hold_a_protocol_too_wide_for_the_sideband_off_it_using_VCS"
+      intercept[os.SubprocessException] {
+        Utils.simulate(
+          new ScalaSimTop(
+            new ScalaTlSelectSidebandTestDriver,
+            Seq(UcieAXI4Protocol, UcieTLProtocol)
+          ),
+          Utils.writeVcsSimScript,
+          dir
+        )
+      }
+      assert(os.read(dir / "sim" / "simulation.out").contains("Timeout"))
+    }
+
+    it(
+      "should move DMA packets through the mainband, then switch back to TL, using VCS"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new ScalaSimTop(
+          new ScalaDmaTestDriver,
+          Seq(UcieTLProtocol, UcieDmaProtocol())
+        ),
+        Utils.writeVcsSimScript,
+        Utils.buildRoot / "UcieTL_should_move_DMA_packets_through_the_mainband_using_VCS"
       )
     }
 

@@ -526,10 +526,10 @@ class PhyTestRegsIO(
   // the same per-lane control as a mainband lane but never reaches a bump.
   val loopbackTxctl = Input(new TxLaneDigitalCtlIO)
   val loopbackRxctl = Input(new RxLaneDigitalCtlIO)
-  // The duty-cycle corrector controllers of the tester's three tiles: the RDAC
-  // code they calibrate to, and each one's status. The TX debug lane's status
-  // reads 0 on a link built without it.
-  val dccTarget = Input(UInt(Dcc.RdacWidth.W))
+  // The duty-cycle corrector controllers of the tester's three tiles: each
+  // one's status. Their settings are the `dcc` fields of `loopbackTxctl`,
+  // `loopbackRxctl` and `txctl`. The TX debug lane's status reads 0 on a link
+  // built without it.
   val txDebugDcc = Output(new DccStatusIO)
   val loopbackTxDcc = Output(new DccStatusIO)
   val loopbackRxDcc = Output(new DccStatusIO)
@@ -960,7 +960,6 @@ class PhyTest(
     dcc.clk := clock
     dcc.rst := reset.asBool
     dcc.ctl := ctl
-    dcc.target := io.regs.dccTarget
     dcc.vinGated := io.debug.txDccVinGated
   }
 

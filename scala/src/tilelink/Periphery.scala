@@ -8,7 +8,7 @@ import freechips.rocketchip.tilelink._
 import freechips.rocketchip.diplomacy.AddressSet
 import org.chipsalliance.diplomacy.lazymodule._
 import freechips.rocketchip.diplomacy.BundleBridgeSource
-import testchipip.soc.{ChipletLinkWrapper, OffchipSubsystemParams}
+import testchipip.soc.{ChipletIO, ChipletLinkWrapper, OffchipSubsystemParams}
 
 trait CanHavePeripheryUcieTL { this: BaseSubsystem =>
   private val pbus = locateTLBusWrapper(PBUS)
@@ -49,44 +49,73 @@ trait CanHavePeripheryUcieTL { this: BaseSubsystem =>
   }
 }
 
+// The chiplet-router port for a UCIe link: UcieTL and its bumps, or without a PHY, UcieTLNoPhy
 class UcieChipletLink(
     val params: UcieTLParams,
     val sys_params: OffchipSubsystemParams,
     val id: Int
 )(implicit p: Parameters)
     extends ChipletLinkWrapper {
-  // Follows the UcieTL naming: the wrapper wraps exactly one UcieTL, so it has
-  // to split along with it.
-  override lazy val desiredName = s"UcieChipletLink${params.moduleSuffix}"
 
-  val ucie = LazyModule(
-    new UcieTL(
-      params,
-      sys_params.managerRegion,
-      sys_params.managerBeatBytes,
-      sys_params.managerBlockBytes
-    )(p)
-  )
-  val client_node = ucie.clientNode
-  val manager_node = ucie.managerNode
+  override lazy val desiredName =
+    (if (params.phy) "UcieChipletLink" else "UcieNoPhyChipletLink") +
+      params.moduleSuffix
+
+  val ucie: LazyModule =
+    if (params.phy)
+      LazyModule(
+        new UcieTL(
+          params,
+          sys_params.managerRegion,
+          sys_params.managerBeatBytes,
+          sys_params.managerBlockBytes
+        )(p)
+      )
+    else
+      LazyModule(
+        new UcieTLNoPhy(
+          params,
+          sys_params.managerRegion,
+          sys_params.managerBeatBytes,
+          sys_params.managerBlockBytes
+        )(p)
+      )
+
+  val ucieTL: Option[UcieTL] = Some(ucie).collect { case u: UcieTL => u }
+
+  val ucieNoPhy: Option[UcieTLNoPhy] =
+    Some(ucie).collect { case u: UcieTLNoPhy => u }
+
+  val client_node: TLClientNode =
+    ucieTL.map(_.clientNode).getOrElse(ucieNoPhy.get.clientNode)
+  val manager_node: TLManagerNode =
+    ucieTL.map(_.managerNode).getOrElse(ucieNoPhy.get.managerNode)
   // The router attaches a bare `TLRegisterNode`, but UcieTL's register port
   // is a crossbar in front of three. Attach `regNode` to a control bus
   // yourself.
   val control_manager_node: Option[TLRegisterNode] = None
-  val clock_node = Some(ucie.digitalClockNode)
-  val top_IO = BundleBridgeSource(() =>
-    new UcieBumpsIO(params.numLanes, params.hasTxDebugLane)
+  val clock_node: Option[ClockNode] = ucieTL.map(_.digitalClockNode)
+  val top_IO: BundleBridgeSource[ChipletIO] = BundleBridgeSource(() =>
+    if (params.phy) new UcieBumpsIO(params.numLanes, params.hasTxDebugLane)
+    else new UciePacketIO(ucieNoPhy.get.protocol.frameBits)
   )
 
-  /** UcieTL's register port, synchronous to this link's clock. */
-  def regNode: TLInwardNode = ucie.regNode
+  // UcieTL's register port, synchronous to this link's clock
+  def regNode: TLInwardNode = {
+    require(params.phy, s"UCIe link $id has no PHY, so no register port")
+    ucieTL.get.regNode
+  }
 
   override lazy val module = new UcieChipletLinkImpl(this)
 }
 
 class UcieChipletLinkImpl(outer: UcieChipletLink) extends LazyModuleImp(outer) {
   val io = outer.top_IO.out(0)._1
-  outer.ucie.module.io <> io
+  io match {
+    case io: UcieBumpsIO  => outer.ucieTL.get.module.io <> io
+    case io: UciePacketIO => io <> outer.ucieNoPhy.get.module.io
+    case _ => throw new Exception(s"IO unsupported for UCIe: ${io.getClass}")
+  }
 }
 
 class WithUcieTL(params: Seq[UcieTLParams])

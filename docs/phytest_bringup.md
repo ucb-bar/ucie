@@ -355,7 +355,7 @@ reset, because only they can corrupt state that outlives one word:
 | TX `Dctrl` (in `txctl_N_tile`) | Only with `clkEn` = 0. It moves the TX clock path, and a tile divider can lose a count. |
 | `txUiDelay_*`, `rxUiDelay_*`, shufflers, `sampleNegedge` | Any time. At most one word is wrong. Reset the FSMs before the next scored run. |
 | Driver segments and EQ, termination, `VREF`, RX `Dctrl`, debug muxes | Any time. They reach analog pins or observation logic only. RX `Dctrl` moves the lane's sampling clock, so a change can cost a word. |
-| `txDcc_N`, `rxDcc_N`, `dccTarget` | Any time: the correctors' controllers run on the PHY test clock. Change a lane's `band` only with its clock stopped (section 6.9). |
+| `txDcc_N`, `rxDcc_N`, `txDccCmpPulse`, `rxDccCmpPulse` | Any time: the correctors' controllers run on the PHY test clock. Change a lane's `band` only with its clock stopped (section 6.9). |
 | `txClkGate` | Any time. Synchronized to the packet clock. The UCIe controller doesn't use it: it composes its own clock words on `txDivClk`. |
 | `UCIE_REPAIR_CLK_BYPASS` | Only with `UCIE_CONTROLLER_RST` = 1. Read by MBINIT.REPAIRCLK. |
 | `UCIE_REPAIR_CLK_PHASE` | Only with `UCIE_CONTROLLER_RST` = 1. The clock-detect switch copies it at each entry. |
@@ -491,7 +491,7 @@ So with nothing written, the block needs three board clocks: `bypassClk`, `digit
 | `txctl_N_tile` | `TxLaneCtlIO.off` | Every driver segment off, so every TX lane is high-impedance. |
 | `rxctl_N` | `resOn` = 0, `vref` = 128, `dctrl` = 0 | Unterminated. |
 | Shufflers | Identity | Every lane, the TX debug lane included. The lanes send and receive bit 0 first, so words go on the wire in plain bit order. |
-| `txDcc_N`, `rxDcc_N`, `dccTarget` | Mode 0 at code 0, every corrector switch on; 8 GHz band; target 63 | No duty-cycle correction until software calibrates (section 6.9). |
+| `txDcc_N`, `rxDcc_N` | Mode 0 at code 0, every corrector switch on; 8 GHz band; `rdacCodeIn` (the target) 63; comparator and filter off | No duty-cycle correction until software calibrates (section 6.9). |
 | `txClkP`, `txClkN` | `0x55555555`, `0xAAAAAAAA` | A running forwarded clock out of reset, for `TxClkGater`'s idle words and `txClkDirect`. |
 | `txValid`, `rxValid` | 0 | No valid until written. `setup_ucie` writes `0x0F0F0F0F` to both. |
 | `txUiDelay_*`, `rxUiDelay_*` | 0 | No lane delayed. The deserializers use their own word boundary until `align_rx_words` measures the partner's. |
@@ -1686,9 +1686,13 @@ simulation runs a public model of it (`scala/resources/vsrc/dcc_cal.v`).
 
 | Register | Fields, MSB first | Notes |
 |---|---|---|
-| `UCIE_TX_DCC` + N·`_WIDTH`, `UCIE_RX_DCC` + N·`_WIDTH` | `mode` (2), `band` (2), `codeIn` (8, signed); `UCIE_DCC_CTL_*_LSB` | Indexed like `txctl` with the TX debug lane last, and like `rxctl`. Reset: mode 0, band 2, code 0. The N clock bump's RX entry does nothing. |
-| `UCIE_DCC_TARGET` | The RDAC code of a 50% duty cycle | Every lane's. Reset 63. Read at the start of a calibration. |
-| `UCIE_TX_DCC_STATUS` + N·`_WIDTH`, `UCIE_RX_DCC_STATUS` + N·`_WIDTH` | `calibrating`, `tracking`, `code` (8, signed); `UCIE_DCC_STATUS_*_LSB` | Read-only. The N clock bump's entry reads 0. |
+| `UCIE_TX_DCC` + N·`_WIDTH`, `UCIE_RX_DCC` + N·`_WIDTH` | `ovrCmpClk`, `ovrCmpSwap`, `ovrSenseEn`, `rdacCodeIn` (7), `mode` (3), `band` (2), `codeIn` (8, signed); `UCIE_DCC_CTL_*_LSB` | Indexed like `txctl` with the TX debug lane last, and like `rxctl`. Reset: mode 0, band 2, code 0, `rdacCodeIn` 63 (`UCIE_DCC_RDAC_MID`), the `ovr` bits 0. The controller takes a word on one edge, so write `codeIn` and `rdacCodeIn` with `mode`. The N clock bump's RX entry does nothing. |
+| `UCIE_TX_DCC_STATUS` + N·`_WIDTH`, `UCIE_RX_DCC_STATUS` + N·`_WIDTH` | `cmpBusy`, `cmpDec`, `calibrating`, `tracking`, `code` (8, signed); `UCIE_DCC_STATUS_*_LSB` | Read-only. The N clock bump's entry reads 0. |
+| `UCIE_TX_DCC_CMP_PULSE`, `UCIE_RX_DCC_CMP_PULSE` | A lane mask: bit N for `txDcc_N` or `rxDcc_N` | Write-only. Pulses each selected lane's comparator clock for one PHY test cycle; see mode 4 below. |
+
+`rdacCodeIn` is the RDAC code: the reference is `127 - rdacCodeIn` 128ths of the supply, so 63 is
+half of it. In modes 1 to 3 it is the calibration's target, read at its start: 63 for a 50% duty
+cycle. In mode 4 it is the RDAC's code.
 
 | `mode` | |
 |---|---|
@@ -1696,16 +1700,19 @@ simulation runs a public model of it (`scala/resources/vsrc/dcc_cal.v`).
 | 1, `UCIE_DCC_MODE_HOLD` | Calibrate from `codeIn`, then hold the code with the comparator and filter off. |
 | 2, `UCIE_DCC_MODE_TRACK` | Calibrate, then track: rounds that measure the filter, each moving the code by one at most. The lane's clock must never stop. |
 | 3, `UCIE_DCC_MODE_TRACK_GATED` | As 2, but no round runs while the lane's clock may be stopped (`vin_gated`, below). |
+| 4, `UCIE_DCC_MODE_OVERRIDE` | Calibration by software: as 0, but the RDAC takes `rdacCodeIn`, and the comparator and filter the `ovr` bits (below). |
+| 5 to 7 | As 0. |
 
-Entering mode 1, 2 or 3 from 0 starts a calibration, and mode 0 ends it. Other moves only choose
-what follows it. To calibrate again, go through mode 0.
+Entering mode 1, 2 or 3 from 0 or 4 starts a calibration, and modes 0 and 4 end it. Other moves
+only choose what follows it. To calibrate again, go through mode 0 or 4. Mode 0 stops the
+comparator and disconnects the filter, and the RDAC keeps its code.
 
 **Calibrating.** Set the lane's `band` for the main clock (0 16 GHz, 1 12 GHz, 2 or 3 8 GHz) while
 its clock is stopped (`clkEn` or `rxClkEn` = 0). With the clock running at that rate (after step
-4), move the lane from mode 0 to mode 1, 2 or 3. `calibrating` rises two PHY test cycles after the
-write, so read it after that. Once it falls, `code` is the calibrated code, and data may run a
-cycle later. Each lane has its own controller, so all can calibrate at once. After a change of
-rate, set the band and calibrate again.
+4), move the lane from mode 0 to mode 1, 2 or 3, with `rdacCodeIn` at the target (63).
+`calibrating` rises two PHY test cycles after the write, so read it after that. Once it falls,
+`code` is the calibrated code, and data may run a cycle later. Each lane has its own controller, so
+all can calibrate at once. After a change of rate, set the band and calibrate again.
 
 **Order.** The lanes of one side calibrate together, but calibrate the TX side (both dies' TX
 correctors, the forwarded clock lanes' included) before the RX side: an RX corrector takes the
@@ -1724,11 +1731,36 @@ clock with no flag, so with a gated forwarded clock use mode 1 on the RX lanes. 
 trainer PLL (`txDebugClkFromPsijPll`), the TX data debug lane runs on a clock no gate stops, and the
 flag does not follow it: use mode 2 there.
 
+**Calibration by software (mode 4).** The controller's own calibration (mode 1) is at least as
+fast and needs no bus traffic. Mode 4 is for what it does not do: measuring the comparator's
+offset, the filter's level at a chosen code, or the effect of another target.
+
+- **Enter.** Data stopped, the lane's clock running. Write the lane's word with mode 4, `codeIn`,
+  `rdacCodeIn`, `ovrSenseEn` 1, and `ovrCmpSwap` and `ovrCmpClk` 0. Two PHY test cycles later the
+  RDAC, the swap, the filter and the comparator's clock follow the word, and each later write a
+  cycle after it; the actuator takes `codeIn` as in mode 0.
+- **One decision.** Write the lane's bit to `UCIE_TX_DCC_CMP_PULSE` or `UCIE_RX_DCC_CMP_PULSE`;
+  one write can pulse many lanes. Then read the lane's status: with `cmpBusy` low, `cmpDec` holds
+  the decision of the last pulse before the read. `ovrCmpClk` set and then cleared, in two writes,
+  takes a decision too, with the comparator's clock high for as long as the bit is.
+- **Direction.** With the inputs straight (`ovrCmpSwap` 0), `cmpDec` high means that the filter,
+  and so the duty cycle, is above the reference; swapped, below.
+- **Waits.** Let the filter settle before a decision: the silicon controller waits about 100 PHY
+  test cycles after the filter connects, and about 15 after a step of one in the code or the RDAC
+  code, or a swap. Larger jumps need longer.
+- **Measurements.** With the code held, find where the decision flips over `rdacCodeIn` (a binary
+  search takes 7 decisions), straight (`r0`) and swapped (`r1`), each midway between the codes
+  either side. The filter is at `(127 - (r0 + r1) / 2) / 128` of the supply, free of the
+  comparator's offset, which is `(r0 - r1) / 2` RDAC steps.
+- **Leave.** For mode 1, 2 or 3, write `rdacCodeIn` back to the target with `mode`, as the
+  calibration takes it as its target. For mode 0, the RDAC keeps its last code.
+
 **Reset.** The UCIe reset resets each controller, through a synchronizer beside it, to code 0 with
 every switch on. Assert it only with no data running.
 
 `DccSpec` checks the public model against the corrector's model, `dcc.v`. Its calibration is a
-short search of its own, so its timing and result are not the silicon controller's.
+short search of its own, so its timing and result are not the silicon controller's; modes 0 and 4
+are exact.
 
 ---
 
@@ -1740,6 +1772,10 @@ through decoding, which narrows what they can be:
 
 - **Correctors:** the 162 switch enables come from one signed code. The pull-up and pull-down banks
   are thermometers and never both partly off. `cap_sel` comes from the band and never reads 10b.
+  The sensing path (`rdac_code`, `cmp_swap`, `sense_en`, `cmp_clk`) needs no override: mode 4
+  sets it and reads the decisions (section 6.9). The raw override drives those pins too, but
+  `cmpDec` takes `cmp_q` only while the controller's own `cmp_clk` is high, which the raw path does
+  not set.
 - **Clocking tile:**
   - one division setting feeds both `TxClkSel` and `TxClkQSel`, and the cell's "off" code is
     unreachable;

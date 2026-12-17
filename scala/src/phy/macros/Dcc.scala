@@ -12,7 +12,8 @@ import edu.berkeley.cs.uciedigital.phy.macros.clocking.RstSync
   * The cell has an actuator, two banks of switches that move the clock's duty
   * cycle, and a sensing path: a filter on the corrected clock, a 7-bit RDAC for
   * a reference, and a clocked comparator between the two. Its controller,
-  * `dcc_cal`, decodes a code into the switch enables and runs the calibration.
+  * `dcc_cal`, decodes a code into the switch enables and runs the calibration,
+  * or in mode 4 hands the sensing path to software.
   */
 object Dcc {
 
@@ -58,9 +59,9 @@ object Dcc {
   }
 }
 
-/** What a lane's controller does, its `mode`. */
+/** What a lane's controller does, its `mode`. Codes 5 to 7 act as 0. */
 object DccMode {
-  val Width = 2
+  val Width = 3
 
   /** The actuator takes `codeIn`, and nothing else runs. The reset mode. */
   val Bypass = 0
@@ -73,12 +74,38 @@ object DccMode {
 
   /** As [[Track]], but a tracking round runs only while `vin_gated` is low. */
   val TrackGated = 3
+
+  /** Calibration by software: as [[Bypass]], but the RDAC takes `rdacCodeIn`
+    * and the sensing path the `ovr*` fields, one cycle later. `cmpDec` holds
+    * the decision of the comparator's last pulse.
+    */
+  val Override = 4
 }
 
-/** One lane's controller settings. Entering mode 1, 2 or 3 from 0 starts a
-  * calibration, and mode 0 ends it. To calibrate again, go through mode 0.
+/** One lane's controller settings. Entering mode 1, 2 or 3 from 0 or 4 starts a
+  * calibration, and modes 0 and 4 end it. To calibrate again, go through mode 0
+  * or 4. The controller takes them all on one edge, so a word written at once
+  * acts at once: write `codeIn` and `rdacCodeIn` with `mode`.
+  *
+  * The fields added with mode 4 sit above `mode`, so the older ones keep their
+  * bits.
   */
 class DccCtlIO extends Bundle {
+
+  /** Mode 4: the comparator's clock. It decides as the clock rises. */
+  val ovrCmpClk = Bool()
+
+  /** Mode 4: swap the comparator's inputs. */
+  val ovrCmpSwap = Bool()
+
+  /** Mode 4: connect the sense filter. */
+  val ovrSenseEn = Bool()
+
+  /** Mode 4: the RDAC's code. Modes 1 to 3: the calibration's target, read at
+    * its start, `Dcc.RdacMid` for a 50% duty cycle. Give the target again with
+    * a move from mode 4 to mode 1, 2 or 3.
+    */
+  val rdacCodeIn = UInt(Dcc.RdacWidth.W)
 
   /** [[DccMode]]. */
   val mode = UInt(DccMode.Width.W)
@@ -97,9 +124,13 @@ class DccCtlIO extends Bundle {
 object DccCtlIO {
 
   /** Mode 0 at code 0, every switch on, in the 8 GHz band of the reset
-    * clocking.
+    * clocking, with the target at mid-scale and the sensing path off.
     */
   def bypass: DccCtlIO = (new DccCtlIO).Lit(
+    _.ovrCmpClk -> false.B,
+    _.ovrCmpSwap -> false.B,
+    _.ovrSenseEn -> false.B,
+    _.rdacCodeIn -> Dcc.RdacMid.U,
     _.mode -> DccMode.Bypass.U,
     _.band -> 2.U,
     _.codeIn -> 0.S(Dcc.CodeWidth.W)
@@ -110,6 +141,12 @@ object DccCtlIO {
   * clock the register block runs on, so it is read with no synchronizer.
   */
 class DccStatusIO extends Bundle {
+
+  /** The comparator's last decision, taken while its clock was high. With the
+    * inputs straight, high means the filter is above the reference. Added above
+    * the older fields, so they keep their bits.
+    */
+  val cmpDec = Bool()
 
   /** The calibration runs. */
   val calibrating = Bool()
@@ -132,9 +169,6 @@ class DccLaneIO extends Bundle {
     */
   val rst = Input(Bool())
   val ctl = Input(new DccCtlIO)
-
-  /** The RDAC code of a 50% duty cycle: `Dcc.RdacMid`. */
-  val target = Input(UInt(Dcc.RdacWidth.W))
 
   /** High while the lane's clock may be stopped. See [[DccVinGated]]. */
   val vinGated = Input(Bool())
@@ -210,8 +244,8 @@ trait DccCalImpl {
 
 object DccCalImpl {
 
-  /** The public functional model, `dcc_cal.v`, for simulation. Mode 0 is exact;
-    * a calibration is a short search of its own.
+  /** The public functional model, `dcc_cal.v`, for simulation. Modes 0 and 4
+    * are exact; a calibration is a short search of its own.
     */
   case object Model extends DccCalImpl {
     def resources(includeDefaultModels: Boolean) =
@@ -229,8 +263,11 @@ class DccCal(impl: DccCalImpl)(implicit includeDefaultModels: Boolean = false)
     val mode = Input(UInt(DccMode.Width.W))
     val code_in = Input(UInt(Dcc.CodeWidth.W))
     val band = Input(UInt(Dcc.BandWidth.W))
-    val target = Input(UInt(Dcc.RdacWidth.W))
+    val rdac_code_in = Input(UInt(Dcc.RdacWidth.W))
     val vin_gated = Input(Bool())
+    val ovr_sense_en = Input(Bool())
+    val ovr_cmp_swap = Input(Bool())
+    val ovr_cmp_clk = Input(Bool())
     val cmp_q = Input(Bool())
     val cmp_clk = Output(Bool())
     val en_n = Output(UInt(Dcc.PullDownSwitches.W))
@@ -245,6 +282,7 @@ class DccCal(impl: DccCalImpl)(implicit includeDefaultModels: Boolean = false)
     val code = Output(UInt(Dcc.CodeWidth.W))
     val calibrating = Output(Bool())
     val tracking = Output(Bool())
+    val cmp_dec = Output(Bool())
   })
 
   override val desiredName = "dcc_cal"
@@ -296,8 +334,11 @@ object DccCal {
     cal.io.mode := io.ctl.mode
     cal.io.code_in := io.ctl.codeIn.asUInt
     cal.io.band := io.ctl.band
-    cal.io.target := io.target
+    cal.io.rdac_code_in := io.ctl.rdacCodeIn
     cal.io.vin_gated := io.vinGated
+    cal.io.ovr_sense_en := io.ctl.ovrSenseEn
+    cal.io.ovr_cmp_swap := io.ctl.ovrCmpSwap
+    cal.io.ovr_cmp_clk := io.ctl.ovrCmpClk
     val r = raw.pins
     val rawPins: Map[String, Data] = Map(
       "en_n" -> r.en_n,
@@ -317,6 +358,7 @@ object DccCal {
         .asTypeOf(tile.elements(pin))
     }
     cal.io.cmp_q := tile.elements("cmp_q")
+    io.status.cmpDec := cal.io.cmp_dec
     io.status.calibrating := cal.io.calibrating
     io.status.tracking := cal.io.tracking
     io.status.code := cal.io.code.asSInt

@@ -6,37 +6,44 @@
 // As in the real controller:
 //   - Reset sets code 0, every switch on, the RDAC at 63, and the comparator and filter off.
 //   - Mode 0: `code` takes `code_in`, clamped to -79 to +83, one cycle of `clk` later. The enables
-//     take `code` and `band` one cycle after that. Nothing else runs.
-//   - `mode` goes through a flop. Entering mode 1, 2 or 3 from 0, or leaving reset in one, starts a
-//     calibration from `code_in`, with the RDAC at `target`. `calibrating` rises two cycles after
-//     `mode` leaves 0. Mode 0 ends the calibration at once. Other moves only choose what follows it.
+//     take `code` and `band` one cycle after that. The comparator stops, the filter disconnects, the
+//     inputs go straight, and the RDAC holds. Nothing else runs. Modes 5 to 7 act as 0.
+//   - Mode 4, override: as mode 0, but `rdac_code`, `cmp_swap`, `sense_en` and `cmp_clk` take
+//     `rdac_code_in`, `ovr_cmp_swap`, `ovr_sense_en` and `ovr_cmp_clk` one cycle later.
+//   - `mode` goes through a flop. Entering mode 1, 2 or 3 from 0 or 4, or leaving reset in one,
+//     starts a calibration from `code_in`, with the RDAC at `rdac_code_in`, the target. `calibrating`
+//     rises two cycles after `mode` leaves 0 or 4. Modes 0 and 4 end the calibration at once. Other
+//     moves only choose what follows it. A `cmp_clk` that mode 4 left high stays high into it.
 //   - `calibrating` falls on the edge where `code` takes the result. Mode 1 then holds the code
 //     with the comparator and filter off. Modes 2 and 3 track, with the filter on. A tracking
 //     round moves only the RDAC and the swap; the code moves by one at most, after the round.
 //   - Mode 3 runs no round while `vin_gated`, through two flops, is high, drops a round under way,
 //     and drops a code step not yet made.
-//   - `cmp_clk` runs at half the rate of `clk`. A flop takes `cmp_q` on the edge of `clk` where
-//     `cmp_clk` falls. With the inputs straight, a high `cmp_q` steps the value searched down;
-//     swapped, up.
+//   - `cmp_clk` runs at half the rate of `clk`. `cmp_dec` takes `cmp_q` on each edge of `clk` while
+//     `cmp_clk` is high, so it holds the decision of the last pulse once `cmp_clk` falls. With the
+//     inputs straight, a high decision steps the value searched down; swapped, up.
 //
 // Made up here, with no tie to the cell:
 //   - A search steps its value by one until a step reverses or it reaches the end of its range.
 //     There are no coarse steps and no averages.
 //   - The calibration searches the code twice, with the inputs straight and then swapped. It holds
 //     the mean of the two ends, the lower code on a tie, which cancels the comparator's offset.
-//   - A tracking round searches the RDAC from `target` the same two ways. If the mean of the two
-//     ends is more than half an RDAC step from `target`, the code moves by one towards it.
+//   - A tracking round searches the RDAC from the target the same two ways. If the mean of the two
+//     ends is more than half an RDAC step from the target, the code moves by one towards it.
 //   - Every interval is a few cycles. A step waits two comparator cycles after the last change to
 //     the code, the RDAC or the swap, so its decision sees the change.
 
 module dcc_cal (
     input             clk,
     input             rst_n,
-    input       [1:0] mode,
+    input       [2:0] mode,
     input       [7:0] code_in,
     input       [1:0] band,
-    input       [6:0] target,
+    input       [6:0] rdac_code_in,
     input             vin_gated,
+    input             ovr_sense_en,
+    input             ovr_cmp_swap,
+    input             ovr_cmp_clk,
     input             cmp_q,
     output reg        cmp_clk,
     output reg [82:0] en_n,
@@ -50,7 +57,8 @@ module dcc_cal (
     output reg        sense_en_b,
     output reg  [7:0] code,
     output reg        calibrating,
-    output reg        tracking
+    output reg        tracking,
+    output reg        cmp_dec
 );
 
     localparam signed [8:0] CODE_MIN = -9'sd79;
@@ -71,15 +79,14 @@ module dcc_cal (
     localparam [1:0] NONE = 2'd0, UP = 2'd1, DOWN = 2'd2;
 
     reg [2:0] state, state_n;
-    reg [1:0] mode_q;
+    reg [2:0] mode_q;
     reg [1:0] gated_sync;
-    reg       q_cmp;
     reg [7:0] cnt, cnt_n;
     // Whether the search has stepped yet, and whether its last step was down.
     reg       stepped, stepped_n, last_down, last_down_n;
     // Where the first of a pair of searches ended.
     reg [7:0] lock, lock_n;
-    // `target` at the start of the calibration.
+    // `rdac_code_in` at the start of the calibration.
     reg [6:0] mid, mid_n;
     reg [1:0] pending, pending_n;
     reg [7:0] code_n;
@@ -92,11 +99,12 @@ module dcc_cal (
                                  code_in_s < CODE_MIN ? CODE_MIN[7:0] : code_in;
 
     wire running = state == WARM || state == SEARCH || state == ROUND;
-    // A rising edge of `cmp_clk`. `q_cmp` holds the decision of the one before.
+    // A rising edge of `cmp_clk`. `cmp_dec` holds the decision of the one before.
     wire step = running && !cmp_clk;
-    wire gated = mode_q == 2'd3 && gated_sync[1];
+    wire gated = mode_q == 3'd3 && gated_sync[1];
+    wire override = mode_q == 3'd4;
     // A high decision with the inputs straight says the filter is above the reference.
-    wire down = q_cmp != cmp_swap;
+    wire down = cmp_dec != cmp_swap;
     // The value searched: the RDAC in a round, the code otherwise.
     wire on_rdac = state == ROUND;
     wire signed [8:0] val_s = on_rdac ? {2'b00, rdac_code} : code_s;
@@ -122,11 +130,11 @@ module dcc_cal (
         rdac_n = rdac_code;
         swap_n = cmp_swap;
         tracking_n = tracking;
-        if (mode_q == 2'd0) begin
+        if (mode_q == 3'd0 || override) begin
             state_n = BYPASS;
             code_n = code_in_clamped;
-            rdac_n = mid;
-            swap_n = 1'b0;
+            rdac_n = override ? rdac_code_in : rdac_code;
+            swap_n = override && ovr_cmp_swap;
             tracking_n = 1'b0;
             pending_n = NONE;
         end else begin
@@ -136,8 +144,8 @@ module dcc_cal (
                     cnt_n = 8'd0;
                     stepped_n = 1'b0;
                     code_n = code_in_clamped;
-                    mid_n = target;
-                    rdac_n = target;
+                    mid_n = rdac_code_in;
+                    rdac_n = rdac_code_in;
                     swap_n = 1'b0;
                 end
                 WARM: if (step) begin
@@ -148,7 +156,7 @@ module dcc_cal (
                     end
                 end
                 SEARCH, ROUND: begin
-                    if (state == ROUND && mode_q == 2'd1) begin
+                    if (state == ROUND && mode_q == 3'd1) begin
                         state_n = HOLD;
                         tracking_n = 1'b0;
                         rdac_n = mid;
@@ -177,7 +185,7 @@ module dcc_cal (
                                 swap_n = 1'b0;
                                 if (!on_rdac) begin
                                     code_n = mean_s[7:0];
-                                    if (mode_q == 2'd1) begin
+                                    if (mode_q == 3'd1) begin
                                         state_n = HOLD;
                                     end else begin
                                         state_n = WAIT;
@@ -196,13 +204,13 @@ module dcc_cal (
                         end
                     end
                 end
-                HOLD: if (mode_q != 2'd1) begin
+                HOLD: if (mode_q != 3'd1) begin
                     state_n = WAIT;
                     tracking_n = 1'b1;
                     cnt_n = 8'd0;
                 end
                 WAIT: begin
-                    if (mode_q == 2'd1) begin
+                    if (mode_q == 3'd1) begin
                         state_n = HOLD;
                         tracking_n = 1'b0;
                         pending_n = NONE;
@@ -228,12 +236,19 @@ module dcc_cal (
         end
     end
 
+    // The sensing path: from the inputs in mode 4; otherwise on while calibrating or tracking, with
+    // `cmp_clk` toggling while the comparator runs. It rises as the comparator starts, or stays high
+    // if mode 4 left it so.
+    wire running_n = state_n == WARM || state_n == SEARCH || state_n == ROUND;
+    wire sense_n = override ? ovr_sense_en : state_n != BYPASS && state_n != HOLD;
+    wire cmp_clk_n = override ? ovr_cmp_clk : running_n && !(running && cmp_clk);
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state <= BYPASS;
-            mode_q <= 2'd0;
+            mode_q <= 3'd0;
             gated_sync <= 2'b00;
-            q_cmp <= 1'b0;
+            cmp_dec <= 1'b0;
             cnt <= 8'd0;
             stepped <= 1'b0;
             last_down <= 1'b0;
@@ -250,9 +265,9 @@ module dcc_cal (
             calibrating <= 1'b0;
             tracking <= 1'b0;
         end else begin
-            mode_q <= mode;
+            mode_q <= mode > 3'd4 ? 3'd0 : mode;
             gated_sync <= {gated_sync[0], vin_gated};
-            if (cmp_clk) q_cmp <= cmp_q;
+            if (cmp_clk) cmp_dec <= cmp_q;
             state <= state_n;
             cnt <= cnt_n;
             stepped <= stepped_n;
@@ -264,9 +279,9 @@ module dcc_cal (
             rdac_code <= rdac_n;
             cmp_swap <= swap_n;
             cmp_swap_b <= !swap_n;
-            sense_en <= state_n != BYPASS && state_n != HOLD;
-            sense_en_b <= state_n == BYPASS || state_n == HOLD;
-            cmp_clk <= (state_n == WARM || state_n == SEARCH || state_n == ROUND) && !cmp_clk;
+            sense_en <= sense_n;
+            sense_en_b <= !sense_n;
+            cmp_clk <= cmp_clk_n;
             calibrating <= state_n == WARM || state_n == SEARCH;
             tracking <= tracking_n;
         end
