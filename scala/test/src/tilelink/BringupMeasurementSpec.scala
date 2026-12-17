@@ -899,15 +899,16 @@ endtask
 // Calibrates die A's TX correctors (every PHY TX lane, the forwarded clock
 // lanes' included), then die B's RX ones (data, valid, track and the P clock
 // lane): each lane's controller from mode 0 to mode 1 (calibrate, then hold),
-// waiting until none is calibrating. The band written is its reset value, 2
-// (the 8 GHz band, this test's), so only the mode changes with the clocks
-// running. Prints the codes the track lanes hold.
+// waiting until none is calibrating. The band and target written are their
+// reset values, 2 (the 8 GHz band, this test's) and mid-scale, so only the
+// mode changes with the clocks running. Prints the codes the track lanes hold.
 task automatic calibrate();
   reg [63:0] v;
   bit busy;
   for (int l = 0; l < ${numLanes + 4}; l++)
     `WRITE_UCIE(dieA.regDrv, `TX_DCC + l * `TX_DCC_WIDTH,
-                (`DCC_MODE_HOLD << `DCC_CTL_MODE_LSB) | (64'd2 << `DCC_CTL_BAND_LSB));
+                (`DCC_MODE_HOLD << `DCC_CTL_MODE_LSB) | (64'd2 << `DCC_CTL_BAND_LSB) |
+                (`DCC_RDAC_MID << `DCC_CTL_RDAC_CODE_IN_LSB));
   do begin
     #1000000;
     busy = 0;
@@ -918,7 +919,8 @@ task automatic calibrate();
   end while (busy);
   for (int l = 0; l < ${numLanes + 3}; l++)
     `WRITE_UCIE(dieB.regDrv, `RX_DCC + l * `RX_DCC_WIDTH,
-                (`DCC_MODE_HOLD << `DCC_CTL_MODE_LSB) | (64'd2 << `DCC_CTL_BAND_LSB));
+                (`DCC_MODE_HOLD << `DCC_CTL_MODE_LSB) | (64'd2 << `DCC_CTL_BAND_LSB) |
+                (`DCC_RDAC_MID << `DCC_CTL_RDAC_CODE_IN_LSB));
   do begin
     #1000000;
     busy = 0;

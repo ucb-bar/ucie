@@ -30,6 +30,7 @@ import edu.berkeley.cs.uciedigital.phytest.{
   TxTestState
 }
 import edu.berkeley.cs.uciedigital.phy.macros.{
+  Dcc,
   DccCtlIO,
   DccMode,
   DccStatusIO,
@@ -386,17 +387,39 @@ object Codegen {
     * from a word with only that field's lowest bit set, so a new field cannot
     * silently move one.
     */
-  private def dccCtlLsb(mode: Int, band: Int, codeIn: Int): BigInt =
+  private def dccCtlLsb(
+      ovrCmpClk: Boolean = false,
+      ovrCmpSwap: Boolean = false,
+      ovrSenseEn: Boolean = false,
+      rdacCodeIn: Int = 0,
+      mode: Int = 0,
+      band: Int = 0,
+      codeIn: Int = 0
+  ): BigInt =
     BigInt(
       (new DccCtlIO)
-        .Lit(_.mode -> mode.U, _.band -> band.U, _.codeIn -> codeIn.S(8.W))
+        .Lit(
+          _.ovrCmpClk -> ovrCmpClk.B,
+          _.ovrCmpSwap -> ovrCmpSwap.B,
+          _.ovrSenseEn -> ovrSenseEn.B,
+          _.rdacCodeIn -> rdacCodeIn.U,
+          _.mode -> mode.U,
+          _.band -> band.U,
+          _.codeIn -> codeIn.S(8.W)
+        )
         .litValue
         .lowestSetBit
     )
-  private def dccStatusLsb(cal: Boolean, track: Boolean, code: Int): BigInt =
+  private def dccStatusLsb(
+      cmpDec: Boolean = false,
+      cal: Boolean = false,
+      track: Boolean = false,
+      code: Int = 0
+  ): BigInt =
     BigInt(
       (new DccStatusIO)
         .Lit(
+          _.cmpDec -> cmpDec.B,
           _.calibrating -> cal.B,
           _.tracking -> track.B,
           _.code -> code.S(8.W)
@@ -404,12 +427,20 @@ object Codegen {
         .litValue
         .lowestSetBit
     )
-  val dccCtlModeLsb: BigInt = dccCtlLsb(1, 0, 0)
-  val dccCtlBandLsb: BigInt = dccCtlLsb(0, 1, 0)
-  val dccCtlCodeInLsb: BigInt = dccCtlLsb(0, 0, 1)
-  val dccStatusCalibratingLsb: BigInt = dccStatusLsb(true, false, 0)
-  val dccStatusTrackingLsb: BigInt = dccStatusLsb(false, true, 0)
-  val dccStatusCodeLsb: BigInt = dccStatusLsb(false, false, 1)
+  val dccCtlOvrCmpClkLsb: BigInt = dccCtlLsb(ovrCmpClk = true)
+  val dccCtlOvrCmpSwapLsb: BigInt = dccCtlLsb(ovrCmpSwap = true)
+  val dccCtlOvrSenseEnLsb: BigInt = dccCtlLsb(ovrSenseEn = true)
+  val dccCtlRdacCodeInLsb: BigInt = dccCtlLsb(rdacCodeIn = 1)
+  val dccCtlModeLsb: BigInt = dccCtlLsb(mode = 1)
+  val dccCtlBandLsb: BigInt = dccCtlLsb(band = 1)
+  val dccCtlCodeInLsb: BigInt = dccCtlLsb(codeIn = 1)
+
+  /** `cmpBusy`, which the register block puts above the controller's status. */
+  val dccStatusCmpBusyLsb: BigInt = BigInt((new DccStatusIO).getWidth)
+  val dccStatusCmpDecLsb: BigInt = dccStatusLsb(cmpDec = true)
+  val dccStatusCalibratingLsb: BigInt = dccStatusLsb(cal = true)
+  val dccStatusTrackingLsb: BigInt = dccStatusLsb(track = true)
+  val dccStatusCodeLsb: BigInt = dccStatusLsb(code = 1)
 
   /** The centred global delay on the quadrature clock in simulation, set with
     * [[digitalClkGateEdgeSel]]: the forwarded clock samples each UI half a UI
@@ -1189,10 +1220,19 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("dccModeHold", BigInt(DccMode.Hold)),
         ("dccModeTrack", BigInt(DccMode.Track)),
         ("dccModeTrackGated", BigInt(DccMode.TrackGated)),
+        ("dccModeOverride", BigInt(DccMode.Override)),
+        // `rdacCodeIn`'s mid-scale: the target for a 50% duty cycle.
+        ("dccRdacMid", BigInt(Dcc.RdacMid)),
+        ("dccCtlOvrCmpClkLsb", Codegen.dccCtlOvrCmpClkLsb),
+        ("dccCtlOvrCmpSwapLsb", Codegen.dccCtlOvrCmpSwapLsb),
+        ("dccCtlOvrSenseEnLsb", Codegen.dccCtlOvrSenseEnLsb),
+        ("dccCtlRdacCodeInLsb", Codegen.dccCtlRdacCodeInLsb),
         ("dccCtlModeLsb", Codegen.dccCtlModeLsb),
         ("dccCtlBandLsb", Codegen.dccCtlBandLsb),
         ("dccCtlCodeInLsb", Codegen.dccCtlCodeInLsb),
         // `txDccStatus_N`/`rxDccStatus_N`: where each field starts.
+        ("dccStatusCmpBusyLsb", Codegen.dccStatusCmpBusyLsb),
+        ("dccStatusCmpDecLsb", Codegen.dccStatusCmpDecLsb),
         ("dccStatusCalibratingLsb", Codegen.dccStatusCalibratingLsb),
         ("dccStatusTrackingLsb", Codegen.dccStatusTrackingLsb),
         ("dccStatusCodeLsb", Codegen.dccStatusCodeLsb)
