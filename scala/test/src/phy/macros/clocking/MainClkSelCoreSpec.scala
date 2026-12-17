@@ -287,8 +287,13 @@ class MainClkSelCoreBadS2DHarness extends MainClkSelCoreHarnessBase(false)
 // `main_clk_sel_core` on the 12 GHz PLL model, as in `ClockingTile`: the PLL
 // locks from its reset settings, then the main clock (`mainClkSel` 0) is
 // divided /1, /2 and /4 on both outputs. Each must run at 12, 6 and 3 GHz,
-// 0.1 % (the PLL's bang-bang dither averaged over 1 us), with 50 +/- 5 % duty.
-class MainClkSelCorePll12Bench extends ExtModule {
+// 0.1 % (the PLL's bang-bang dither averaged over 1 us), with 50 +/- `dutyTol`
+// duty, whatever the PLL's own duty (`pllDuty`): the duty-cycle corrector
+// restores it at /1, the dividers at /2 and /4.
+class MainClkSelCorePll12Bench(pllDuty: Double, dutyTol: Double)
+    extends ExtModule {
+  override val desiredName =
+    s"MainClkSelCorePll12Bench_d${(pllDuty * 1000).round}"
   val s = ClockingTile.pll12Settings
   val clk_ref = IO(Output(Clock()))
   val pll_reset = IO(Output(Bool()))
@@ -299,9 +304,9 @@ class MainClkSelCorePll12Bench extends ExtModule {
   val TxClkQ = IO(Input(Clock()))
 
   setInline(
-    "MainClkSelCorePll12Bench.sv",
+    s"$desiredName.sv",
     s"""
-      module MainClkSelCorePll12Bench(
+      module $desiredName(
         output reg clk_ref,
         output reg pll_reset,
         output reg [8:0] Dbias,
@@ -313,6 +318,7 @@ class MainClkSelCorePll12Bench extends ExtModule {
         timeunit 1ps;
         timeprecision 1fs;
         localparam real F_MAIN_MHZ = 12000.0;
+        localparam real DUTY_TOL = ${dutyTol};
         assign mainClkSel = 2'd0;
 
         initial clk_ref = 1'b0;
@@ -342,7 +348,8 @@ class MainClkSelCorePll12Bench extends ExtModule {
                     div, f_d, 100.0 * duty_d, f_q, 100.0 * duty_q);
           if (f_d < 0.999 * f_exp || f_d > 1.001 * f_exp || f_q < 0.999 * f_exp || f_q > 1.001 * f_exp)
             $$fatal(1, "/%0d: expected %.1f MHz", div, f_exp);
-          if (duty_d < 0.45 || duty_d > 0.55 || duty_q < 0.45 || duty_q > 0.55)
+          if (duty_d < 0.5 - DUTY_TOL || duty_d > 0.5 + DUTY_TOL ||
+              duty_q < 0.5 - DUTY_TOL || duty_q > 0.5 + DUTY_TOL)
             $$fatal(1, "/%0d: duty cycle off 50 %%", div);
         endtask
 
@@ -366,12 +373,15 @@ class MainClkSelCorePll12Bench extends ExtModule {
   )
 }
 
-class MainClkSelCorePll12Harness extends RawModule {
+abstract class MainClkSelCorePll12HarnessBase(pllDuty: Double, dutyTol: Double)
+    extends RawModule {
   implicit val includeDefaultModels: Boolean = true
   val s = ClockingTile.pll12Settings
-  val pll = Module(new Pll12g)
+  val pll = Module(
+    new Pll12g(Map("DUTY" -> chisel3.experimental.DoubleParam(pllDuty)))
+  )
   val dut = Module(new MainClkSelCore)
-  val bench = Module(new MainClkSelCorePll12Bench)
+  val bench = Module(new MainClkSelCorePll12Bench(pllDuty, dutyTol))
   pll.io.clk_ref := bench.clk_ref
   pll.io.reset := bench.pll_reset
   pll.io.auto_en := s.autoEn.B
@@ -396,6 +406,13 @@ class MainClkSelCorePll12Harness extends RawModule {
   bench.TxClkQ := dut.io.TxClkQ
 }
 
+// A 50 % PLL, and one at 42 %, whose /1 output the corrector must bring back
+// to within 1.5 % of 50.
+class MainClkSelCorePll12Harness
+    extends MainClkSelCorePll12HarnessBase(0.5, 0.05)
+class MainClkSelCorePll12SkewedHarness
+    extends MainClkSelCorePll12HarnessBase(0.42, 0.015)
+
 class MainClkSelCoreSpec extends AnyFunSpec {
   implicit val p: Parameters = Parameters.empty
 
@@ -417,6 +434,16 @@ class MainClkSelCoreSpec extends AnyFunSpec {
         new MainClkSelCorePll12Harness,
         Utils.writeVerilatorSimScript,
         Utils.buildRoot / "MainClkSelCore_pll12_divide"
+      )
+    }
+
+    it(
+      "should restore a 42 % duty 12 GHz PLL clock to 50 % at /1 using Verilator"
+    ) {
+      Utils.simulate(
+        new MainClkSelCorePll12SkewedHarness,
+        Utils.writeVerilatorSimScript,
+        Utils.buildRoot / "MainClkSelCore_pll12_duty42"
       )
     }
 

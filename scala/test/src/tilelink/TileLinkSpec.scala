@@ -1074,12 +1074,11 @@ endtask
   /** Clocks off the PLLs, checked against the PLLs themselves.
     *
     * The PLL models are bang-bang loops: each takes microseconds to settle once
-    * enabled and dithers around lock, and PLL12 cannot reach 12 GHz from the
-    * 100 MHz reference (its fine range is about 12.36-12.64 GHz; see
-    * `PllSpec`). The tile ties both lock outputs high, so nothing in the design
-    * says when a loop has settled. So `wait_pll_settle` waits for the loops,
-    * and a clock off a PLL is checked against that PLL's edges counted over the
-    * same window, which is exact whatever rate the PLL settles at.
+    * enabled (PLL12 25-45 us) and dithers around lock (see `PllSpec`). The tile
+    * ties both lock outputs high, so nothing in the design says when a loop has
+    * settled. So `wait_pll_settle` waits for the loops, and a clock off a PLL
+    * is checked against that PLL's edges counted over the same window, which is
+    * exact whatever rate the PLL settles at.
     */
   lazy val pllRates: String = """
 `ifndef CLOCKING_TILE

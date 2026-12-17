@@ -3,6 +3,7 @@ module pll12g_top #(
   parameter real F_SCALE = 1.0,      // scales the whole tuning table
   parameter integer DBIAS_MIN = 82,  // below this the DCO does not start
   parameter real BBPD_RST_PS = 20.0, // PFD reset pulse
+  parameter real DUTY = 0.5,           // clk_out high time / period
   parameter integer PN_EN = 0,          // 1 = DCO phase noise on
   parameter real PN_WHITE_DBC = -113.0, // dBc/Hz at 100 MHz (1/f^2)
   parameter real PN_FLICKER_DBC = -6.0, // dBc/Hz at 10 kHz (1/f^3)
@@ -42,7 +43,7 @@ module pll12g_top #(
   pll12g_dsm1_dither u_dsm (
     .clk(clk_dsm), .rst(reset), .din(code_frac), .din_clk(clk_ref_dig), .dout(dsm_enable));
 
-  pll12g_dco #(.F_SCALE(F_SCALE), .DBIAS_MIN(DBIAS_MIN),
+  pll12g_dco #(.DUTY(DUTY), .F_SCALE(F_SCALE), .DBIAS_MIN(DBIAS_MIN),
               .PN_EN(PN_EN), .PN_WHITE_DBC(PN_WHITE_DBC),
               .PN_FLICKER_DBC(PN_FLICKER_DBC), .PN_SEED(PN_SEED)) u_dco (
     .Dbias(Dbias), .code(code_int),
@@ -252,6 +253,7 @@ endmodule
 module pll12g_dco #(
   parameter real F_SCALE = 1.0,
   parameter integer DBIAS_MIN = 82,
+  parameter real DUTY = 0.5,
   parameter integer PN_EN = 0,
   parameter real PN_WHITE_DBC = -113.0,
   parameter real PN_FLICKER_DBC = -6.0,
@@ -357,6 +359,8 @@ module pll12g_dco #(
                          * ($itor(code) + $itor(dsm_enable)) / 143.0);
       if (f_mhz < 500.0) f_mhz = 500.0;
       half_ps = 5.0e5 / f_mhz;
+      // This interval ends the high phase if clk_out is high, else the low one.
+      half_ps = half_ps * 2.0 * (clk_out ? DUTY : 1.0 - DUTY);
       if (PN_EN != 0) begin
         if (!clk_out) flicker_step();  // once per period
         half_ps = half_ps / (1.0 + y_fl) + sig_half_ps * gauss();
