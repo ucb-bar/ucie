@@ -9,6 +9,7 @@ import chisel3.util._
 import edu.berkeley.cs.uciedigital.common._
 import edu.berkeley.cs.uciedigital.logphy.{
   LogPhyTrainerParams,
+  MainbandClockWaveform,
   TxClockPhase,
   TrainingTestType
 }
@@ -96,6 +97,29 @@ class PhyVendorRegBlock(
     // The spec leaves this to the implementation, so it is a vendor row
     vOut.remoteRxTerminated := remoteTerm.reg.asBool
 
+    // The spec's postamble is a minimum. A partner Receiver that needs more
+    // to hand on a burst's last word gets it here, for strobe mode in
+    // Active and in the training that follows the clock mode. Sticky, as
+    // policy.
+    val postambleWidth = MainbandClockWaveform.postambleWordsWidth
+    val remotePostamble = f.RWS(
+      postambleWidth,
+      0,
+      "remote_rx_postamble_words",
+      "LINK_INTEGRATION Forwarded clock postamble our Transmitter sends after each burst in strobe mode, in Active and in MBTRAIN from VALTRAINCENTER through LINKSPEED, in whole mainband words (serializer ratio UI each); 0 for the spec's 16 UI (32 UI at quarter rate)"
+    )
+    vOut.remoteRxPostambleWords := remotePostamble.reg
+
+    // The spec alternates a strobe-mode park between high and low. A
+    // fallback in case a high park misbehaves: park low in every gap.
+    val parkLow = f.RWS(
+      1,
+      0,
+      "tx_clk_park_low",
+      "LINK_INTEGRATION 1: our Transmitter parks the forwarded clock low in every clock-gated gap in Active instead of alternating high and low (not per the spec; a fallback); 0: alternate, per the spec"
+    )
+    vOut.txClkParkLow := parkLow.reg.asBool
+
     // This die's Rx termination at each rate, bit i for SpeedMode code i
     // (Table 9-8 order, 4 GT/s in bit 0). The PHY terminates at the
     // operating rate when its bit and PHY Control's Rx Terminated Control
@@ -115,7 +139,12 @@ class PhyVendorRegBlock(
     Seq(
       0x38 -> Seq(
         remoteTerm.field,
-        f.RsvdP(31, "link_integration_rsvd_31_1")
+        remotePostamble.field,
+        parkLow.field,
+        f.RsvdP(
+          30 - postambleWidth,
+          s"link_integration_rsvd_31_${postambleWidth + 2}"
+        )
       ),
       0x3c -> Seq(
         termAtRate.field,

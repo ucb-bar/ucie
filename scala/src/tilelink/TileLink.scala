@@ -193,14 +193,18 @@ class UcieTL(
           edu.berkeley.cs.uciedigital.common.SpeedMode.gtsPerCode
             .map(_ -> true)
             .toMap,
-        // This receiver asks its partner for a free-running forwarded clock
-        // in ACTIVE (MBINIT.PARAM clock mode). In strobe mode the
-        // controller's TX parks the clock 16 UI after each burst, the
-        // spec's minimum, but the RX tile hands a word over only 31 UI after
-        // it ends, and everything after it, the aligner through the
-        // adapter, runs on the same divided clock. A parked clock would
-        // leave each burst's tail in that pipeline until the next burst,
-        // so a TileLink request waiting for its own response never gets it.
+        // Out of reset this receiver asks its partner for a free-running
+        // forwarded clock in ACTIVE (MBINIT.PARAM clock mode). In strobe mode
+        // a TX parks the clock 16 UI after each burst, the spec's minimum,
+        // but the RX tile hands a word over only 31 UI after it ends, and
+        // everything after it, the aligner through the adapter, runs on the
+        // same divided clock. A parked clock would leave each burst's tail
+        // in that pipeline until the next burst, so a TileLink request
+        // waiting for its own response never gets it. The spec's high park
+        // also adds two edges, which move this RX's words 2 UI. Software
+        // that knows its partner sends a longer postamble, which keeps the
+        // edges (`remote_rx_postamble_words`), rewrites this field to allow
+        // strobe (`set_strobe_in_active`).
         rxClockModeSupport = 0x2
       )
     )

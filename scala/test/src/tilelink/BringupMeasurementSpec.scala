@@ -95,6 +95,9 @@ object BringupRate {
 /** Per-die steps the bring-up measurements share. */
 object BringupMeasurementDriver {
 
+  /** The channel's transport delay on every bump, in ps. */
+  val channelDelayPs: Double = 40.0
+
   def dieItems: String = """
 // PhyTest's lanes the measurements score: the data lanes, valid and track.
 localparam int SCORED_LANES = `TRACK_LANE + 1;
@@ -552,6 +555,51 @@ case class BathtubJitter(dataPs: Double, clkPs: Double) {
   def relPs: Double = math.sqrt(dataPs * dataPs + clkPs * clkPs)
 }
 
+/** A divided rate's stitched phase axis. The global delay line spans less than
+  * a UI, so the sweep steps the coarse phase as well. Segment s is coarse code
+  * `code(s)`, which puts the forwarded clock s half main clock periods
+  * (`stepPs`) later than code 0, swept over every global delay tap: its points
+  * sit at s * stepPs + taps * tapPs. The segments cover a UI, each overlapping
+  * the next and the last overlapping the first a UI on. The eye repeats every
+  * UI, so positions are taken modulo the UI.
+  *
+  * Changing the code's low bit can slip the quadrature clock a main clock
+  * period: whole UI at /2, which moves nothing, but half a UI at /4. The sweep
+  * visits the even codes, then the odd (`phase_sweep_code`), so the odd
+  * segments move together, by none or half a UI (`slip` 0 or 1 main clock
+  * period), and their overlaps with the even ones say which.
+  */
+case class StitchedSweep(r: BringupRate) {
+  require(r.div != 0, "undivided, the global delay line alone spans a UI")
+  val codes: Int = 2 << r.div
+  val stepPs: Double = r.coarseStepPs
+  val mainPs: Double = 2 * stepPs
+  val linePs: Double = 63 * BringupRate.tapPs
+
+  /** The fewest segments that cover a UI with at least 16 ps (10 taps) to spare
+    * where the last meets the first.
+    */
+  val segments: Int =
+    Iterator.from(2).find(m => (m - 1) * stepPs + linePs >= r.uiPs + 16.0).get
+  def code(s: Int): Int = (codes - s) % codes
+  def segment(c: Int): Int = (codes - c) % codes
+
+  /** The odd segments' placements the overlaps can tell apart: as computed and
+    * a main clock period on at /4; at /2 the two are the same.
+    */
+  val slips: Int = if (r.div == 2) 2 else 1
+  def fold(x: Double): Double = x - math.floor(x / r.uiPs) * r.uiPs
+  def dist(a: Double, b: Double): Double = {
+    val d = fold(a - b)
+    math.min(d, r.uiPs - d)
+  }
+  def posPs(s: Int, t: Int, slip: Int): Double =
+    fold(
+      s * stepPs + t * BringupRate.tapPs + (if (s % 2 == 1) slip * mainPs
+                                            else 0.0)
+    )
+}
+
 /** The double-sided timing bathtub, per lane and per direction, as bring-up
   * software measures it with PhyTest: random jitter on both channels; pass 1
   * runs `pass1Packets` packets at every global delay tap (undivided rates,
@@ -689,6 +737,260 @@ task automatic point(input int ta, input int tb, input int n, input int pass);
 endtask
 """
   )
+}
+
+/** The bathtub at a divided rate, where the global delay line spans less than a
+  * UI, so the axis is stitched from coarse phase segments ([[StitchedSweep]])
+  * with the channel's jitter on, as bring-up software measures it. Each
+  * segment, in `phase_sweep_code` order (even codes, then odd), gets pass 1,
+  * `pass1Packets` at every tap, then pass 2 in the same visit, `pass2Packets`
+  * more at every tap within 4 of an error, so the code's low bit changes once
+  * in the whole sweep. The odd segments' placement comes next, from the
+  * overlaps, then the centre: among the odd codes (the codes set last, so no
+  * further slip), the point farthest from every error, where pass 3 runs
+  * `centrePackets`. Tags: 100000 (scored at B, A's phase) or 200000 (at A),
+  * plus 10000 per pass, 100 x code, and taps. [[Bathtub]] reads the counts.
+  */
+class StitchedBathtubTestDriver(
+    r: BringupRate,
+    j: BathtubJitter,
+    pass1Packets: Int = 64,
+    pass2Packets: Int = 1024,
+    centrePackets: Int = StitchedBathtubTestDriver.centrePackets
+) extends TwoDieTestDriver {
+  private val g = StitchedSweep(r)
+  override def desiredName: String = s"Bathtub_${r.name}"
+  override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
+  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def timeoutCycles: Int = StitchedBathtubTestDriver.timeoutCycles
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : bathtub
+  int c, s, na, nb, ca, ta, cb, tb;
+  int la[64], lb[64];
+  longint eab, eba;
+  real ya, yb, da, db;
+
+  $$display("== stitched bathtub at ${r.name}: UI %0.2f ps, coarse step %0.2f ps, global delay line %0.1f ps; %0d segments; jitter %0.2f ps rms on the data lanes, %0.2f on the forwarded clock (%0.2f relative)",
+            ${r.uiPs}, ${g.stepPs}, ${g.linePs}, ST_NS, ${j.dataPs}, ${j.clkPs}, ${j.relPs});
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(${r.src}, ${r.div});
+    dieB.bm_set_rate(${r.src}, ${r.div});
+  join
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = ${j.dataPs};
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = ${j.clkPs};
+  TwoDieSimTop.harness.channelBtoA.data_rj_ps = ${j.dataPs};
+  TwoDieSimTop.harness.channelBtoA.clk_rj_ps = ${j.clkPs};
+
+  for (int v = 0; v < ST_NS; v++) begin
+    c = dieA.phase_sweep_code(v, ST_NS, ${r.div});
+    s = (ST_NC - c) % ST_NC;
+    // Pass 1: every tap
+    for (int t = 0; t < 64; t++) begin
+      st_point(c, t, c, t, ${pass1Packets}, 0, 1'b1, 1'b1, eab, eba);
+      st_e1[0][s][t] = eab;
+      st_e1[1][s][t] = eba;
+    end
+    // Pass 2, before the code changes: the taps near an error, each way
+    st_near(0, s, la, na);
+    st_near(1, s, lb, nb);
+    $$display("  code %0d (segment %0d, %0.1f ps on): %0d taps near errors A->B, %0d B->A",
+              c, s, s * ST_STEP, na, nb);
+    for (int k = 0; k < na || k < nb; k++) begin
+      st_point(c, k < na ? la[k] : 0, c, k < nb ? lb[k] : 0, ${pass2Packets}, 10000,
+               k < na, k < nb, eab, eba);
+      if (k < na) st_e2[0][s][la[k]] += eab;
+      if (k < nb) st_e2[1][s][lb[k]] += eba;
+    end
+  end
+
+  st_stitch(0, "A->B", "AtoB");
+  st_stitch(1, "B->A", "BtoA");
+  st_centre(0, ca, ta, ya, da);
+  st_centre(1, cb, tb, yb, db);
+  $$display("  centre: A->B code %0d taps %0d at %0.1f ps, %0.1f ps from the nearest error; B->A code %0d taps %0d at %0.1f ps, %0.1f ps",
+            ca, ta, ya, da, cb, tb, yb, db);
+  $$display("centre_decision AtoB %0d %0d", ca, ta);
+  $$display("centre_decision BtoA %0d %0d", cb, tb);
+
+  // Pass 3: the centre, long
+  st_point(ca, ta, cb, tb, ${centrePackets}, 20000, 1'b1, 1'b1, eab, eba);
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = s"""
+// The stitched axis (StitchedSweep): segment s is coarse code
+// (ST_NC - s) mod ST_NC, s coarse steps of lag on from code 0.
+localparam int ST_NS = ${g.segments};
+localparam int ST_NC = ${g.codes};
+localparam real ST_STEP = ${g.stepPs};
+localparam real ST_TAP = ${BringupRate.tapPs};
+localparam real ST_UI = ${r.uiPs};
+// The odd segments' placements the overlaps tell apart: 2 at /4, 1 at /2.
+localparam int ST_SLIPS = ${g.slips};
+
+// Per direction (0 A->B, scored at B; 1 B->A, at A), segment and tap: the
+// errors over the data lanes and valid, each lane the least of its framings,
+// in pass 1 and in pass 2.
+int st_e1[2][ST_NS][64];
+int st_e2[2][ST_NS][64] = '{default: 0};
+// The odd segments' offset found, in main clock periods, and whether the
+// overlaps told it.
+int st_slip[2];
+bit st_known[2];
+
+function automatic real st_fold(input real x);
+  return x - $$floor(x / ST_UI) * ST_UI;
+endfunction
+
+function automatic real st_dist(input real a, input real b);
+  real d;
+  d = st_fold(a - b);
+  return d > ST_UI / 2.0 ? ST_UI - d : d;
+endfunction
+
+// A point's position modulo the UI, the odd segments moved `slip` main clock
+// periods.
+function automatic real st_pos(input int s, input int t, input int slip);
+  return st_fold(s * ST_STEP + t * ST_TAP + (s % 2) * slip * 2.0 * ST_STEP);
+endfunction
+
+// One point: A's forwarded clock at (ca, ta), scored at B, and B's at (cb,
+// tb), scored at A, `n` packets each way; each scoring die that `rep` says
+// prints its counts and returns its error total.
+task automatic st_point(input int ca, input int ta, input int cb, input int tb,
+                        input int n, input int pass, input bit rep_ab, input bit rep_ba,
+                        output longint eab, output longint eba);
+  eab = 0;
+  eba = 0;
+  fork
+    dieA.set_tx_phase_and_delay(ca, ta);
+    dieB.set_tx_phase_and_delay(cb, tb);
+  join
+  fork
+    dieA.rx_arm_lfsr(n);
+    dieB.rx_arm_lfsr(n);
+  join
+  fork
+    dieA.tx_send_lfsr(n);
+    dieB.tx_send_lfsr(n);
+  join
+  fork
+    dieA.rx_wait_run(n);
+    dieB.rx_wait_run(n);
+  join
+  fork
+    if (rep_ab) begin
+      dieB.rx_report_errors(100000 + pass + 100 * ca + ta);
+      dieB.bm_min_errors(n, eab);
+    end
+    if (rep_ba) begin
+      dieA.rx_report_errors(200000 + pass + 100 * cb + tb);
+      dieA.bm_min_errors(n, eba);
+    end
+  join
+endtask
+
+// The taps of segment `s` within 4 of an error in pass 1, direction `d`.
+task automatic st_near(input int d, input int s, output int list[64], output int n);
+  n = 0;
+  for (int t = 0; t < 64; t++) begin
+    bit near;
+    near = 0;
+    for (int u = t - 4; u <= t + 4; u++)
+      if (u >= 0 && u < 64 && st_e1[d][s][u] > 0) near = 1;
+    if (near) begin
+      list[n] = t;
+      n++;
+    end
+  end
+endtask
+
+// The odd segments' placement, direction `d`: every even point paired with
+// the odd point within half a tap of it, the odd segments as computed and a
+// main clock period on (half a UI at /4). Placed right, a pair reads alike;
+// placed wrong, a transition one sees falls where the other reads clean.
+// `apart` is the pairs' count differences over their sum.
+task automatic st_stitch(input int d, input string dir, input string key);
+  longint dif[2], sum[2];
+  real apart[2];
+  int best;
+  string verdict;
+  for (int k = 0; k < ST_SLIPS; k++) begin
+    dif[k] = 0;
+    sum[k] = 0;
+    for (int a = 0; a < ST_NS; a += 2)
+      for (int b = 1; b < ST_NS; b += 2)
+        for (int ta = 0; ta < 64; ta++)
+          for (int tb = 0; tb < 64; tb++)
+            if (st_dist(st_pos(a, ta, k), st_pos(b, tb, k)) < ST_TAP / 2.0) begin
+              dif[k] += st_e1[d][a][ta] > st_e1[d][b][tb] ? st_e1[d][a][ta] - st_e1[d][b][tb]
+                                                          : st_e1[d][b][tb] - st_e1[d][a][ta];
+              sum[k] += st_e1[d][a][ta] + st_e1[d][b][tb];
+            end
+    apart[k] = sum[k] > 0 ? real'(dif[k]) / sum[k] : 1.0;
+  end
+  best = ST_SLIPS > 1 && apart[1] < apart[0] ? 1 : 0;
+  st_slip[d] = best;
+  // Told: errors in the overlaps, the pairs alike placed this way, and
+  // (at /4) apart placed the other.
+  st_known[d] = sum[best] >= 32 && apart[best] < 0.5 &&
+                (ST_SLIPS == 1 || apart[1 - best] > 0.5);
+  if (!st_known[d]) verdict = "no transition in an overlap: both placements kept";
+  else if (ST_SLIPS == 1) verdict = "a main clock period is whole UI here";
+  else if (best == 1) verdict = "the odd codes slipped half a UI: placed a main clock period on";
+  else verdict = "placed as computed";
+  if (ST_SLIPS == 1)
+    $$display("  stitch %s: overlaps of even and odd codes as computed: %0d errors, %0.0f %% apart: %s",
+              dir, sum[0], 100.0 * apart[0], verdict);
+  else
+    $$display("  stitch %s: overlaps of even and odd codes as computed: %0d errors, %0.0f %% apart; odd codes a main clock period on: %0d, %0.0f %% apart: %s",
+              dir, sum[0], 100.0 * apart[0], sum[1], 100.0 * apart[1], verdict);
+  $$display("stitch_decision %s %0d %0d", key, best, st_known[d]);
+endtask
+
+// The centre, direction `d`: among the odd segments' points, the one farthest
+// from every point with an error, under the placement found (under both, if
+// the overlaps did not tell).
+task automatic st_centre(input int d, output int c, output int t, output real y,
+                         output real best);
+  real dmin, dd;
+  best = -1.0;
+  for (int b = 1; b < ST_NS; b += 2)
+    for (int tb = 0; tb < 64; tb++) begin
+      dmin = ST_UI;
+      for (int k = 0; k < ST_SLIPS; k++) begin
+        if (st_known[d] && k != st_slip[d]) continue;
+        for (int s = 0; s < ST_NS; s++)
+          for (int u = 0; u < 64; u++)
+            if (st_e1[d][s][u] > 0 || st_e2[d][s][u] > 0) begin
+              dd = st_dist(st_pos(b, tb, k), st_pos(s, u, k));
+              if (dd < dmin) dmin = dd;
+            end
+      end
+      if (dmin > best) begin
+        best = dmin;
+        c = (ST_NC - b) % ST_NC;
+        t = tb;
+        y = st_pos(b, tb, st_slip[d]);
+      end
+    end
+  if (best >= ST_UI / 2.0) $$fatal(1, "no transition found: every point is clean");
+endtask
+"""
+  )
+}
+
+object StitchedBathtubTestDriver {
+  val timeoutCycles: Int = 8000000
+  val centrePackets: Int = 4096
 }
 
 /** The track lane with today's hardware: the partner sends a clock on track
@@ -1042,11 +1344,16 @@ object DutyCycle {
   *     anything else is checked. The screen must flag that lane alone, as
   *     slipped or misstarted, clean auto-seeded; `reset_dividers` on both dies,
   *     with the link's clocks stopped, must clear it.
-  *   - A flaky valid lane: glitches shorter than a UI on die B's received valid
-  *     throughout the runs. At the reset `rxValidStartThreshold` (1, the first
-  *     set bit) the screen must fail (it did: an auto-seeded run scored none of
-  *     its packets, for a reason not established); at 4, the valid waveform's
-  *     first run, every lane must screen clean.
+  *   - A flaky valid lane: glitches shorter than a UI on die B's valid while it
+  *     is idle and the RX waits for a run. Each covers one of the valid
+  *     sampler's samples with margin, so it reads as one set UI. (One nearer a
+  *     sample resolves either way on silicon and is x in the model, and an x
+  *     start bit stops the RX here: no packets.) At the reset
+  *     `rxValidStartThreshold` (1, the first set bit) the RX starts on a
+  *     glitch, before die A sends, so both runs score idle words and every lane
+  *     must screen broken. At 4, the valid waveform's first run, every lane
+  *     must screen clean. The glitches stop while A sends: one on that first
+  *     run, or on the UI before it, would still frame the run wrong.
   *   - A dead valid lane: die B's received valid held low. No run frames (no
   *     packet arrives); software moves the framing waveform onto a data lane
   *     (`txValidLaneSel`, `rxValidLaneSel`), and every other data lane screens
@@ -1066,6 +1373,18 @@ class MisstartTestDriver(
   private val numLanes = UcieTLParams().numLanes
   private val rxValid = "TwoDieSimTop.harness.channelAtoB.rxValid"
   private val faultValid = "TwoDieSimTop.harness.channelAtoB.faultValid"
+  // Die B's valid sampler clock: each edge takes one UI.
+  private val validClk =
+    s"TwoDieSimTop.harness.dieB_ucieTL.phy.${DataSampleCheck.validTile}.clk"
+  // A glitch: shorter than a UI, and on the pad from `sampleFloorPs` and a
+  // picosecond before a sample to as long after it. It is forced at the
+  // channel's input `glitchLeadPs` after a sampler clock edge, so it reaches
+  // the pad centred on the sample a clock period later.
+  private val glitchPs = 2 * (sampleFloorPs + 1.0)
+  private val glitchLeadPs =
+    2 * r.uiPs - BringupMeasurementDriver.channelDelayPs - glitchPs / 2
+  require(glitchPs < r.uiPs && r.uiPs - glitchPs / 2 >= sampleFloorPs)
+  require(glitchLeadPs >= 0.0)
 
   setStimulus(
     desiredName,
@@ -1115,23 +1434,35 @@ begin : misstart
   screen("after reset_dividers", -1, bad, lane, cls);
   if (bad != 0) $$fatal(1, "%0d lanes still fail the screen after reset_dividers", bad);
 
-  // 3. A flaky valid lane: sub-UI glitches throughout
-  // Through the channel's valid fault, so each glitch ends with valid as sent
+  // 3. A flaky valid lane: sub-UI glitches on idle valid while B waits for a
+  // run (`glitch_idle`, set in `run`). Through the channel's valid fault, so
+  // each glitch ends with valid as sent. 25 UI apart (a glitch spans the edge
+  // after the one that times it), so they visit every UI of a word on both
+  // samplers. The sampling check, on again, holds them clear of every sample
+  // but the one each covers.
+  data_sampling_hold = 1'b0;
+  glitching = 1;
   fork : glitches
     forever begin
-      #997;
-      force $faultValid = 1'b1;
-      #23;
-      release $faultValid;
+      repeat (24) @($validClk);
+      if (glitch_idle) begin
+        #($glitchLeadPs);
+        force $faultValid = 1'b1;
+        #($glitchPs);
+        release $faultValid;
+      end
     end
   join_none
   screen("glitching valid, threshold 1", -1, bad, lane, cls);
-  if (bad == 0) $$fatal(1, "sub-UI glitches on valid left the screen clean at a start threshold of 1");
+  if (bad != $numLanes || cls != `SCREEN_BROKEN)
+    $$fatal(1, "with glitches on idle valid at a start threshold of 1, %0d lanes (last class %0d) fail the screen, not every lane as broken", bad, cls);
   `WRITE_UCIE(dieB.regDrv, `RX_VALID_START_THRESHOLD, 64'd4);
   screen("glitching valid, threshold 4", -1, bad, lane, cls);
+  glitching = 0;
   disable glitches;
   release $faultValid;
-  if (bad != 0) $$fatal(1, "%0d lanes fail the screen with sub-UI glitches on valid at a start threshold of 4", bad);
+  data_sampling_hold = 1'b1;
+  if (bad != 0) $$fatal(1, "%0d lanes fail the screen with sub-UI glitches on idle valid at a start threshold of 4", bad);
 
   // 4. A dead valid lane, then the framing waveform moved onto data lane $validOnLane
   force $rxValid = 1'b0;
@@ -1149,11 +1480,18 @@ end
 """,
     dieItems = BringupMeasurementDriver.dieItems,
     topItems = BringupMeasurementDriver.widestRun + s"""
+// Whether valid glitches (step 3), and whether now, while B waits for a run.
+bit glitching = 0, glitch_idle = 0;
+
 // One LFSR run A to B, auto-seeded at B or not; returns B's packet count with
 // its counters paused (`unpause` after reading them).
 task automatic run(input bit auto, output [63:0] pk);
   `WRITE_UCIE(dieB.regDrv, `RX_AUTO_SEED, auto);
+  glitch_idle = glitching;
   dieB.rx_arm_lfsr($packets);
+  // Idle valid glitches for a while longer before A sends.
+  if (glitching) repeat (1024) @(posedge digitalClock);
+  glitch_idle = 0;
   dieA.tx_send_lfsr($packets);
   dieB.rx_wait_packets($packets);
   `WRITE_UCIE(dieB.regDrv, `RX_PAUSE_COUNTERS, 64'h1);
@@ -1838,7 +2176,11 @@ class BringupMeasurementSpec extends AnyFunSpec {
          |""".stripMargin
     )
     Utils.simulate(
-      new TwoDieSimTop(driver, channelDelayPs = 40.0, psij = psij),
+      new TwoDieSimTop(
+        driver,
+        channelDelayPs = BringupMeasurementDriver.channelDelayPs,
+        psij = psij
+      ),
       Utils.writeXrunSimScriptWith(probe, defines),
       workDir
     )
@@ -2056,6 +2398,291 @@ class BringupMeasurementSpec extends AnyFunSpec {
     }
   }
 
+  /** The stitched bathtub's checks, per direction
+    * ([[StitchedBathtubTestDriver]]). The stitch first, redone from the counts:
+    * the odd segments placed as the overlaps say (it must agree with the bench,
+    * and the overlaps must tell), the even and odd counts alike where they
+    * overlap once placed, and the axis continuous (each segment overlapping the
+    * next by 8 ps or more, no gap over a tap). Then [[checkBathtub]]'s wall
+    * checks on the axis folded on the UI, the eye's middle at the centre the
+    * bench chose, so each wall is the flank facing the eye of the one
+    * transition per UI. Writes `bathtub_<dir>.csv` (code, tap, position as
+    * computed and as placed, lane, bits, errors) and `fit_<dir>.csv`.
+    */
+  def checkStitchedBathtub(
+      dir: os.Path,
+      r: BringupRate,
+      j: BathtubJitter,
+      centrePackets: Int = StitchedBathtubTestDriver.centrePackets
+  ): Unit = {
+    import Bathtub._
+    val g = StitchedSweep(r)
+    val log = dir / "sim" / "xrun.log"
+    val counts = parse(log)
+    assert(counts.nonEmpty, "no rx_lane lines in the log")
+    val lines = {
+      val ls = os.read.lines(log)
+      ls.drop(
+        math.max(ls.lastIndexWhere(_.contains("Elaborating the design")), 0)
+      )
+    }
+    def decision(key: String, name: String): Seq[Int] = {
+      val l = lines.findLast(_.trim.startsWith(s"$key $name "))
+      assert(l.nonEmpty, s"no $key line for $name in the log")
+      l.get.trim.split("\\s+").drop(2).map(_.toInt).toSeq
+    }
+    type Pt = (Int, Int)
+    val tapPs = BringupRate.tapPs
+    val ui = r.uiPs
+    val report = new StringBuilder
+    report.append(
+      f"${r.name}: UI $ui%.2f ps, coarse step ${g.stepPs}%.2f ps, main clock period ${g.mainPs}%.2f ps, line ${g.linePs}%.1f ps, ${g.segments} segments\n"
+    )
+    for ((name, base) <- Seq("AtoB" -> 100000, "BtoA" -> 200000)) {
+      val mine = counts.filter(c => c.tag >= base && c.tag < base + 100000)
+      def pass(c: Count) = (c.tag - base) / 10000
+      def code(c: Count) = (c.tag - base) % 10000 / 100
+      def tap(c: Count) = (c.tag - base) % 100
+      // Per (code, tap, lane), passes 1 and 2 pooled
+      val sweep = mine
+        .filter(pass(_) < 2)
+        .groupBy(c => (code(c), tap(c), c.lane))
+        .map { case ((cc, t, l), cs) =>
+          (cc, t, l, cs.map(_.bits).sum, cs.map(_.errors).sum)
+        }
+        .toSeq
+      val pts: Seq[Pt] = sweep
+        .map(x => (x._1, x._2))
+        .distinct
+        .sortBy(p => (g.segment(p._1), p._2))
+      assert(
+        pts.forall(p => g.segment(p._1) < g.segments),
+        s"$name: a code outside the sweep"
+      )
+      // Each point's error ratio over the data lanes and valid, summed; a
+      // run that never started counts as half wrong
+      val ratio: Map[Pt, Double] = sweep
+        .filter(_._3 <= 16)
+        .groupBy(x => (x._1, x._2))
+        .map { case (k, xs) =>
+          k -> xs.map(x => if (x._4 > 0) x._5.toDouble / x._4 else rho).sum
+        }
+      def pos(p: Pt, slip: Int) = g.posPs(g.segment(p._1), p._2, slip)
+      // Every pair of points of two segments within half a tap of each other
+      def pairs(slip: Int): Seq[(Pt, Pt)] =
+        for {
+          a <- pts; b <- pts
+          if g.segment(a._1) < g.segment(b._1)
+          if g.dist(pos(a, slip), pos(b, slip)) < tapPs / 2
+        } yield (a, b)
+      // A set of pairs' total error ratio, and how far apart the two sides
+      // read: their differences over their sum
+      def apart(ps: Seq[(Pt, Pt)]): (Double, Double) = {
+        val dif = ps.map { case (a, b) => math.abs(ratio(a) - ratio(b)) }.sum
+        val sum = ps.map { case (a, b) => ratio(a) + ratio(b) }.sum
+        (sum, if (sum > 0) dif / sum else 1.0)
+      }
+      // Positions modulo the UI as the runs they form, a run that crosses
+      // the fold joined up
+      def arcs(xs: Seq[Double]): String = {
+        val v = xs.sorted
+        val cuts = v.indices.filter(i => i == 0 || v(i) - v(i - 1) > 2 * tapPs)
+        val runs = cuts.zip(cuts.tail :+ v.length).map { case (a, b) =>
+          (v(a), v(b - 1))
+        }
+        val joined =
+          if (runs.length > 1 && runs.head._1 + ui - runs.last._2 <= 2 * tapPs)
+            runs.tail.init :+ (runs.last._1, runs.head._2 + ui)
+          else runs
+        joined.map { case (a, b) => f"$a%.1f..$b%.1f" }.mkString(" and ")
+      }
+      def mixed(ps: Seq[(Pt, Pt)]) =
+        ps.filter { case (a, b) =>
+          (g.segment(a._1) + g.segment(b._1)) % 2 == 1
+        }
+      val tried = (0 until g.slips).map(k => k -> apart(mixed(pairs(k))))
+      val slip = tried.minBy(_._2._2)._1
+      val told = tried.forall { case (k, (sum, a)) =>
+        if (k == slip) sum > 0 && a < 0.5 else a > 0.5
+      }
+      val Seq(svSlip, svKnown) = decision("stitch_decision", name)
+      def placement(k: Int) =
+        if (k == 0) "as computed" else "a main clock period on"
+      report.append(
+        s"$name: even against odd codes: ${tried
+            .map { case (k, (_, a)) =>
+              f"${placement(k)} ${100 * a}%.0f %% apart"
+            }
+            .mkString(", ")}; placed ${
+            if (slip == 1) "a main clock period (half a UI) on: the odd codes slipped"
+            else "as computed"
+          }${if (told) "" else " (not told)"}\n"
+      )
+      assert(
+        svSlip == slip,
+        s"$name: the bench placed the odd codes $svSlip main clock periods on, the counts say $slip"
+      )
+      assert(
+        told && svKnown == 1,
+        s"$name: the overlaps did not tell where the odd codes sit"
+      )
+      // The overlaps, as computed and as placed, segment pair by pair
+      for (
+        (label, k) <-
+          if (slip == 0) Seq("placed as computed" -> 0)
+          else Seq("as computed" -> 0, "placed" -> slip)
+      ) {
+        val rows = pairs(k)
+          .groupBy { case (a, b) => (a._1, b._1) }
+          .toSeq
+          .sortBy(x => (g.segment(x._1._1), g.segment(x._1._2)))
+          .map { case ((ca, cb), ps) =>
+            val (sum, a) = apart(ps)
+            f"codes $ca/$cb ${arcs(ps.map(p => pos(p._1, k)))} ps, ${ps.length} pairs, " +
+              (if (sum > 0) f"${100 * a}%.0f %% apart" else "clean")
+          }
+        report.append(s"  overlaps $label: ${rows.mkString("; ")}\n")
+      }
+      val (_, placedApart) = apart(pairs(slip))
+      assert(
+        placedApart < 0.3,
+        f"$name: placed, the overlaps still read ${100 * placedApart}%.0f %% apart"
+      )
+      // The axis: the segments in placed order, each overlapping the next
+      val starts = (0 until g.segments)
+        .map(s => (g.code(s), g.posPs(s, 0, slip)))
+        .sortBy(_._2)
+      val overlaps = starts.indices.map { i =>
+        val a = starts(i)._2
+        val b = starts((i + 1) % starts.length)._2
+        a + g.linePs - (if (i + 1 < starts.length) b else b + ui)
+      }
+      val all = pts.map(pos(_, slip)).sorted
+      val gaps =
+        all.zip(all.tail :+ (all.head + ui)).map { case (a, b) => b - a }
+      report.append(
+        s"  axis: ${starts
+            .map { case (c, x) => f"code $c at $x%.1f..${x + g.linePs}%.1f" }
+            .mkString(", ")} ps; " +
+          f"overlaps ${overlaps.min}%.1f..${overlaps.max}%.1f ps, largest gap ${gaps.max}%.2f ps\n"
+      )
+      assert(
+        overlaps.forall(_ >= 8.0) && gaps.max <= tapPs + 0.2,
+        s"$name: the stitched axis is not continuous"
+      )
+
+      // Folded on the UI, with the bench's centre at UI/2
+      val Seq(cc, ct) = decision("centre_decision", name)
+      val yc = pos((cc, ct), slip)
+      def x(p: Pt) = g.fold(pos(p, slip) - yc + ui / 2)
+      def xc(p: Pt) = g.fold(pos(p, 0) - yc + ui / 2)
+      os.write.over(
+        dir / s"bathtub_$name.csv",
+        "code,tap,ps_computed,ps,lane,bits,errors\n" + sweep
+          .sortBy(s => (s._3, x((s._1, s._2))))
+          .map { case (c, t, l, b, e) =>
+            f"$c,$t,${xc((c, t))}%.2f,${x((c, t))}%.2f,$l,$b,$e"
+          }
+          .mkString("\n") + "\n"
+      )
+      val centre = mine.filter(pass(_) == 2)
+      val centreBits = centre.map(_.bits).sum
+      val centreErrs = centre.map(_.errors).sum
+      // Each lane's points, those near the folds also a UI on or back, so
+      // both of a transition's flanks are whole at either end
+      val margin = math.min(40.0, ui / 2)
+      val fits = for (lane <- 0 until 16) yield {
+        val pl = sweep
+          .filter(_._3 == lane)
+          .flatMap { case (c, t, _, b, e) =>
+            val xx = x((c, t))
+            (Seq(xx) ++ (if (xx < margin) Seq(xx + ui) else Nil) ++
+              (if (xx > ui - margin) Seq(xx - ui) else Nil)).map((_, b, e))
+          }
+          .sortBy(_._1)
+        val clean = pl.map(_._3 == 0)
+        val mid = pl.indices.minBy(i => math.abs(pl(i)._1 - ui / 2))
+        assert(clean(mid), s"$name lane $lane: errors at the centre")
+        var a = mid; while (a > 0 && clean(a - 1)) a -= 1
+        var b = mid; while (b < clean.length && clean(b)) b += 1
+        val (lo, hi) = (pl(a)._1, pl(b - 1)._1)
+        def ber(p: (Double, Long, Long)) = p._3.toDouble / math.max(p._2, 1L)
+        val l = pl.filter(p => p._1 < lo && p._1 > lo - ui)
+        val rr = pl.filter(p => p._1 > hi && p._1 < hi + ui)
+        val left =
+          if (l.isEmpty) None
+          else fitWall(l.filter(_._1 > l.maxBy(ber)._1), left = true)
+        val right =
+          if (rr.isEmpty) None
+          else fitWall(rr.filter(_._1 < rr.maxBy(ber)._1), left = false)
+        (lane, left, right)
+      }
+      report.append(
+        s"$name: $centreErrs errors in $centreBits bits at the centre (code $cc taps $ct)\n"
+      )
+      val rows = fits.map { case (lane, l, rr) =>
+        val sep = for (a <- l; b <- rr) yield b.muPs - a.muPs
+        val ew12 =
+          for (a <- l; b <- rr; s <- sep)
+            yield s - (a.sigmaPs + b.sigmaPs) * qinv(1e-12 / rho)
+        report.append(
+          f"  lane $lane%2d: left ${l
+              .map(w => f"mu ${w.muPs}%.1f sigma ${w.sigmaPs}%.2f (${w.points})")
+              .getOrElse("none")}, " +
+            f"right ${rr.map(w => f"mu ${w.muPs}%.1f sigma ${w.sigmaPs}%.2f (${w.points})").getOrElse("none")}, " +
+            f"walls ${sep.map(x => f"$x%.1f").getOrElse("-")} ps apart, eye at 1e-12 ${ew12
+                .map(x => f"$x%.1f")
+                .getOrElse("-")} ps\n"
+        )
+        f"$lane,${l.map(_.muPs).getOrElse(Double.NaN)}%.3f,${l.map(_.sigmaPs).getOrElse(Double.NaN)}%.3f," +
+          f"${rr.map(_.muPs).getOrElse(Double.NaN)}%.3f,${rr
+              .map(_.sigmaPs)
+              .getOrElse(Double.NaN)}%.3f,${ew12.getOrElse(Double.NaN)}%.3f"
+      }
+      os.write.over(
+        dir / s"fit_$name.csv",
+        "lane,mu_left,sigma_left,mu_right,sigma_right,eye_1e12\n" + rows
+          .mkString("\n") + "\n"
+      )
+      val sigmas =
+        fits.flatMap { case (_, l, rr) => l.toSeq ++ rr.toSeq }.map(_.sigmaPs)
+      val seps = fits.flatMap { case (_, l, rr) =>
+        for (a <- l; b <- rr) yield b.muPs - a.muPs
+      }
+      val eyes = fits.flatMap { case (_, l, rr) =>
+        for (a <- l; b <- rr)
+          yield b.muPs - a.muPs - (a.sigmaPs + b.sigmaPs) * qinv(1e-12 / rho)
+      }
+      def range(xs: Seq[Double], fmt: String) =
+        if (xs.isEmpty) "none"
+        else s"${fmt.format(xs.min)}..${fmt.format(xs.max)}"
+      report.append(
+        f"  $name: ${sigmas.length} walls fitted, sigma ${range(sigmas, "%.2f")} ps (injected ${j.relPs}%.2f), walls ${range(seps, "%.1f")} ps apart (UI $ui%.2f), eye at 1e-12 ${range(eyes, "%.1f")} ps\n"
+      )
+      println(report.toString)
+      report.clear()
+      assert(
+        sigmas.length == 32,
+        s"$name: only ${sigmas.length} of 32 walls had enough tail points to fit"
+      )
+      assert(
+        sigmas.forall(s => s > 0.75 * j.relPs && s < 1.5 * j.relPs),
+        s"$name: a fitted sigma is outside 0.75..1.5 x the injected ${j.relPs} ps"
+      )
+      assert(
+        seps.forall(s => s > ui - 9.0 && s < ui + 3.0),
+        s"$name: the walls' means are not a UI apart, less the aperture"
+      )
+      assert(
+        centre.nonEmpty && centre.forall(
+          _.bits == centrePackets.toLong * serdesRatio
+        ),
+        s"$name: the centre run was short of its $centrePackets packets"
+      )
+      assert(centreErrs == 0, s"$name: errors at the centre")
+    }
+  }
+
   describe("Bathtub between two dies under PhyTest") {
     for (
       (r, j) <- Seq(
@@ -2076,6 +2703,29 @@ class BringupMeasurementSpec extends AnyFunSpec {
         )
         checkBathtub(dir, r, j)
       }
+    // Divided, the coarse phase stitched to the global delay line
+    for (
+      r <- Seq(
+        BringupRate(0, 1),
+        BringupRate(0, 2),
+        BringupRate(1, 1, 104.0),
+        BringupRate(1, 2, 104.0)
+      )
+    ) {
+      val j = BathtubJitter(1.8, 1.8)
+      it(
+        s"should measure each lane's BER and double-sided bathtub, stitching the coarse phase to the global delay, and fit its walls, at ${r.name
+            .replace('_', ' ')} using Xcelium"
+      ) {
+        val dir = simulate(
+          s"Bathtub_${r.name}",
+          new StitchedBathtubTestDriver(r, j),
+          Seq("RX_APERTURE_RANDOM"),
+          StitchedBathtubTestDriver.timeoutCycles
+        )
+        checkStitchedBathtub(dir, r, j)
+      }
+    }
   }
 
   describe("Two-dimensional eye") {
