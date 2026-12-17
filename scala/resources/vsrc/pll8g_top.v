@@ -4,6 +4,7 @@ module pll8g_top #(
   parameter integer CODE_MID = 72,   // code the coarse table was measured at
   parameter integer DBIAS_MIN = 96,  // below this the DCO does not start
   parameter real BBPD_RST_PS = 20.0, // PFD reset pulse
+  parameter real DUTY = 0.5,           // clk_out high time / period
   parameter integer PN_EN = 0,          // 1 = DCO phase noise on
   parameter real PN_WHITE_DBC = -113.0, // dBc/Hz at 100 MHz (1/f^2)
   parameter real PN_FLICKER_DBC = -6.0, // dBc/Hz at 10 kHz (1/f^3)
@@ -44,7 +45,7 @@ module pll8g_top #(
   pll8g_dsm1_dither u_dsm (
     .clk(clk_dsm), .rst(reset), .din(code_frac), .din_clk(clk_ref_dig), .dout(dsm_enable));
 
-  pll8g_dco #(.KDCO_MHZ(KDCO_MHZ), .CODE_MID(CODE_MID), .DBIAS_MIN(DBIAS_MIN),
+  pll8g_dco #(.DUTY(DUTY), .KDCO_MHZ(KDCO_MHZ), .CODE_MID(CODE_MID), .DBIAS_MIN(DBIAS_MIN),
               .PN_EN(PN_EN), .PN_WHITE_DBC(PN_WHITE_DBC),
               .PN_FLICKER_DBC(PN_FLICKER_DBC), .PN_SEED(PN_SEED)) u_dco (
     .Dbias(Dbias), .Dcoarse(Dcoarse), .Dcoarseb(Dcoarseb), .code(code_int),
@@ -236,6 +237,7 @@ module pll8g_dco #(
   parameter real KDCO_MHZ = 0.8,
   parameter integer CODE_MID = 72,
   parameter integer DBIAS_MIN = 96,
+  parameter real DUTY = 0.5,
   parameter integer PN_EN = 0,
   parameter real PN_WHITE_DBC = -113.0,
   parameter real PN_FLICKER_DBC = -6.0,
@@ -336,6 +338,8 @@ module pll8g_dco #(
       f_mhz = (coarse_mhz(Dcoarse) + KDCO_MHZ * ($itor(code) + $itor(dsm_enable) - $itor(CODE_MID)))
               * dbias_scale(Dbias);
       half_ps = 5.0e5 / f_mhz;
+      // This interval ends the high phase if clk_out is high, else the low one.
+      half_ps = half_ps * 2.0 * (clk_out ? DUTY : 1.0 - DUTY);
       if (PN_EN != 0) begin
         if (!clk_out) flicker_step();  // once per period
         half_ps = half_ps / (1.0 + y_fl) + sig_half_ps * gauss();

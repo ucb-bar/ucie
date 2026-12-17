@@ -839,8 +839,6 @@ class OneLaneLinkHarness(r: LinkRate, run: LinkRun) extends RawModule {
 }
 
 object OneLaneLinkSpec {
-  // 8 GHz PLL only: the 12 GHz PLL does not land on 12.0 GHz (it runs a
-  // little high).
   val rates = Seq(
     LinkRate("16G_8GHz_div1", false, 100.0, 80, 1, 15.0),
     LinkRate("8G_8GHz_div2", false, 100.0, 80, 2, 15.0),
@@ -849,6 +847,13 @@ object OneLaneLinkSpec {
   // 32 Gb/s: the 8 GHz PLL doubled to 16 GHz by main_clk_sel_core's X2, /1.
   val ratesX2 = Seq(
     LinkRate("32G_8GHz_x2_div1", false, 100.0, 80, 1, 15.0, x2 = true)
+  )
+  // The 12 GHz PLL (Dbias at its knee, 100 MHz x 120): 24, 12 and 6 Gb/s at
+  // /1, /2, /4. It locks in 25-45 us, so the bench waits 60.
+  val rates12 = Seq(
+    LinkRate("24G_12GHz_div1", true, 100.0, 120, 1, 60.0),
+    LinkRate("12G_12GHz_div2", true, 100.0, 120, 2, 60.0),
+    LinkRate("6G_12GHz_div4", true, 100.0, 120, 4, 60.0)
   )
   def seed(i: Int) = 1 + 10 * i
   // Bit counts and jitter from the environment, so long runs need no edit:
@@ -872,7 +877,7 @@ class OneLaneLinkSpec extends AnyFunSpec {
   import OneLaneLinkSpec._
 
   describe("one-lane link, phase sweep (phase code x global delay line)") {
-    (rates ++ ratesX2).zipWithIndex.foreach { case (r, i) =>
+    (rates ++ ratesX2 ++ rates12).zipWithIndex.foreach { case (r, i) =>
       it(
         s"should find an error-free best position and log its margins at ${r.name} using Verilator"
       ) {

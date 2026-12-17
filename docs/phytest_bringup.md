@@ -638,7 +638,7 @@ reaches the clocking tile only at an apply (section 1.4).
 | `UCIE_CLK_GATE_EDGE_SEL` | `0x10120` | 1 | 0 | Applied. TX gate edge select (section 1.2). | 5, 9 |
 | `UCIE_CLK_PHASE_AUTO_APPLY` | `0x10128` | 1 | 0 | 1: a phase or delay write applies itself (section 1.4). | 9 |
 | `UCIE_PLL8_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10130`–`0x10158` | 1, 16, 16, 8, 20, 9 | 1, 8979, 1180, 72, `0x48000`, 374 | Applied. PLL8's loop settings and RDAC code, to the cell's pins of the same names. Change them with the PLL off. | 2 |
-| `UCIE_PLL12_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10160`–`0x10188` | as PLL8 | 1, 5734, 755, 72, `0x48000`, 374 | Applied. The same for PLL12. | 2 |
+| `UCIE_PLL12_AUTO_EN`, `_KP`, `_KI`, `_CODE_INIT`, `_CODE_BYP`, `_DBIAS` | `0x10160`–`0x10188` | as PLL8 | 1, 3053, 401, 72, `0x48000`, 142 | Applied. The same for PLL12. | 2 |
 | `UCIE_PLL8_DCOARSE` | `0x10190` | 6 | `0x3c` | Applied. PLL8's coarse frequency code. | 2 |
 | `UCIE_PLL8_CODE_FULL`, `_CODE_INT`, `UCIE_PLL12_CODE_FULL`, `_CODE_INT` | `0x10198`–`0x101B0` | 20, 8, 20, 8 | RO | Each PLL's loop state, from the cell. Sampled through two flops with no handshake, so a read can mix two consecutive values. | 2 |
 | `UCIE_CLK_CFG_GATE_DWELL` | `0x101B8` | 16 | 32 | Chip cycles an apply holds its gates shut before and after the switch (section 1.4). 0 acts as 1. | 2 |
@@ -785,12 +785,15 @@ apply. Keep a PLL enabled while the PHY test or sideband clock divides it (secti
 
 The PLL cells have no lock output, so the tile ties lock high. The
 `pllLock` ungate source then opens the gate when the apply's dwell ends, while the loop is still
-settling: a few microseconds in the models, starting from `UCIE_PLL*_CODE_INIT`. To keep a domain
+settling, starting from `UCIE_PLL*_CODE_INIT`: about 10 µs for PLL8 and 25–45 µs for PLL12 in the
+models. PLL12 starts about 1% fast and swings about ±0.5% while it settles. To keep a domain
 off an unsettled clock, call `set_ungate_src(base, UCIE_CLK_UNGATE_SRC_MMIO, 0)` before the apply,
 read `UCIE_PLL8_CODE_INT` / `UCIE_PLL12_CODE_INT` until it stops drifting (it then dithers by about
-±Kp codes), and then call `release_clk_gate(base)`. In the models, PLL12's fine range at its
-nominal settings is about 12.36–12.64 GHz, which misses 120 × 100 MHz. It settles at the bottom of
-the range (code 0, about 12.36 GHz), so every clock divided from it runs about 3% fast.
+±Kp codes), and then call `release_clk_gate(base)`. PLL12's reset `Dbias` (142) puts its oscillator
+at the knee of its bias curve, where the fine range (about 11.9–12.4 GHz in the models) covers
+120 × 100 MHz; it locks near code 40. There `Dbias` acts as a coarse tune, up to about 0.2 GHz a
+step, so on silicon check that the lock code sits inside 0–143 and move `Dbias` by one or two if
+it parks at either end.
 
 To inspect a clock before it is released, call `set_ungate_src(base, UCIE_CLK_UNGATE_SRC_MMIO, 0)`
 first and `release_clk_gate(base)` after.
@@ -1862,9 +1865,12 @@ their pins are checked with the rest.
     run follows.) The TileLink path's RX queue drains on the chip clock, so it overflows above
     16 GT/s at a 500 MHz chip clock. `UCIE_TL_RX_FIFO_OVERFLOW` flags it.
 15. **The behavioral models** (`scala/resources/vsrc`) don't model analog behavior, wake-up after a
-    clock restart, or lock loss. For eyes, vref or termination use `verilog/models` (see
-    `verilog/README.md`). The TX and RX lane tile models follow the circuit stage by stage, so their
-    word handoff timing and latency match the circuit's (item 17).
+    clock restart, or lock loss. One exception: the main clock's duty-cycle corrector in
+    `main_clk_sel_core.v` (PLL sources at ÷1) models its duty correction, its start-up settling
+    (about 5 ns, starting well above 50%) and its one late edge after the PLL stops. For eyes,
+    vref or termination use `verilog/models` (see `verilog/README.md`). The TX and RX lane tile
+    models follow the circuit stage by stage, so their word handoff timing and latency match the
+    circuit's (item 17).
 16. **The UCIe controller's RX word alignment is measured with PhyTest.** `align_rx_words` needs
     the partner's TX sending PhyTest's LFSR run while it measures. Between two dies, the partner
     must run PhyTest at the same time (section 8.4).

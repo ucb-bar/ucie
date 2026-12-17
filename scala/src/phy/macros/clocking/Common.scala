@@ -94,11 +94,14 @@ object ClockingTile {
     */
   val pll8Settings = PllSettings(true, 8979, 1180, 72, 72 << 12, 374, 0x3c)
 
-  /** PLL12 nominal settings: as PLL8, with the gains scaled by 0.64 for its 2
-    * MHz fine step, Kp 5734/4096 and Ki 755/4096. It has no coarse band, so
-    * `dcoarse` is unused.
+  /** PLL12 nominal settings: as PLL8, with the gains scaled by 0.34 for its
+    * roughly 4 MHz fine step at Dbias 142 (loop gain Kp * Kdco / N kept), Kp
+    * 3053/4096 and Ki 401/4096. Dbias 142 puts the DCO at the knee of its bias
+    * curve, where the fine range (about 11.9-12.4 GHz) covers 12.0 GHz; at
+    * higher Dbias the bias current saturates and the range sits above it. It
+    * has no coarse band, so `dcoarse` is unused.
     */
-  val pll12Settings = PllSettings(true, 5734, 755, 72, 72 << 12, 374, 0)
+  val pll12Settings = PllSettings(true, 3053, 401, 72, 72 << 12, 142, 0)
 
   /** Width of PLL8's coarse frequency code. */
   val pllDcoarseWidth = 6
