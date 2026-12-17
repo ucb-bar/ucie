@@ -49,6 +49,12 @@ class LogicalPhyCtrlIO(retryW: Int, afeParams: AfeParams) extends Bundle {
   val maxErrorThresholdPerLane = Input(UInt(16.W))
   val rxCompareLaneMask = Input(UInt(afeParams.mbLanes.W))
   val remoteRxTerminated = Input(Bool())
+  // Postamble words our TX sends in strobe mode, in Active and in training
+  // from MBTRAIN.VALTRAINCENTER, 0 for the spec's
+  val remoteRxPostambleWords =
+    Input(UInt(MainbandClockWaveform.postambleWordsWidth.W))
+  // Our TX parks its forwarded clock low in every gap, not alternating
+  val txClkParkLow = Input(Bool())
   val targetWidthCode = Input(UInt(3.W))
   val txEqEnable = Input(Bool())
   val rxTermEnable = Input(Bool())
@@ -497,10 +503,12 @@ class LogicalPhy(
 
   // Strobe mode before RXCLKCAL and after a LINKSPEED error
   val ltsmState = ltsm.io.currentState
-  val freeRunningState =
-    (ltsmState.asUInt >= LTSMState.sMBTRAIN_VALTRAINCENTER.asUInt &&
-      ltsmState.asUInt <= LTSMState.sMBTRAIN_LINKSPEED.asUInt) ||
-      ltsmState === LTSMState.sLINKINIT || ltsmState === LTSMState.sACTIVE
+  // The training whose bursts follow the negotiated clock mode
+  val clockModeTraining =
+    ltsmState.asUInt >= LTSMState.sMBTRAIN_VALTRAINCENTER.asUInt &&
+      ltsmState.asUInt <= LTSMState.sMBTRAIN_LINKSPEED.asUInt
+  val freeRunningState = clockModeTraining ||
+    ltsmState === LTSMState.sLINKINIT || ltsmState === LTSMState.sACTIVE
 
   // The remote's request sets our Tx mode, and a flop shields Sync3
   val negotiatedContinuous = RegNext(
@@ -604,6 +612,9 @@ class LogicalPhy(
   mainbandTx.io.ctrl.continuous :=
     divLevel(negotiatedContinuous || ltsm.io.recalInProgress)
   mainbandTx.io.ctrl.quarterRate := divLevel(operatingQuarterRate)
+  mainbandTx.io.ctrl.postambleWords := divLevel(io.ctrl.remoteRxPostambleWords)
+  mainbandTx.io.ctrl.clockModeTraining := divLevel(clockModeTraining)
+  mainbandTx.io.ctrl.parkLowOnly := divLevel(io.ctrl.txClkParkLow)
   mainbandTx.io.ctrl.rxClkCalSendFwClkPattern :=
     ltsm.io.rxClkCalSendFwClkPattern
   mainbandTx.io.ctrl.rxClkCalSendTrkPattern := ltsm.io.rxClkCalSendTrkPattern

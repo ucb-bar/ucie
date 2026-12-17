@@ -241,6 +241,14 @@ class MainbandTxDomainCtrlIO(afeParams: AfeParams) extends Bundle {
   val txTrackLevel = Input(Bool())
   val continuous = Input(Bool())
   val quarterRate = Input(Bool())
+  // Postamble words for Active and clockModeTraining, 0 for the spec's
+  val postambleWords =
+    Input(UInt(MainbandClockWaveform.postambleWordsWidth.W))
+  // MBTRAIN.VALTRAINCENTER to LINKSPEED, where the negotiated clock mode
+  // applies to the training bursts
+  val clockModeTraining = Input(Bool())
+  // Park low in every gap instead of alternating, a fallback outside the spec
+  val parkLowOnly = Input(Bool())
   val rxClkCalSendFwClkPattern = Input(Bool())
   val rxClkCalSendTrkPattern = Input(Bool())
   val stuckAtLaneMask = Input(UInt(afeParams.mbLanes.W))
@@ -293,6 +301,12 @@ class MainbandTxDomain(
   val stuckAtLaneMask = Sync3.word(io.ctrl.stuckAtLaneMask, bypass)
   val continuous = Sync3(io.ctrl.continuous, false.B, bypass)
   val quarterRate = Sync3(io.ctrl.quarterRate, false.B, bypass)
+
+  // Software changes it before training or with the link idle, so a word
+  // crossing is enough
+  val postambleWords = Sync3.word(io.ctrl.postambleWords, bypass)
+  val clockModeTraining = Sync3(io.ctrl.clockModeTraining, false.B, bypass)
+  val parkLowOnly = Sync3(io.ctrl.parkLowOnly, false.B, bypass)
   val rxClkCalSendFwClkPattern =
     Sync3(io.ctrl.rxClkCalSendFwClkPattern, false.B, bypass)
   val rxClkCalSendTrkPattern =
@@ -395,8 +409,16 @@ class MainbandTxDomain(
   clockWaveform.io.continuous := continuous
   clockWaveform.io.quarterRate := quarterRate
 
-  // Only ACTIVE alternates the park level, as training states fix it
-  clockWaveform.io.parkLow := !mainbandActive
+  // Only ACTIVE alternates the park level, as training states fix it, and
+  // not with `parkLowOnly`
+  clockWaveform.io.parkLow := !mainbandActive || parkLowOnly
+
+  // Training bursts in the negotiated clock mode take Active's postamble too,
+  // since in strobe mode the partner's Receiver needs it there as well, or a
+  // burst's last words wait for the next one. MBINIT and the MBTRAIN states
+  // before keep the spec's.
+  clockWaveform.io.postambleWords :=
+    Mux(mainbandActive || clockModeTraining, postambleWords, 0.U)
 
   // ===========================================================================
   // Transmit controller

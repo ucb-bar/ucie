@@ -93,6 +93,9 @@ module TLTDriver(
   input clock,
   tltBus intf
 );
+  // Extra time before each access, for a bench that models slower software
+  // (a core reaching the registers through its own buses). 0: none.
+  realtime access_delay = 0;
   task op(input [63:0] addr, input [63:0] data, input is_write, input string ctx, output [63:0] resp_data);
     begin
       // Declared and cleared separately. Task variables are static, so an
@@ -100,6 +103,7 @@ module TLTDriver(
       // from the previous call.
       bit got_resp;
       got_resp = 1'b0;
+      if (access_delay > 0) #(access_delay);
       // Drive on the falling edge, and sample only after a settling delay.
       // Driving on the rising edge races the DUT: the next request could
       // appear in the cycle that answered the last one, reusing a source ID

@@ -7,7 +7,8 @@ module MainbandClockWaveform_props
   import verif_cfg_pkg::*;
 #(
   parameter bit IN_TRAINING = 1'b0,
-  localparam int UI_W = 9
+  // Holds the longest programmable postamble
+  localparam int UI_W = 11
 ) (
   input logic clk,
   input logic rst,
@@ -18,6 +19,8 @@ module MainbandClockWaveform_props
   input logic quarter_rate,
   // High outside Active
   input logic park_low,
+  // Whole words of postamble, 0 for the spec's
+  input logic [POSTAMBLE_WORDS_W-1:0] postamble_words,
   input logic [SER_RATIO-1:0] clk_p,
   input logic [SER_RATIO-1:0] clk_n,
   input logic [N_LANES-1:0] park_level,
@@ -32,8 +35,15 @@ module MainbandClockWaveform_props
   assign sent = analog_ready;
   assign data_word = sent && !in_idle;
 
+  // A gap's postamble is the one in force when its last data word left
+  logic [POSTAMBLE_WORDS_W-1:0] gap_words;
+  always_ff @(posedge clk)
+    if (rst) gap_words <= '0;
+    else if (data_word) gap_words <= postamble_words;
+
   logic [UI_W-1:0] post_ui;
-  assign post_ui = quarter_rate ? UI_W'(32) : UI_W'(16);
+  assign post_ui = gap_words != '0 ? UI_W'(gap_words) * UI_W'(SER_RATIO) :
+                   quarter_rate ? UI_W'(32) : UI_W'(16);
 
   // p1 and p2 are clk_p one and two UI back, carried over from the last word
   logic ever_data, gated, park, fell, have_park, last_park, p1, p2;
@@ -49,7 +59,8 @@ module MainbandClockWaveform_props
   logic err_post, err_gated, err_park, err_tail, err_free, err_data, err_pair;
 
   always_comb begin
-    logic p, n, at_rate, paired, parked_pair, restarted;
+    logic p, n, at_rate, paired, parked_pair, restarted, hold;
+    logic [UI_W-1:0] post_end;
     restarted = 1'b0;
     {gated_n, park_n, fell_n, have_park_n, last_park_n, p1_n, p2_n} =
       {gated, park, fell, have_park, last_park, p1, p2};
@@ -67,6 +78,11 @@ module MainbandClockWaveform_props
       // When parked, a half rate pair stays differential and a quarter rate
       // pair holds both phases equal
       parked_pair = quarter_rate ? n == p : n != p;
+      // A high park starts at the postamble's last fall, which the
+      // pre-drive gives back, so the gap keeps its edges (UCIe Figure 5-68)
+      hold = !park_low && !gated_n &&
+             !(have_park_n && last_park_n);
+      post_end = post_ui - (hold ? (quarter_rate ? UI_W'(2) : UI_W'(1)) : '0);
       if (ever_data || data_word) begin
         if (data_word) begin
           // Nothing to compare the first word against
@@ -75,7 +91,7 @@ module MainbandClockWaveform_props
               (low_run == 0 || (park && low_run > 8)))
             err_tail = 1'b1;
           gated_n = 1'b0;
-        end else if (idle_ui_n < post_ui) begin
+        end else if (!gated_n && idle_ui_n < post_end) begin
           if (!(at_rate && paired)) err_post = 1'b1;
         end else if ((continuous || restarted) && !gated_n) begin
           if (!(at_rate && paired)) err_free = 1'b1;
@@ -96,7 +112,8 @@ module MainbandClockWaveform_props
             fell_n = 1'b0;
             low_run_n = '0;
             // Training parks low, and only Active alternates
-            if (park_low ? p : have_park_n && p == last_park_n)
+            if ((park_low ? p : have_park_n && p == last_park_n) ||
+                (hold && !p))
               err_park = 1'b1;
             have_park_n = 1'b1;
             last_park_n = p;
@@ -225,6 +242,10 @@ module MainbandClockWaveform_props
   // A gap over 64 UI in continuous mode
   cover_clk_free_running_gap: cover property (
     continuous && data_word && idle_ui > 64);
+  // A programmed postamble of two words runs out and the clock parks, in
+  // Active or in training from MBTRAIN.VALTRAINCENTER
+  cover_clk_long_postamble_parks: cover property (
+    gating_start && gap_words == POSTAMBLE_WORDS_W'(2));
 
   // Active only, so not reachable inside the training domain
   if (!IN_TRAINING) begin : g_active_cover

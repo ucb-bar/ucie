@@ -303,12 +303,18 @@ ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
     * `amsLevel` selects the analog PHY models to build against. `None` keeps
     * the behavioral models in `scala/resources/vsrc`, the only ones Verilator
     * can build. See `verilog/README.md`.
+    *
+    * `swapModels` compiles another file in place of a model the design adds,
+    * named as in `scala/resources/vsrc`. `extraModels` are compiled ahead of
+    * the design, so they may hold packages. Both are empty unless a test asks.
     */
   def simulate[T <: RawModule](
       dut: => T,
       writeSimScript: (Path, String, Path, Seq[Path]) => Unit,
       workDir: Path,
-      amsLevel: Option[AmsLevel] = None
+      amsLevel: Option[AmsLevel] = None,
+      swapModels: Map[String, Path] = Map.empty,
+      extraModels: Seq[Path] = Seq.empty
   )(implicit p: Parameters) = {
     val sourceDir = workDir / "src"
     os.remove.all(sourceDir)
@@ -326,63 +332,71 @@ ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
         sourceDir.toString
       )
     )
-    val sourceFiles = getSourceFiles(sourceDir) ++ {
-      amsLevel match {
-        case Some(level) =>
-          val xceliumHome = Path(sys.env("XCELIUM_HOME"))
-          val disciplines =
-            xceliumHome / "tools.lnx86/spectre/etc/ahdl/disciplines.vams"
-          val constants =
-            xceliumHome / "tools.lnx86/spectre/etc/ahdl/constants.vams"
-          // Behavioral models kept in an AMS build, because `verilog/` has no
-          // model of these cells. The rest of `defaultVsrcDir` is left out so
-          // the AMS model of each cell is used instead.
-          val defaultModels = Seq(
-            "ucie_clk_dist_network.sv",
-            "clk_sync_gate_rst.v",
-            "Divider16_TX.v",
-            "Divider16_RX.v",
-            "mux16to1.v",
-            "pll8g_top.v",
-            "pll12g_top.v",
-            "psij_tracker_top_split.v",
-            // Instantiates the shim's `RX_EDIT_DCC` and the tracker above.
-            "RX_with_psij_tracker_top.v",
-            "psij_pll_top.v",
-            "main_clk_sel_core.v",
-            "global_delayline_gate.v",
-            "global_delayline_v6.v",
-            "phytest_div_core.v",
-            "sb_div_core.v",
-            "clock_receiver_v2.v",
-            "sb_rx.v",
-            "ucie_rst_sync.v",
-            // The lane tiles' duty-cycle corrector, which the shims in
-            // `verilog/common` instantiate as the tile models do, and
-            // the controller beside each tile.
-            "dcc.v",
-            "dcc_cal.v"
-          )
-          // A renamed file leaves a dangling entry here that shows up only as
-          // `*SE,FILEMIS` when a simulator runs, after compile, scalafmt and
-          // every CI step have passed. Fail here instead.
-          defaultModels.foreach { m =>
-            require(
-              os.exists(defaultVsrcDir / m),
-              s"`defaultModels` names $m, which is not in $defaultVsrcDir"
-            )
-          }
-          Seq(
-            disciplines,
-            constants,
-            controlFile,
-            Utils.constants
-          ) ++ getSourceFiles(verilogCommonDir) ++
-            getSourceFiles(verilogModelsDir / level.dirName) ++
-            defaultModels.map(module => defaultVsrcDir / module)
-        case None => Seq.empty
-      }
+    val emitted = getSourceFiles(sourceDir)
+    swapModels.keys.foreach { m =>
+      require(
+        emitted.exists(_.last == m),
+        s"`swapModels` names $m, which the design does not add"
+      )
     }
+    val sourceFiles =
+      extraModels ++ emitted.map(f => swapModels.getOrElse(f.last, f)) ++ {
+        amsLevel match {
+          case Some(level) =>
+            val xceliumHome = Path(sys.env("XCELIUM_HOME"))
+            val disciplines =
+              xceliumHome / "tools.lnx86/spectre/etc/ahdl/disciplines.vams"
+            val constants =
+              xceliumHome / "tools.lnx86/spectre/etc/ahdl/constants.vams"
+            // Behavioral models kept in an AMS build, because `verilog/` has no
+            // model of these cells. The rest of `defaultVsrcDir` is left out so
+            // the AMS model of each cell is used instead.
+            val defaultModels = Seq(
+              "ucie_clk_dist_network.sv",
+              "clk_sync_gate_rst.v",
+              "Divider16_TX.v",
+              "Divider16_RX.v",
+              "mux16to1.v",
+              "pll8g_top.v",
+              "pll12g_top.v",
+              "psij_tracker_top_split.v",
+              // Instantiates the shim's `RX_EDIT_DCC` and the tracker above.
+              "RX_with_psij_tracker_top.v",
+              "psij_pll_top.v",
+              "main_clk_sel_core.v",
+              "global_delayline_gate.v",
+              "global_delayline_v6.v",
+              "phytest_div_core.v",
+              "sb_div_core.v",
+              "clock_receiver_v2.v",
+              "sb_rx.v",
+              "ucie_rst_sync.v",
+              // The lane tiles' duty-cycle corrector, which the shims in
+              // `verilog/common` instantiate as the tile models do, and
+              // the controller beside each tile.
+              "dcc.v",
+              "dcc_cal.v"
+            )
+            // A renamed file leaves a dangling entry here that shows up only as
+            // `*SE,FILEMIS` when a simulator runs, after compile, scalafmt and
+            // every CI step have passed. Fail here instead.
+            defaultModels.foreach { m =>
+              require(
+                os.exists(defaultVsrcDir / m),
+                s"`defaultModels` names $m, which is not in $defaultVsrcDir"
+              )
+            }
+            Seq(
+              disciplines,
+              constants,
+              controlFile,
+              Utils.constants
+            ) ++ getSourceFiles(verilogCommonDir) ++
+              getSourceFiles(verilogModelsDir / level.dirName) ++
+              defaultModels.map(module => defaultVsrcDir / module)
+          case None => Seq.empty
+        }
+      }
 
     val sourceFilesList = simDir / "sourceFiles.F"
     val simScript = simDir / "simulate.sh"
