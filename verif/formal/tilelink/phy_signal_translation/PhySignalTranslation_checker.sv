@@ -2,9 +2,9 @@
 // cross unchanged, except that the P clock lane's and Track's received words
 // reach the controller through the clock repair detectors, and while the
 // controller owns the PHY a disabled lane is tri-stated, Tx EQ follows the
-// controller and the controller sets Rx termination, the last two unless
-// PhyTest keeps them. Otherwise PhyTest's tile settings reach the tiles as
-// set.
+// controller and the controller sets Rx termination (every leg, or the rate
+// table's code), the last two unless PhyTest keeps them. Otherwise PhyTest's
+// tile settings reach the tiles as set.
 
 module PhySignalTranslation_checker
   import verif_cfg_pkg::*;
@@ -18,6 +18,8 @@ module PhySignalTranslation_checker
   input logic ctl_sel,
   input logic eq_from_phytest,
   input logic term_from_phytest,
+  input logic term_from_rate_table,
+  input logic [RES_W-1:0] term_code,
   input logic [N-1:0] tx_data_en,
   input logic tx_valid_en,
   input logic tx_track_en,
@@ -151,11 +153,21 @@ module PhySignalTranslation_checker
         enp_eq_o == '1 && enn_eq_o == '0);
   end
 
-  // While selected, the controller sets Rx termination, every leg on or off
-  // as Rx Termination Status says, unless PhyTest keeps it
+  // While selected, the controller sets Rx termination as Rx Termination
+  // Status says, unless PhyTest keeps it: a terminated lane takes every leg,
+  // or the rate table's code with `term_from_rate_table`; an unterminated
+  // lane none
+  logic [RES_W-1:0] term_legs;
+  assign term_legs = term_from_rate_table ? term_code : '1;
   assert_pst_rx_term: assert property (
     ctl_sel && !term_from_phytest |->
-      rx_res_on_out == (term_en ? '1 : '0));
+      rx_res_on_out == (term_en ? {S{term_legs}} : '0));
+  cover_pst_rx_term_table: cover property (
+    ctl_sel && !term_from_phytest && term_en && term_from_rate_table &&
+      term_code != '0 && term_code != '1);
+  cover_pst_rx_term_table_off: cover property (
+    ctl_sel && !term_from_phytest && !term_en && term_from_rate_table &&
+      term_code != '0);
   assert_pst_rx_term_phytest: assert property (
     ctl_sel && term_from_phytest |-> rx_res_on_out == rx_res_on_in);
   cover_pst_rx_term_off: cover property (

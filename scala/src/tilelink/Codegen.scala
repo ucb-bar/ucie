@@ -36,7 +36,8 @@ import edu.berkeley.cs.uciedigital.phy.macros.{
   DccStatusIO,
   RxDataLane,
   TxLane,
-  TxLaneCtlIO
+  TxLaneCtlIO,
+  ZqCal
 }
 import edu.berkeley.cs.uciedigital.phy.Phy
 import edu.berkeley.cs.uciedigital.phy.macros.clocking.ClockingTile
@@ -87,6 +88,12 @@ trait Formatter {
     */
   def formatDeclare(name: String): String
   def formatAssign(name: String, value: String): String
+
+  /** Sets a function's output argument (`Datatype.LongOut`). */
+  def formatAssignOut(name: String, value: String): String
+
+  /** A variable passed as a called function's output argument. */
+  def formatOutArg(name: String): String
   def breakStmt(): String
   def formatWaitCycles(n: Int): String
   def formatBool(bool: Boolean): String
@@ -124,6 +131,9 @@ trait Formatter {
 sealed trait Datatype
 object Datatype {
   case object Long extends Datatype
+
+  /** A 64-bit result the function hands back: an SV `output`, a C pointer. */
+  case object LongOut extends Datatype
 }
 
 case class Arg(name: String, datatype: Datatype)
@@ -146,9 +156,10 @@ class SystemVerilogFormatter extends Formatter {
         .map {
           case Arg(name, datatype) => {
             val datatypeString = datatype match {
-              case Datatype.Long => "[63:0]"
+              case Datatype.Long    => "input [63:0]"
+              case Datatype.LongOut => "output [63:0]"
             }
-            s"input $datatypeString $name"
+            s"$datatypeString $name"
           }
         }
         .mkString(", ")});
@@ -208,6 +219,9 @@ end
   }
   def formatDeclare(name: String): String = s"reg [63:0] $name;\n"
   def formatAssign(name: String, value: String): String = s"$name = $value;\n"
+  def formatAssignOut(name: String, value: String): String =
+    formatAssign(name, value)
+  def formatOutArg(name: String): String = name
   def breakStmt(): String = {
     "break;\n"
   }
@@ -387,6 +401,14 @@ object Codegen {
   val txCtlEnnEqLsb: BigInt =
     txCtlLsb("ENN_EQ", TxLaneCtlIO.raw(0, 0, 0, 1, 0))
 
+  /** Every bit of `ENP` and of `ENN` in the packed `TxLaneCtlIO` word, so
+    * `zq_apply` can set the driver's impedance and leave the rest.
+    */
+  val txCtlEnpMask: BigInt =
+    ((BigInt(1) << TxLane.DriverSegments) - 1) << txCtlEnpLsb.toInt
+  val txCtlEnnMask: BigInt =
+    ((BigInt(1) << TxLane.DriverSegments) - 1) << txCtlEnnLsb.toInt
+
   /** Positions of the fields of `txDcc_N`/`rxDcc_N` and of their status, each
     * from a word with only that field's lowest bit set, so a new field cannot
     * silently move one.
@@ -525,11 +547,11 @@ object Codegen {
   /** Where each field sits in a rate table entry.
     *
     * Chisel packs a bundle's first field into the most significant bits, so
-    * these follow `ClkRateCfgIO`'s declaration order from the top: the TX
-    * quadrature coarse phase, the global delay tap count, the TX gate edge
-    * select, the UCIe main clock select, TX division, then the PLL8 and PLL12
-    * enables in the two low bits. The X2 multiplier has no enable: it runs
-    * whenever PLL8 does.
+    * these follow `ClkRateCfgIO`'s declaration order from the top: the RX
+    * termination code, the TX quadrature coarse phase, the global delay tap
+    * count, the TX gate edge select, the UCIe main clock select, TX division,
+    * then the PLL8 and PLL12 enables in the two low bits. The X2 multiplier has
+    * no enable: it runs whenever PLL8 does.
     */
   val rateCfgTxClkDivLsb: Int = 2
   val rateCfgMainClkSelLsb: Int =
@@ -539,6 +561,34 @@ object Codegen {
   val rateCfgDelayTapsLsb: Int = rateCfgClkGateEdgeSelLsb + 1
   val rateCfgTxClkPhaseLsb: Int =
     rateCfgDelayTapsLsb + UcieClkRegs.delayTapsWidth
+
+  /** Where an entry's RX termination code sits, read off the Chisel type: the
+    * position of its lowest bit in an entry holding only that bit.
+    */
+  val rateCfgRxTermCodeLsb: Int =
+    (new ClkRateCfgIO)
+      .Lit(
+        _.rxTermCode -> 1.U,
+        _.txClkPhase -> 0.U,
+        _.delayTaps -> 0.U,
+        _.clkGateEdgeSel -> false.B,
+        _.mainClkSel -> 0.U,
+        _.txClkDiv -> 0.U,
+        _.pll8En -> false.B,
+        _.pll12En -> false.B
+      )
+      .litValue
+      .lowestSetBit
+  require(
+    rateCfgRxTermCodeLsb ==
+      rateCfgTxClkPhaseLsb + ClockingTile.txClkPhaseWidth,
+    "the rate table's termination code must sit above every other field, so " +
+      "they keep their positions"
+  )
+
+  /** Every bit of an entry's RX termination code. */
+  val rateCfgRxTermCodeMask: BigInt =
+    ((BigInt(1) << RxDataLane.TerminationBits) - 1) << rateCfgRxTermCodeLsb
 
   /** Where each field sits in `repairClkPhase` (`RepairClkPhaseIO`, packed most
     * significant first): the edge select in bit 0, then the delay taps, the
@@ -639,6 +689,32 @@ object Codegen {
 
   /** Reads `setup_ucie_digital` waits for the link to come up. */
   val linkUpPollTries: Int = 1 << 24
+
+  /** Reads of `zqCalDone` `zq_calibrate` makes before giving up. A calibration
+    * is at most about 170 decisions of 79 controller cycles, some 13,500 chip
+    * clock cycles, and each read takes at least one, so this covers it however
+    * fast the reads are.
+    */
+  val zqPollTries: Int = 1 << 16
+
+  /** Register reads `zq_calibrate_manual` waits between changing the macro's
+    * inputs and strobing its comparators. C has no timer, and each read takes
+    * at least a chip clock cycle, so this is at least the controller's own
+    * settle time (`ZqCal.SettleCycles`, 150 ns at 500 MHz) with a third more as
+    * margin. Like the controller, it relies on a chip clock of 500 MHz or
+    * slower.
+    */
+  val zqSettleReads: Int = ZqCal.SettleCycles + 25
+
+  /** Register reads for the controller's synchronizers, which pass `start` and
+    * the comparators' outputs on three chip clock cycles after they change.
+    */
+  val zqSyncReads: Int = 4
+
+  /** Comparator decisions one pass of `zq_calibrate_manual`'s search can take:
+    * every termination code once, then one past the end.
+    */
+  val zqMaxDecisions: Int = (1 << ZqCal.TermBits) + 1
 
   /** `pll_lock_ungate`: reads of each PLL's loop code per window, windows a
     * code must hold still for, windows before it gives up, the most a locked
@@ -1035,9 +1111,10 @@ class CFormatter extends Formatter {
 
   private def renderArg(arg: Arg): String = {
     val ty = arg.datatype match {
-      case Datatype.Long => "uint64_t"
+      case Datatype.Long    => "uint64_t "
+      case Datatype.LongOut => "uint64_t *"
     }
-    s"$ty ${arg.name}"
+    s"$ty${arg.name}"
   }
 
   def formatFn(
@@ -1107,6 +1184,11 @@ ${Codegen.indent(body)}
   def formatDeclare(name: String): String = s"uint64_t $name;\n"
 
   def formatAssign(name: String, value: String): String = s"$name = $value;\n"
+
+  def formatAssignOut(name: String, value: String): String =
+    s"*$name = $value;\n"
+
+  def formatOutArg(name: String): String = s"&$name"
 
   def breakStmt(): String = "break;\n"
 
@@ -1304,6 +1386,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("txCtlEnnLsb", Codegen.txCtlEnnLsb),
         ("txCtlEnpEqLsb", Codegen.txCtlEnpEqLsb),
         ("txCtlEnnEqLsb", Codegen.txCtlEnnEqLsb),
+        ("txCtlEnpMask", Codegen.txCtlEnpMask),
+        ("txCtlEnnMask", Codegen.txCtlEnnMask),
         ("trainLfsrSeed", Codegen.trainLfsrSeed),
         // Lane `i`'s seed out of reset, and from `seed_lfsrs`, is
         // `trainLfsrSeed + i * lfsrSeedLaneStep`.
@@ -1342,6 +1426,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("rateCfgClkGateEdgeSelLsb", BigInt(Codegen.rateCfgClkGateEdgeSelLsb)),
         ("rateCfgDelayTapsLsb", BigInt(Codegen.rateCfgDelayTapsLsb)),
         ("rateCfgTxClkPhaseLsb", BigInt(Codegen.rateCfgTxClkPhaseLsb)),
+        ("rateCfgRxTermCodeLsb", BigInt(Codegen.rateCfgRxTermCodeLsb)),
+        ("rateCfgRxTermCodeMask", Codegen.rateCfgRxTermCodeMask),
         (
           "repairClkPhaseDelayTapsLsb",
           BigInt(Codegen.repairClkPhaseDelayTapsLsb)
@@ -1401,7 +1487,16 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("dccStatusCmpDecLsb", Codegen.dccStatusCmpDecLsb),
         ("dccStatusCalibratingLsb", Codegen.dccStatusCalibratingLsb),
         ("dccStatusTrackingLsb", Codegen.dccStatusTrackingLsb),
-        ("dccStatusCodeLsb", Codegen.dccStatusCodeLsb)
+        ("dccStatusCodeLsb", Codegen.dccStatusCodeLsb),
+        // ZQ calibration: the steps' bits in `zqCalSat`, `zqCalStepEn` and
+        // `zqCmpOut`, and the largest termination and driver codes.
+        ("zqStepTerm", BigInt(ZqCal.TermStep)),
+        ("zqStepPullUp", BigInt(ZqCal.PullUpStep)),
+        ("zqStepPullDown", BigInt(ZqCal.PullDownStep)),
+        ("zqTermMaxCode", (BigInt(1) << ZqCal.TermBits) - 1),
+        ("zqSegments", BigInt(ZqCal.Segments)),
+        ("zqSettleReads", BigInt(Codegen.zqSettleReads)),
+        ("zqSyncReads", BigInt(Codegen.zqSyncReads))
       ) ++ PhyTest.DebugMuxInputs.zipWithIndex.map { case (input, i) =>
         // `debugMuxSel` codes, one per observation mux input.
         (s"debugMux${input.capitalize}", BigInt(i))
@@ -5323,6 +5418,444 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.toString
   }
 
+  /** Waits `reads` reads of a clock register block register: at least that many
+    * chip clock cycles. C has no timer, and each read takes at least a chip
+    * clock cycle, as `wait_tx_gate` relies on.
+    */
+  def formatZqWaitFn(): String = {
+    val body = new StringBuilder
+    body.append(f.formatDeclare("i"))
+    body.append(f.formatDeclare("r"))
+    body.append(f.formatDeclare("v"))
+    body.append(f.formatAssign("i", f.formatLong(0)))
+    body.append(f.formatAssign("v", f.formatLong(0)))
+    val loop = new StringBuilder
+    loop.append(
+      f.formatReadReg(
+        "regDrv",
+        "r",
+        f.formatConstantRef("zqCmpOut"),
+        declareVar = false
+      )
+    )
+    // Kept, so the read counts as used
+    loop.append(f.formatAssign("v", "v | r"))
+    loop.append(f.formatAssign("i", s"i + ${f.formatLong(1)}"))
+    body.append(f.formatWhileLoop("i < reads", loop.toString))
+    f.formatFn(
+      "zq_wait",
+      body.toString,
+      args = Seq(Arg("reads", Datatype.Long))
+    )
+  }
+
+  /** Runs a ZQ calibration on the controller and returns its results: `done` (0
+    * if it never finished), `sat` (per step, bit `zqStepTerm` first: the search
+    * ended at a code limit, so that step's target is out of range, as with no
+    * resistor on the ZQ bump), and the codes as the lanes take them: `res_on`
+    * for `RES_ON`, `enp` and `enn` one bit per driver segment.
+    *
+    * Leaves manual mode, raises `zqCalStart` with it low long enough for the
+    * controller to see the edge, polls `zqCalDone` up to `Codegen.zqPollTries`
+    * times, reads the results and drops `zqCalStart`. A calibration takes 10 to
+    * 30 us at a 500 MHz chip clock. `done` clears only as the controller takes
+    * the start edge, a few cycles after the write, so the poll starts after
+    * `zqSyncReads` reads and cannot see the last calibration's.
+    *
+    * Only on the link with the ZQ calibration (`hasZqCal`); elsewhere `done`
+    * stays 0. The codes then go to every link with `zq_apply`.
+    */
+  def formatZqCalibrateFn(): String = {
+    val body = new StringBuilder
+    body.append(f.formatDeclare("d"))
+    body.append(f.formatDeclare("v"))
+    body.append(formatWriteNamedReg("zqManualEn", f.formatLong(0)))
+    body.append(formatWriteNamedReg("zqCalStart", f.formatLong(0)))
+    body.append(
+      f.formatFnCall("zq_wait", Seq(f.formatConstantRef("zqSyncReads")))
+    )
+    body.append(formatWriteNamedReg("zqCalStart", f.formatLong(1)))
+    body.append(
+      f.formatFnCall("zq_wait", Seq(f.formatConstantRef("zqSyncReads")))
+    )
+    body.append(f.formatAssign("d", f.formatLong(0)))
+    val poll = new StringBuilder
+    poll.append(
+      f.formatReadReg(
+        "regDrv",
+        "d",
+        f.formatConstantRef("zqCalDone"),
+        declareVar = false
+      )
+    )
+    poll.append(f.formatIfStmt(s"d != ${f.formatLong(0)}", f.breakStmt()))
+    body.append(f.formatForLoop("w", Codegen.zqPollTries, poll.toString))
+    body.append(
+      f.formatIfStmt(
+        s"d == ${f.formatLong(0)}",
+        f.formatPrintStmt(
+          "zq_calibrate: the calibration never finished; is this the link " +
+            "with the ZQ calibration?"
+        )
+      )
+    )
+    body.append(f.formatAssignOut("done", "d"))
+    for (
+      (out, reg) <- Seq(
+        "sat" -> "zqCalSat",
+        "res_on" -> "zqCalResOnCode",
+        "enp" -> "zqCalEnpCode",
+        "enn" -> "zqCalEnnCode"
+      )
+    ) {
+      body.append(
+        f.formatReadReg(
+          "regDrv",
+          "v",
+          f.formatConstantRef(reg),
+          declareVar = false
+        )
+      )
+      body.append(f.formatAssignOut(out, "v"))
+    }
+    body.append(formatWriteNamedReg("zqCalStart", f.formatLong(0)))
+    f.formatFn(
+      "zq_calibrate",
+      body.toString,
+      args = Seq(
+        Arg("done", Datatype.LongOut),
+        Arg("sat", Datatype.LongOut),
+        Arg("res_on", Datatype.LongOut),
+        Arg("enp", Datatype.LongOut),
+        Arg("enn", Datatype.LongOut)
+      )
+    )
+  }
+
+  /** Writes ZQ calibration codes into every lane of the link at `base`, by
+    * read-modify-write so nothing else moves: `enp` and `enn` (one bit per
+    * segment, as `zq_calibrate` returns them) into the driver of every TX tile
+    * word that is driving (any `ENP` or `ENN` bit on), the data, valid, track
+    * and clock lanes, the loopback lane's slot and the TX data debug lane
+    * (`debugTxctlTile`); `res_on` into every RX lane's `resOn`, both clock
+    * bumps and the loopback lane included, and into every rate table entry's
+    * termination code.
+    *
+    * PhyTest runs the lanes on these. The UCIe controller drives its enabled
+    * lanes at them too, but terminates a lane with every leg on unless
+    * `rxTermFromRateTable` is set: then it takes the rate table's code for the
+    * operating rate, which this fills at every rate. `ucieRxTermFromPhyTest`
+    * instead keeps PhyTest's `resOn`.
+    *
+    * A driver that is off (every `ENP` and `ENN` bit clear) stays off, so
+    * switch a lane on before applying the codes to it. `setup_ucie` and
+    * `setup_ucie_digital` drive every lane at full strength and termination,
+    * and `set_rate_cfg` writes a whole entry with a code of 0, so run this
+    * after them.
+    */
+  def formatZqApplyFn(): String = {
+    val body = new StringBuilder
+    body.append(f.formatDeclare("v"))
+    body.append(f.formatDeclare("mask"))
+    body.append(f.formatDeclare("drive"))
+    body.append(f.formatDeclare("term"))
+    body.append(
+      f.formatAssign(
+        "mask",
+        s"${f.formatConstantRef("txCtlEnpMask")} | ${f.formatConstantRef("txCtlEnnMask")}"
+      )
+    )
+    body.append(
+      f.formatAssign(
+        "drive",
+        s"((enp << ${f.formatConstantRef("txCtlEnpLsb")}) & " +
+          s"${f.formatConstantRef("txCtlEnpMask")}) | " +
+          s"((enn << ${f.formatConstantRef("txCtlEnnLsb")}) & " +
+          s"${f.formatConstantRef("txCtlEnnMask")})"
+      )
+    )
+    body.append(
+      f.formatAssign(
+        "term",
+        s"(res_on << ${f.formatConstantRef("rateCfgRxTermCodeLsb")}) & " +
+          f.formatConstantRef("rateCfgRxTermCodeMask")
+      )
+    )
+    val tileAddr = s"${f.formatConstantRef("txctl")} + i * " +
+      s"${f.formatConstantRef("txctlWidth")} + ${f.formatConstantRef("txctlTileOfs")}"
+    val tx = new StringBuilder
+    tx.append(f.formatReadReg("regDrv", "v", tileAddr, declareVar = false))
+    tx.append(
+      f.formatIfStmt(
+        "(v & mask) != 0",
+        f.formatWriteReg("regDrv", tileAddr, "(v & ~mask) | drive")
+      )
+    )
+    // Every slot: the lanes, then the loopback lane's
+    body.append(f.formatForLoop("i", params.numLanes + 5, tx.toString))
+    val debugAddr = f.formatConstantRef("debugTxctlTile")
+    body.append(f.formatReadReg("regDrv", "v", debugAddr, declareVar = false))
+    body.append(
+      f.formatIfStmt(
+        "(v & mask) != 0",
+        f.formatWriteReg("regDrv", debugAddr, "(v & ~mask) | drive")
+      )
+    )
+    val rx = new StringBuilder
+    rx.append(
+      f.formatWriteReg(
+        "regDrv",
+        s"${f.formatConstantRef("rxctl")} + i * " +
+          s"${f.formatConstantRef("rxctlWidth")} + ${f.formatConstantRef("rxctlResOnOfs")}",
+        "res_on"
+      )
+    )
+    body.append(f.formatForLoop("i", params.numLanes + 5, rx.toString))
+    val rateAddr = s"${f.formatConstantRef("rateCfg")} + i * " +
+      f.formatConstantRef("rateCfgWidth")
+    val rate = new StringBuilder
+    rate.append(f.formatReadReg("regDrv", "v", rateAddr, declareVar = false))
+    rate.append(
+      f.formatWriteReg(
+        "regDrv",
+        rateAddr,
+        s"(v & ~${f.formatConstantRef("rateCfgRxTermCodeMask")}) | term"
+      )
+    )
+    body.append(f.formatForLoop("i", UcieClkRegs.rateCfgs, rate.toString))
+    f.formatFn(
+      "zq_apply",
+      body.toString,
+      args = Seq(
+        Arg("res_on", Datatype.Long),
+        Arg("enp", Datatype.Long),
+        Arg("enn", Datatype.Long)
+      )
+    )
+  }
+
+  /** One comparator decision of `zq_calibrate_manual`, as the controller takes
+    * it: drives step `step`'s replica at `code` (binary for the termination,
+    * that many segments for the pull-up and pull-down), waits `zqSettleReads`
+    * reads for the macro to settle, raises and lowers the strobe, waits for the
+    * controller's synchronizer and reads that step's comparator. The
+    * comparator's inputs are exchanged with `swap`, so its output is inverted
+    * then. `up` is the direction the search moves: 1 for a larger code, a
+    * termination or pull-down too weak, a pull-up too strong the other way
+    * round.
+    */
+  def formatZqManualDecideFn(): String = {
+    val body = new StringBuilder
+    val one = f.formatLong(1)
+    val segments = s"(($one << code) - $one)"
+    body.append(f.formatDeclare("v"))
+    body.append(f.formatDeclare("act"))
+    for (
+      (step, reg, value) <- Seq(
+        (ZqCal.TermStep, "zqManualResOnPad", "code"),
+        (ZqCal.PullUpStep, "zqManualEnp", segments),
+        (ZqCal.PullDownStep, "zqManualEnn", segments)
+      )
+    ) {
+      body.append(
+        f.formatIfStmt(
+          s"step == ${f.formatLong(step)}",
+          formatWriteNamedReg(reg, value)
+        )
+      )
+    }
+    body.append(
+      f.formatFnCall("zq_wait", Seq(f.formatConstantRef("zqSettleReads")))
+    )
+    body.append(formatWriteNamedReg("zqManualClk", one))
+    body.append(formatWriteNamedReg("zqManualClk", f.formatLong(0)))
+    body.append(
+      f.formatFnCall("zq_wait", Seq(f.formatConstantRef("zqSyncReads")))
+    )
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "v",
+        f.formatConstantRef("zqCmpOut"),
+        declareVar = false
+      )
+    )
+    // Above its reference, with the inputs back the right way round
+    body.append(f.formatAssign("act", s"((v >> step) & $one) ^ swap"))
+    body.append(
+      f.formatAssignOut(
+        "up",
+        s"(step == ${f.formatLong(ZqCal.PullUpStep)}) ? (act ^ $one) : act"
+      )
+    )
+    f.formatFn(
+      "zq_manual_decide",
+      body.toString,
+      args = Seq(
+        Arg("step", Datatype.Long),
+        Arg("code", Datatype.Long),
+        Arg("swap", Datatype.Long),
+        Arg("up", Datatype.LongOut)
+      )
+    )
+  }
+
+  /** One pass of `zq_calibrate_manual`'s search for step `step`, from code
+    * `start` with the comparator's inputs exchanged if `swap`: one code at a
+    * time until the direction reverses, keeping the larger (stronger) of the
+    * two codes around the reversal, or until the code limit, which sets `sat`.
+    * The controller's rules (`zq_cal_ctrl.v`, "END OF A PASS").
+    */
+  def formatZqManualPassFn(): String = {
+    val body = new StringBuilder
+    val (zero, one) = (f.formatLong(0), f.formatLong(1))
+    for (v <- Seq("c", "up", "prev_up", "first", "limit", "s"))
+      body.append(f.formatDeclare(v))
+    body.append(f.formatAssign("c", "start"))
+    body.append(f.formatAssign("first", one))
+    body.append(f.formatAssign("prev_up", zero))
+    body.append(f.formatAssign("s", zero))
+    body.append(
+      f.formatAssign(
+        "limit",
+        s"(step == ${f.formatLong(ZqCal.TermStep)}) ? " +
+          s"${f.formatConstantRef("zqTermMaxCode")} : ${f.formatConstantRef("zqSegments")}"
+      )
+    )
+    val loop = new StringBuilder
+    loop.append(
+      f.formatFnCall(
+        "zq_manual_decide",
+        Seq("step", "c", "swap", f.formatOutArg("up"))
+      )
+    )
+    loop.append(
+      f.formatIfStmt(
+        s"first == $zero && up != prev_up",
+        f.formatAssign("c", "c + up") + f.breakStmt()
+      )
+    )
+    loop.append(
+      f.formatIfStmt(
+        s"(up != $zero && c == limit) || (up == $zero && c == $zero)",
+        f.formatAssign("s", one) + f.breakStmt()
+      )
+    )
+    loop.append(f.formatAssign("c", s"(up != $zero) ? c + $one : c - $one"))
+    loop.append(f.formatAssign("first", zero))
+    loop.append(f.formatAssign("prev_up", "up"))
+    body.append(f.formatForLoop("d", Codegen.zqMaxDecisions, loop.toString))
+    body.append(f.formatAssignOut("code", "c"))
+    body.append(f.formatAssignOut("sat", "s"))
+    f.formatFn(
+      "zq_manual_pass",
+      body.toString,
+      args = Seq(
+        Arg("step", Datatype.Long),
+        Arg("start", Datatype.Long),
+        Arg("swap", Datatype.Long),
+        Arg("code", Datatype.LongOut),
+        Arg("sat", Datatype.LongOut)
+      )
+    )
+  }
+
+  /** Runs the controller's calibration in software, through the manual
+    * registers, and returns what `zq_calibrate` would: `sat` and the three
+    * codes. For bring-up, to watch or vary each decision; on the same macro it
+    * finds the controller's codes.
+    *
+    * The macro's inputs go to rest (all 0) and the controller to manual mode.
+    * Then each step, termination, pull-up, pull-down, runs two passes of
+    * `zq_manual_pass` from code 0: pass A with the comparator's inputs as they
+    * are, pass B from pass A's code with them exchanged (`zqManualSwap`), which
+    * cancels the comparator's offset. The step's code is the mean, a half
+    * rounded up: (A + B + 1) / 2. The pull-up runs loaded by the termination's
+    * code (`zqManualResOnInt`), and the pull-down with the pad's termination
+    * off. Each decision waits `zqSettleReads` reads after the inputs or the
+    * swap change, as the controller does. Ends with the inputs at rest and
+    * manual mode off, so the controller has the macro again.
+    */
+  def formatZqCalibrateManualFn(): String = {
+    val body = new StringBuilder
+    val (zero, one) = (f.formatLong(0), f.formatLong(1))
+    for (v <- Seq("a", "sa", "b", "sb", "s", "term", "pu", "pd"))
+      body.append(f.formatDeclare(v))
+    val rest = Seq(
+      "zqManualClk",
+      "zqManualSwap",
+      "zqManualResOnPad",
+      "zqManualResOnInt",
+      "zqManualEnp",
+      "zqManualEnn"
+    ).map(formatWriteNamedReg(_, zero)).mkString
+    body.append(rest)
+    body.append(formatWriteNamedReg("zqManualEn", one))
+    body.append(f.formatAssign("s", zero))
+    for (
+      (step, result) <- Seq(
+        ZqCal.TermStep -> "term",
+        ZqCal.PullUpStep -> "pu",
+        ZqCal.PullDownStep -> "pd"
+      )
+    ) {
+      // Only this step's replica: the pull-up loaded by the termination's
+      // code, the pull-down with the pad's termination off
+      if (step == ZqCal.PullUpStep) {
+        body.append(formatWriteNamedReg("zqManualResOnPad", zero))
+        body.append(formatWriteNamedReg("zqManualResOnInt", "term"))
+      }
+      if (step == ZqCal.PullDownStep) {
+        body.append(formatWriteNamedReg("zqManualResOnInt", zero))
+        body.append(formatWriteNamedReg("zqManualEnp", zero))
+      }
+      val k = f.formatLong(step)
+      body.append(
+        f.formatFnCall(
+          "zq_manual_pass",
+          Seq(k, zero, zero, f.formatOutArg("a"), f.formatOutArg("sa"))
+        )
+      )
+      body.append(formatWriteNamedReg("zqManualSwap", one))
+      body.append(
+        f.formatFnCall(
+          "zq_manual_pass",
+          Seq(k, "a", one, f.formatOutArg("b"), f.formatOutArg("sb"))
+        )
+      )
+      body.append(formatWriteNamedReg("zqManualSwap", zero))
+      body.append(f.formatAssign(result, s"(a + b + $one) >> $one"))
+      body.append(f.formatAssign("s", s"s | ((sa | sb) << $k)"))
+    }
+    body.append(rest)
+    body.append(formatWriteNamedReg("zqManualEn", zero))
+    body.append(f.formatAssignOut("sat", "s"))
+    body.append(f.formatAssignOut("res_on", "term"))
+    body.append(f.formatAssignOut("enp", s"($one << pu) - $one"))
+    body.append(f.formatAssignOut("enn", s"($one << pd) - $one"))
+    f.formatFn(
+      "zq_calibrate_manual",
+      body.toString,
+      args = Seq(
+        Arg("sat", Datatype.LongOut),
+        Arg("res_on", Datatype.LongOut),
+        Arg("enp", Datatype.LongOut),
+        Arg("enn", Datatype.LongOut)
+      )
+    )
+  }
+
+  /** The ZQ calibration helpers, callees first. */
+  def formatZqFns(): String =
+    Seq(
+      formatZqWaitFn(),
+      formatZqCalibrateFn(),
+      formatZqApplyFn(),
+      formatZqManualDecideFn(),
+      formatZqManualPassFn(),
+      formatZqCalibrateManualFn()
+    ).mkString
+
   def formatDefines(): String =
     Codegen.requireUniqueDefines(formatRegs() + formatConstants())
 
@@ -5398,6 +5931,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatTlSimpleLoopbackFn())
     sb.append(formatTlSidebandLoopbackFn())
     sb.append(formatTlLongLoopbackFn())
+    sb.append(formatZqFns())
     sb.toString
   }
 
@@ -5546,6 +6080,8 @@ object GenUcieHeader {
     sb.append(cg.formatTrainSwCenterTxFn())
     sb.append("\n")
     sb.append(cg.formatSetupUcieDigitalFn(atRate = true, swTrained = true))
+    sb.append("\n")
+    sb.append(cg.formatZqFns())
     sb.append("\n#endif\n")
     sb.toString
   }

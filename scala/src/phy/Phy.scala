@@ -267,6 +267,16 @@ class PhyClkRstIO extends Bundle {
   // The PSIJ tracker and trainer PLL, on a PHY that has them.
   val psij = new PhyPsijIO
 
+  // The chip clock and the chip reset, as the clock register block takes
+  // them: the reset asynchronous and active high, released in step with the
+  // clock. The ZQ calibration controller runs on them, so its settings and
+  // status reach that block with no crossing. 500 MHz or slower
+  // (`ZqCal.MaxClockMHz`).
+  val chipClk = Input(Clock())
+  val chipRst = Input(Bool())
+  // The ZQ calibration, on a PHY that has it.
+  val zqCal = new PhyZqCalIO
+
   // Per-PLL lock from the clocking tile, which ties both high (the PLL cells
   // have no lock output). After a change, the register block waits for the
   // PLL `mainClkSel` selects before opening the clocks. X2 counts as locked
@@ -442,7 +452,7 @@ class PhyRstRawPinsIO(numLanes: Int) extends Bundle {
   val rxClkGate = Bool()
 }
 
-class PhyIO(numLanes: Int = 16) extends Bundle {
+class PhyIO(numLanes: Int = 16, hasZqCal: Boolean = false) extends Bundle {
   // DIGITAL INTERFACE
   // =====================
   val clkRst = new PhyClkRstIO
@@ -457,6 +467,9 @@ class PhyIO(numLanes: Int = 16) extends Bundle {
   // TOP INTERFACE
   // =====================
   val top = new PhyBumpsIO(numLanes)
+  // The ZQ bump, with the external 50 ohm resistor, on a PHY with the ZQ
+  // calibration.
+  val zqCal50ohm = Option.when(hasZqCal)(Input(Bool()))
 }
 
 /** @param psijTrackerLane
@@ -465,16 +478,19 @@ class PhyIO(numLanes: Int = 16) extends Bundle {
   *   whether the PHY has the PSIJ trainer PLL
   * @param dccCalImpl
   *   the source of `dcc_cal`, the controller beside each lane tile
+  * @param hasZqCal
+  *   whether the PHY has the ZQ calibration macro and its controller
   */
 class Phy(
     numLanes: Int = 16,
     clkDistLayout: ClkDistLayout = ClkDistLayout.Behavioral,
     psijTrackerLane: Option[Int] = None,
     hasPsijPll: Boolean = false,
-    dccCalImpl: DccCalImpl = DccCalImpl.Model
+    dccCalImpl: DccCalImpl = DccCalImpl.Model,
+    hasZqCal: Boolean = false
 )(implicit includeDefaultModels: Boolean = false)
     extends RawModule {
-  val io = IO(new PhyIO(numLanes))
+  val io = IO(new PhyIO(numLanes, hasZqCal))
   psijTrackerLane.foreach(lane =>
     require(
       lane >= 0 && lane < numLanes,
@@ -774,6 +790,23 @@ class Phy(
     io.clkRst.psij.pllStatus := 0.U.asTypeOf(io.clkRst.psij.pllStatus)
   }
   io.debug.psijPllDiv16 := clkDist.io.muxPsijPllDiv16
+
+  // ZQ CALIBRATION
+  //
+  // The macro and its controller (`ZqCal`), on the chip clock and chip reset,
+  // like the clock register block that drives them. The controller never
+  // drives the lanes: software copies its codes into them. Without it, the
+  // status reads 0.
+  if (hasZqCal) {
+    val zqCal = Module(new ZqCal)
+    zqCal.suggestName("zqCal")
+    zqCal.io.clk := io.clkRst.chipClk
+    zqCal.io.rstN := !io.clkRst.chipRst
+    zqCal.io.zq := io.zqCal50ohm.get
+    zqCal.io.regs <> io.clkRst.zqCal
+  } else {
+    io.clkRst.zqCal.status := 0.U.asTypeOf(io.clkRst.zqCal.status)
+  }
 
   // The UI delays and the backup handoff registers below hold only data, so
   // they take each datapath reset flop directly, as an asynchronous reset,
