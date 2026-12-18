@@ -76,7 +76,14 @@ case class UcieTLParams(
     // Source of `dcc_cal`, the controller beside each lane tile: the public
     // model, or the real controller from physical design (see
     // `DccCalImpl`).
-    dccCalImpl: DccCalImpl = DccCalImpl.Model
+    dccCalImpl: DccCalImpl = DccCalImpl.Model,
+    // Whether the PHY has the ZQ calibration macro, its controller and the ZQ
+    // bump (`UcieBumpsIO.zq_cal_50ohm`) for the external resistor. One macro
+    // serves every link on a chip, since software copies its codes into each,
+    // so a chip builds it into a single link. Without it its registers read 0
+    // and drop writes. The controller runs on the chip clock, which must be
+    // 500 MHz or slower (`ZqCal.MaxClockMHz`).
+    hasZqCal: Boolean = false
 ) extends ChipletLinkParams
     with ChipletLinkWrapperInstantiationLike {
   def managerBusWhere = managerWhere

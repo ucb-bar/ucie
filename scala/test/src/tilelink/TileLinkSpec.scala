@@ -50,6 +50,9 @@ abstract class TestDriver extends ExtModule {
   def mbReqs: Seq[TLRequestDescriptor] = Seq.empty
   def mbMaxInflight: Int = 1
   def stallCycles: Int = 0
+
+  /** Whether the harness fits the external resistor on the ZQ bump. */
+  def zqResistorFitted: Boolean = true
 }
 
 /** SystemVerilog every `SVTestDriver`-style stimulus starts with: the register
@@ -350,7 +353,7 @@ class SimTop[T <: SVTestDriver](
   withClockAndReset(drv.digitalClock, drv.reset) {
     val harness = Module(
       LazyModule(
-        new TestHarness
+        new TestHarness(zqResistorFitted = drv.zqResistorFitted)
       ).module
     )
     harness.io.ucieBypassClock := drv.ucieBypassClock
@@ -367,8 +370,13 @@ object TestHarness {
   val beatBytes = 8
 }
 
-class TestHarness(implicit p: Parameters, includeDefaultModels: Boolean = true)
-    extends LazyModule {
+/** One die with its PHY looped back, and the ZQ calibration, with the external
+  * resistor on the ZQ bump if `zqResistorFitted`.
+  */
+class TestHarness(zqResistorFitted: Boolean = true)(implicit
+    p: Parameters,
+    includeDefaultModels: Boolean = true
+) extends LazyModule {
 
   val clockNode = ClockSourceNode(Seq(ClockSourceParameters()))
   val tltReg = LazyModule(
@@ -390,7 +398,8 @@ class TestHarness(implicit p: Parameters, includeDefaultModels: Boolean = true)
       UcieTLParams(
         includeDefaultModels = includeDefaultModels,
         sim = true,
-        maxInflight = 1
+        maxInflight = 1,
+        hasZqCal = true
       ),
       Seq(AddressSet(0x0, 0xffffL)),
       TestHarness.beatBytes,
@@ -440,6 +449,8 @@ class TestHarness(implicit p: Parameters, includeDefaultModels: Boolean = true)
     // 800 MHz source the digital bypass used to be.
     ucieTL.module.io.phy.sidebandBypassClk := io.ucieSidebandBypassClock
     ucieTL.module.io.phy.refClk := io.ucieRefClock
+    // A board's resistor, or none
+    ucieTL.module.io.zq_cal_50ohm.get := zqResistorFitted.B
   }
 }
 
@@ -4315,6 +4326,424 @@ endtask
   }
 }
 
+/** Paths and checks shared by the ZQ calibration drivers. */
+object ZqCalTestDriver {
+  import edu.berkeley.cs.uciedigital.phy.Phy
+
+  private val numLanes = UcieTLParams().numLanes
+  private val phy = "SimTop.harness.ucieTL.phy"
+  private val test = "SimTop.harness.ucieTL.test"
+
+  /** Every TX tile, by name and path: the PHY's lanes in `txctl` order, then
+    * PhyTest's loopback lane (the last `txctl` slot) and its TX data debug lane
+    * (`debugTxctlTile`).
+    */
+  val txTiles: Seq[(String, String)] =
+    (0 until Phy.numTxLanes(numLanes)).map { l =>
+      val name = Phy.laneName("tx", l, numLanes)
+      name -> s"$phy.$name.verilogBlackBox"
+    } ++ Seq(
+      "txloopback" -> s"$test.txloopback.verilogBlackBox",
+      "txdebug" -> s"$test.txdebug.verilogBlackBox"
+    )
+
+  /** Every RX termination, in `rxctl` order: the data, valid and track lanes,
+    * the P clock lane's `RX_CKP`, the N clock bump's `RX_CKN`, and PhyTest's
+    * loopback lane. Only the last is not under the UCIe controller.
+    */
+  val rxTerms: Seq[(String, String)] =
+    (0 until Phy.numRxDataLanes(numLanes)).map { l =>
+      val name = Phy.laneName("rx", l, numLanes)
+      name -> s"$phy.$name.verilogBlackBox.RES_ON"
+    } ++ Seq(
+      "rxClkP" -> s"$phy.rxClkP.verilogBlackBox.RES_ON",
+      "rxClkN" -> s"$phy.rxClkN.RES_ON",
+      "rxloopback" -> s"$test.rxloopback.verilogBlackBox.RES_ON"
+    )
+
+  /** Each TX tile's `Dctrl` before `zq_apply`, which must keep it. */
+  def txDelay(i: Int): Int = 0x101 * (i + 1)
+
+  val items: String = {
+    // The debug lane's driver is left off, and `zq_apply` must keep it off.
+    val txChecks = txTiles.zipWithIndex
+      .map { case ((name, bb), i) =>
+        val (enp, enn) =
+          if (i == txTiles.length - 1) ("64'd0", "64'd0") else ("enp", "enn")
+        s"""  check_tx("$name", $bb.ENP, $bb.ENN, $bb.Dctrl, $bb.ENP_EQ, $bb.ENN_EQ, $enp, $enn, ${txDelay(
+            i
+          )}, fails);"""
+      }
+      .mkString("\n")
+    val rxChecks = rxTerms
+      .map { case (name, pin) =>
+        s"""  check_res_on("$name", $pin, res_on, fails);"""
+      }
+      .mkString("\n")
+    val txSetup = (0 until txTiles.length - 1)
+      .map { i =>
+        val addr =
+          if (i < txTiles.length - 2)
+            s"`TXCTL + $i * `TXCTL_WIDTH + `TXCTL_TILE_OFS"
+          else "`TXCTL + " + i + " * `TXCTL_WIDTH + `TXCTL_TILE_OFS"
+        s"  `WRITE_UCIE(regDrv, $addr, `ENABLE_TX_CTL | (64'd${txDelay(i)} << `TX_CTL_DELAY_LSB));"
+      }
+      .mkString("\n")
+    s"""
+`define ZQM SimTop.harness.ucieTL.phy.zqCal.verilogBlackBox
+
+// The rate table as it stood before `zq_apply`
+reg [63:0] rate_before[8];
+
+// Every TX tile word a `Dctrl` of its own, which `zq_apply` must leave as it
+// is, the debug lane's driver off, which it must leave off, and each rate
+// table entry a clocking of its own
+task automatic zq_setup_lanes();
+$txSetup
+  `WRITE_UCIE(regDrv, `DEBUG_TXCTL_TILE, (`ENABLE_TX_CTL & ~(`TX_CTL_ENP_MASK | `TX_CTL_ENN_MASK)) | (64'd${txDelay(
+        txTiles.length - 1
+      )} << `TX_CTL_DELAY_LSB));
+  for (int r = 0; r < 8; r++) begin
+    set_rate_cfg_with_phase(r, 3, r % 3, r % 4, r % 8, 10 + r, r % 2);
+    `READ_UCIE(regDrv, `RATE_CFG + r * `RATE_CFG_WIDTH, rate_before[r]);
+  end
+endtask
+
+// The resistances the codes give, from the model's own formulas, and the
+// windows they must land in: R_term 45 to 55 ohm, R_pu and R_pd at 0 V 27 to
+// 33 ohm. The codes are one bit per segment, the low segments first.
+task automatic check_zq_codes(input string what, input [63:0] res_on, input [63:0] enp, input [63:0] enn, inout integer fails);
+  integer legs, nu, nd;
+  real r_term, r_pu, r_pd;
+  legs = `ZQM.legs(res_on[5:0]);
+  nu = $$countones(enp);
+  nd = $$countones(enn);
+  r_term = legs == 0 ? 1.0e9 : `ZQM.RU_TERM / legs;
+  r_pu = nu == 0 ? 1.0e9 : `ZQM.A_PU + `ZQM.B_PU / nu;
+  r_pd = nd == 0 ? 1.0e9 : `ZQM.A_PD + `ZQM.B_PD / nd;
+  $$display("ZQ %s: RES_ON %0d (%0d legs, %0.1f ohm), ENP %0d segments (%0.1f ohm), ENN %0d segments (%0.1f ohm at 0 V)",
+            what, res_on, legs, r_term, nu, r_pu, nd, r_pd);
+  if (res_on > 63 || enp != (64'd1 << nu) - 1 || enn != (64'd1 << nd) - 1) begin
+    $$display("FAIL: %s codes are not a termination code and two thermometer codes", what);
+    fails = fails + 1;
+  end
+  if (r_term < 45.0 || r_term > 55.0) begin
+    $$display("FAIL: %s termination %0.1f ohm, outside 45 to 55", what, r_term);
+    fails = fails + 1;
+  end
+  if (r_pu < 27.0 || r_pu > 33.0 || r_pd < 27.0 || r_pd > 33.0) begin
+    $$display("FAIL: %s driver %0.1f ohm up, %0.1f ohm down, outside 27 to 33", what, r_pu, r_pd);
+    fails = fails + 1;
+  end
+endtask
+
+// The macro at rest, as the controller leaves it when idle or done: every
+// replica off, no strobe, no swap. And no decision taken before its node
+// settled.
+task automatic check_zq_rest(input string what, inout integer fails);
+  if (`ZQM.RES_ON_PAD !== 6'd0 || `ZQM.RES_ON_INT !== 6'd0 ||
+      `ZQM.ENP !== 9'd0 || `ZQM.ENN !== 9'd0 || `ZQM.CLK !== 1'b0 ||
+      `ZQM.SWAP !== 1'b0) begin
+    $$display("FAIL: macro not at rest %s: RES_ON_PAD %h RES_ON_INT %h ENP %h ENN %h CLK %b SWAP %b",
+              what, `ZQM.RES_ON_PAD, `ZQM.RES_ON_INT, `ZQM.ENP, `ZQM.ENN, `ZQM.CLK, `ZQM.SWAP);
+    fails = fails + 1;
+  end
+  if (`ZQM.settle_errors != 0) begin
+    $$display("FAIL: the macro decided %0d times before its node settled", `ZQM.settle_errors);
+    fails = fails + 1;
+  end
+endtask
+
+task automatic check_tx(input string name, input [8:0] enp_pin, input [8:0] enn_pin, input [31:0] dctrl, input [3:0] enp_eq, input [3:0] enn_eq, input [63:0] enp, input [63:0] enn, input integer delay, inout integer fails);
+  if (enp_pin !== enp[8:0] || enn_pin !== enn[8:0] || dctrl !== delay ||
+      enp_eq !== 4'hf || enn_eq !== 4'h0) begin
+    $$display("FAIL: %s ENP %b ENN %b Dctrl %h EQ %h/%h, expected ENP %b ENN %b Dctrl %h EQ f/0",
+              name, enp_pin, enn_pin, dctrl, enp_eq, enn_eq, enp[8:0], enn[8:0], delay);
+    fails = fails + 1;
+  end
+endtask
+
+task automatic check_res_on(input string name, input [5:0] pin, input [63:0] res_on, inout integer fails);
+  if (pin !== res_on[5:0]) begin
+    $$display("FAIL: %s RES_ON %0d, expected %0d", name, pin, res_on);
+    fails = fails + 1;
+  end
+endtask
+
+// Every lane runs on the codes, and every rate table entry holds the
+// termination code with its clocking as it was
+task automatic check_zq_lanes(input [63:0] res_on, input [63:0] enp, input [63:0] enn, inout integer fails);
+  reg [63:0] v;
+$txChecks
+$rxChecks
+  for (int r = 0; r < 8; r++) begin
+    `READ_UCIE(regDrv, `RATE_CFG + r * `RATE_CFG_WIDTH, v);
+    if (v !== (rate_before[r] | (res_on << `RATE_CFG_RX_TERM_CODE_LSB))) begin
+      $$display("FAIL: rate %0d entry %h, expected %h with code %0d", r, v, rate_before[r], res_on);
+      fails = fails + 1;
+    end
+  end
+endtask
+"""
+  }
+}
+
+/** ZQ calibration of every lane through the registers, as software runs it: the
+  * controller's search, or with `manual` the same search in software through
+  * the manual registers, then the controller once more. The codes must give
+  * resistances in their windows by the macro model's formulas, and then reach
+  * every lane and rate table entry with `zq_apply`.
+  */
+class ZqCalTestDriver(manual: Boolean = false) extends SVTestDriver {
+  override def desiredName =
+    if (manual) "ZqCalManualTestDriver" else "ZqCalTestDriver"
+
+  // The manual search makes ~100 register reads per decision
+  override def timeoutCycles: Int = 150000
+
+  private val manualRun = s"""
+  // The same search in software, which must find the controller's codes
+  t0 = $$realtime;
+  zq_calibrate_manual(m_sat, m_res_on, m_enp, m_enn);
+  $$display("Manual search: %0.1f us, sat %b", ($$realtime - t0) / 1e6, m_sat[2:0]);
+  check_zq_codes("manual", m_res_on, m_enp, m_enn, fails);
+  if (m_sat != sat || m_res_on != res_on || m_enp != enp || m_enn != enn) begin
+    $$display("FAIL: manual search found %0d/%h/%h sat %b, the controller %0d/%h/%h sat %b",
+              m_res_on, m_enp, m_enn, m_sat, res_on, enp, enn, sat);
+    fails = fails + 1;
+  end
+  `EXPECT_UCIE(regDrv, `ZQ_MANUAL_EN, 64'h0);
+  check_zq_rest("after the manual search", fails);
+
+  // Out of manual mode the controller runs again, a whole calibration
+  t0 = $$realtime;
+  zq_calibrate(done, sat, res_on, enp, enn);
+  t = $$realtime - t0;
+  $$display("Controller again: %0.1f us, done %0d, sat %b", t / 1e6, done, sat[2:0]);
+  if (done != 1 || t < 5e6 || m_res_on != res_on || m_enp != enp || m_enn != enn) begin
+    $$display("FAIL: the controller did not calibrate again after manual mode");
+    fails = fails + 1;
+  end
+  res_on = m_res_on;
+  enp = m_enp;
+  enn = m_enn;
+"""
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : zq
+  reg [63:0] done, sat, res_on, enp, enn;
+  reg [63:0] m_sat, m_res_on, m_enp, m_enn;
+  integer fails;
+  realtime t0, t;
+  fails = 0;
+
+  // The lanes' registers answer once the UCIe reset is released; the clock
+  // block, which runs the calibration, always does
+  `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
+  #20000;
+  zq_setup_lanes();
+  check_zq_rest("out of reset", fails);
+
+  t0 = $$realtime;
+  zq_calibrate(done, sat, res_on, enp, enn);
+  t = $$realtime - t0;
+  $$display("Controller: %0.1f us, done %0d, sat %b", t / 1e6, done, sat[2:0]);
+  if (done != 1 || t > 30e6) begin
+    $$display("FAIL: the calibration did not finish within 30 us");
+    fails = fails + 1;
+  end
+  if (sat != 0) begin
+    $$display("FAIL: a step saturated (sat %b) with the resistor fitted", sat[2:0]);
+    fails = fails + 1;
+  end
+  check_zq_codes("controller", res_on, enp, enn, fails);
+  check_zq_rest("after done", fails);
+${if (manual) manualRun else ""}
+  zq_apply(res_on, enp, enn);
+  #20000;
+  check_zq_lanes(res_on, enp, enn, fails);
+  check_zq_rest("at the end", fails);
+
+  if (fails != 0) $$fatal(1, "%0d ZQ calibration checks failed", fails);
+end
+          """.trim,
+    moduleItems = ZqCalTestDriver.items
+  )
+}
+
+/** No resistor on the ZQ bump: every step of both searches saturates. */
+class ZqCalOpenTestDriver extends SVTestDriver {
+  override def zqResistorFitted: Boolean = false
+
+  setStimulus(
+    "ZqCalOpenTestDriver",
+    s"""
+begin : zq_open
+  reg [63:0] done, sat, res_on, enp, enn;
+  integer fails;
+  fails = 0;
+
+  zq_calibrate(done, sat, res_on, enp, enn);
+  $$display("Open: done %0d, sat %b, codes %0d/%h/%h", done, sat[2:0], res_on, enp, enn);
+  if (done != 1 || sat != 3'b111) begin
+    $$display("FAIL: with no resistor every step should saturate");
+    fails = fails + 1;
+  end
+  zq_calibrate_manual(sat, res_on, enp, enn);
+  $$display("Open, manual: sat %b, codes %0d/%h/%h", sat[2:0], res_on, enp, enn);
+  if (sat != 3'b111) begin
+    $$display("FAIL: with no resistor every step of the manual search should saturate");
+    fails = fails + 1;
+  end
+  check_zq_rest("at the end", fails);
+
+  if (fails != 0) $$fatal(1, "%0d open ZQ checks failed", fails);
+end
+          """.trim,
+    moduleItems = ZqCalTestDriver.items
+  )
+}
+
+/** The UCIe controller's RX termination with `rxTermFromRateTable`: a lane it
+  * terminates takes the rate table's code for the rate training settled on, not
+  * every leg, and an unterminated lane none.
+  *
+  * The controller stays in its reset and nothing trains. The termination only
+  * needs the controller selected and its Rx Termination Status, which follows
+  * its registers (`rx_term_at_rate`, all rates out of reset) at its reset rate,
+  * so a training run would only lengthen the simulation and test nothing more
+  * here. The rate the clock register block sees is forced instead, as
+  * `RateAutoApplyTestDriver` moves it.
+  */
+class RxTermRateTableTestDriver extends SVTestDriver {
+  import ZqCalTestDriver.rxTerms
+
+  private def check(want: String, what: String): String =
+    rxTerms
+      .map { case (name, pin) =>
+        // PhyTest's loopback lane is never the controller's
+        val w = if (name == "rxloopback") "phytest_code" else want
+        s"""  if ($pin !== 6'($w)) begin
+    $$display("FAIL: %s: $name RES_ON %0d, expected %0d", $what, $pin, 6'($w));
+    fails = fails + 1;
+  end"""
+      }
+      .mkString("\n")
+
+  private def checkTask(name: String, want: String): String =
+    s"""task automatic $name(input string what, input integer code, inout integer fails);
+${check(want, "what")}
+endtask"""
+
+  setStimulus(
+    "RxTermRateTableTestDriver",
+    s"""
+begin : rx_term_rate_table
+  reg [63:0] v, rate, busy;
+  reg [3:0] freq_sel;
+  integer fails;
+  fails = 0;
+
+  `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
+  #20000;
+  // PhyTest's termination, which the controller overrides
+  for (int i = 0; i < `NUM_RXCTL; i++)
+    write_rxctl(i, `RXCTL_RES_ON_OFS, phytest_code);
+  // A code per rate, with the reset clocking, so the table matches what the
+  // tile runs and turning it on applies nothing
+  for (int r = 0; r < 8; r++)
+    `WRITE_UCIE(regDrv, `RATE_CFG + r * `RATE_CFG_WIDTH,
+                (3 << `RATE_CFG_MAIN_CLK_SEL_LSB) | (rate_code(r) << `RATE_CFG_RX_TERM_CODE_LSB));
+
+  `WRITE_UCIE(regDrv, `CONTROLLER_SEL, `CONTROLLER_SEL_UCIE);
+  #50000;
+  $$display("Controller selected: Rx Termination Status %b", `SIGNALS.io_analog_rxTermEnable);
+  check_all_legs("every leg with the table off", 0, fails);
+
+  `WRITE_UCIE(regDrv, `RX_TERM_FROM_RATE_TABLE, 64'h1);
+  #50000;
+  `READ_UCIE(regDrv, `FREQ_SEL_OBSERVED, rate);
+  $$display("Rate %0d: RES_ON %0d", rate, `SIGNALS.io_rxctlOut_0_tile_RES_ON);
+  check_code("the current rate's code", rate_code(rate), fails);
+
+  // Training settles on another rate, and back
+  freq_sel = 4'd5;
+  force `UCIE_CLK_REGS.io_freqSel = freq_sel;
+  #50000;
+  check_code("rate 5's code", rate_code(5), fails);
+  // Mid-change the flop holds the old rate's code: no rate's mux output
+  // reaches the legs until the rate holds still
+  freq_sel = 4'd2;
+  #2000;
+  check_code("rate 5's code while the rate settles", rate_code(5), fails);
+  #50000;
+  check_code("rate 2's code", rate_code(2), fails);
+  release `UCIE_CLK_REGS.io_freqSel;
+  #50000;
+  check_code("the current rate's code again", rate_code(rate), fails);
+
+  // With the table in charge of the clocking, a new code takes effect at once
+  // and starts no apply
+  `WRITE_UCIE(regDrv, `FREQ_SEL_AUTO_EN, 64'h1);
+  #200000;
+  `EXPECT_UCIE(regDrv, `CLK_CFG_BUSY, 64'h0);
+  `WRITE_UCIE(regDrv, `RATE_CFG + rate * `RATE_CFG_WIDTH,
+              (3 << `RATE_CFG_MAIN_CLK_SEL_LSB) | (64'd17 << `RATE_CFG_RX_TERM_CODE_LSB));
+  busy = 0;
+  for (int i = 0; i < 64; i++) begin
+    `READ_UCIE(regDrv, `CLK_CFG_BUSY, v);
+    busy = busy | v;
+  end
+  if (busy != 0) begin
+    $$display("FAIL: writing a termination code started a clock apply");
+    fails = fails + 1;
+  end
+  check_code("the rewritten code", 17, fails);
+  `WRITE_UCIE(regDrv, `FREQ_SEL_AUTO_EN, 64'h0);
+
+  // Unterminated at every rate: no leg, table or not. `rx_term_at_rate` is
+  // the upper half of its 8-byte pair.
+  `READ_UCIE(regDrv, `REMOTE_RX_TERMINATED, v);
+  `WRITE_UCIE(regDrv, `REMOTE_RX_TERMINATED, v & 64'hffff_ffff);
+  #50000;
+  check_code("unterminated", 0, fails);
+  `WRITE_UCIE(regDrv, `REMOTE_RX_TERMINATED, v);
+  #50000;
+  check_code("terminated again", 17, fails);
+
+  // PhyTest's legs stand with `ucieRxTermFromPhyTest`, and without the
+  // controller
+  `WRITE_UCIE(regDrv, `UCIE_RX_TERM_FROM_PHY_TEST, 64'h1);
+  #50000;
+  check_code("PhyTest's code", phytest_code, fails);
+  `WRITE_UCIE(regDrv, `UCIE_RX_TERM_FROM_PHY_TEST, 64'h0);
+  `WRITE_UCIE(regDrv, `RX_TERM_FROM_RATE_TABLE, 64'h0);
+  #50000;
+  check_all_legs("every leg with the table off again", 0, fails);
+  `WRITE_UCIE(regDrv, `CONTROLLER_SEL, `CONTROLLER_SEL_PHYTEST);
+  #50000;
+  check_code("PhyTest in charge", phytest_code, fails);
+
+  if (fails != 0) $$fatal(1, "%0d per-rate termination checks failed", fails);
+end
+          """.trim,
+    moduleItems = s"""
+`define UCIE_CLK_REGS SimTop.harness.ucieTL.clkRegs
+`define SIGNALS SimTop.harness.ucieTL.signals
+`define NUM_RXCTL ${rxTerms.length}
+localparam [63:0] phytest_code = 64'd21;
+// Each rate's code: distinct, and neither every leg nor none
+function automatic [63:0] rate_code(input [63:0] r);
+  return 64'd40 + r;
+endfunction
+${checkTask("check_code", "code")}
+${checkTask("check_all_legs", "63")}
+"""
+  )
+}
+
 /** Register accesses through a harness's tester, with the harness clock and the
   * register blocks' PHY clocks all running.
   *
@@ -4418,6 +4847,35 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
           (Utils.buildRoot / "UcieTL_should_generate_valid_SystemVerilog").toString
         )
       )
+    }
+
+    it("should generate valid SystemVerilog with the ZQ calibration") {
+      implicit val p: Parameters =
+        new freechips.rocketchip.subsystem.WithoutTLMonitors
+      val sv = ChiselStage.emitSystemVerilog(
+        LazyModule(
+          new RTLHarness(
+            new UcieTL(
+              UcieTLParams(hasZqCal = true),
+              Seq(AddressSet(0x0, 0xffffL)),
+              32,
+              32
+            )
+          )
+        ).module
+      )
+      // The bump is a port of its own, outside `phy`, and reaches the macro
+      assert(
+        """\.io_zqCal50ohm\s+\(io_zq_cal_50ohm\)""".r.findFirstIn(sv).nonEmpty
+      )
+      for (
+        inst <- Seq(
+          "ZqCal zqCal (",
+          "ZQ_CAL verilogBlackBox (",
+          "zq_cal_ctrl ctrl ("
+        )
+      )
+        assert(sv.contains(inst), s"no `$inst` in UcieTL")
     }
 
     it("should be able to read/write MMIO registers using ChiselSim") {
@@ -5005,6 +5463,50 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
         new SimTop(new DccRegsTestDriver),
         Utils.writeXrunSimScript,
         Utils.buildRoot / "UcieTL_should_calibrate_the_duty_cycle_correctors_using_Xcelium"
+      )
+    }
+
+    it(
+      "should calibrate the lanes' impedance against the ZQ resistor through the registers using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new ZqCalTestDriver),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "UcieTL_should_calibrate_the_lanes_impedance_against_the_ZQ_resistor_using_Xcelium"
+      )
+    }
+
+    it(
+      "should find the controller's ZQ codes with the search in software through the manual registers using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new ZqCalTestDriver(manual = true)),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "UcieTL_should_find_the_ZQ_codes_through_the_manual_registers_using_Xcelium"
+      )
+    }
+
+    it(
+      "should report every ZQ step saturated with no resistor on the ZQ bump using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new ZqCalOpenTestDriver),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "UcieTL_should_report_every_ZQ_step_saturated_with_no_resistor_using_Xcelium"
+      )
+    }
+
+    it(
+      "should terminate the controller's lanes at the rate table's code using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new RxTermRateTableTestDriver),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "UcieTL_should_terminate_the_controllers_lanes_at_the_rate_tables_code_using_Xcelium"
       )
     }
 

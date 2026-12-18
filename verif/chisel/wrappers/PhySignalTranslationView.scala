@@ -36,6 +36,8 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
   dut.io.ctlSel := in("ctl_sel", Bool())
   dut.io.txEqFromPhyTest := in("eq_from_phytest", Bool())
   dut.io.rxTermFromPhyTest := in("term_from_phytest", Bool())
+  dut.io.rxTermFromRateTable := in("term_from_rate_table", Bool())
+  dut.io.rxTermCode := in("term_code", UInt(dut.io.rxTermCode.getWidth.W))
   lanes.mbTxDataEn := in("tx_data_en", UInt(n.W)).asBools
   lanes.mbTxValidEn := in("tx_valid_en", Bool())
   lanes.mbTxTrackEn := in("tx_track_en", Bool())

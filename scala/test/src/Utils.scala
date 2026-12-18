@@ -359,7 +359,10 @@ ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
             // `verilog/common` instantiate as the tile models do, and
             // the controller beside each tile.
             "dcc.v",
-            "dcc_cal.v"
+            "dcc_cal.v",
+            // The ZQ calibration macro. Its controller, `zq_cal_ctrl.v`, is
+            // RTL that every build takes as it is, so it is not listed.
+            "ZQ_CAL.v"
           )
           // A renamed file leaves a dangling entry here that shows up only as
           // `*SE,FILEMIS` when a simulator runs, after compile, scalafmt and

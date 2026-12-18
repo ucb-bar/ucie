@@ -19,5 +19,25 @@ class PhySpec extends AnyFunSpec {
         )
       )
     }
+
+    // The physical flow finds the macro and its controller by these names:
+    // `zqCal/verilogBlackBox` and `zqCal/ctrl` under the PHY.
+    it(
+      "should put the ZQ calibration macro and controller where the flow finds them"
+    ) {
+      val sv = ChiselStage.emitSystemVerilog(new Phy(hasZqCal = true))
+      for (
+        inst <- Seq(
+          "ZqCal zqCal (",
+          "ZQ_CAL verilogBlackBox (",
+          "zq_cal_ctrl ctrl ("
+        )
+      )
+        assert(sv.contains(inst), s"no `$inst` in the PHY")
+      // The bump reaches the macro.
+      assert("""\.io_zq\s+\(io_zqCal50ohm\)""".r.findFirstIn(sv).nonEmpty)
+      val without = ChiselStage.emitSystemVerilog(new Phy)
+      assert(!without.contains("ZQ_CAL") && !without.contains("zq_cal_ctrl"))
+    }
   }
 }

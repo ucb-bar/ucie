@@ -29,6 +29,16 @@ class CodegenSpec extends AnyFunSpec {
       assert(result.startsWith("task myTask(input [63:0] x)"))
       assert(result.contains("endtask"))
     }
+    it("should hand results back through output args") {
+      val result = f.formatFn(
+        "myTask",
+        "body;\n",
+        Seq(Arg("x", Datatype.Long), Arg("y", Datatype.LongOut))
+      )
+      assert(result.startsWith("task myTask(input [63:0] x, output [63:0] y)"))
+      assert(f.formatAssignOut("y", "x") == "y = x;\n")
+      assert(f.formatOutArg("y") == "y")
+    }
     it("should format write and read macros") {
       assert(f.formatWrite("drv", "0x0", "0x1") == "`WRITE(drv, 0x0, 0x1);\n")
       assert(
@@ -115,6 +125,30 @@ class CodegenSpec extends AnyFunSpec {
           .exists(_._2.exists(_.desc.exists(_.name == "psijPllMon")))
       )
     }
+    it("should give a link with the ZQ calibration the same register layout") {
+      def layout(params: UcieTLParams) =
+        Codegen.regmapFor(params).map { case (offset, fields) =>
+          offset -> fields.map(f => (f.width, f.desc.map(_.name)))
+        }
+      val zq = UcieTLParams(hasZqCal = true)
+      assert(layout(zq) == layout(UcieTLParams()))
+      val names =
+        Codegen.regmapFor(zq).flatMap(_._2.flatMap(_.desc.map(_.name)))
+      for (
+        name <- Seq(
+          "zqCalStart",
+          "zqCalDone",
+          "zqCmpOut",
+          "rxTermFromRateTable"
+        )
+      ) assert(names.contains(name), s"no `$name` register")
+    }
+    it("should keep every rate table field where it was") {
+      // The termination code went in above the rest
+      assert(Codegen.rateCfgTxClkDivLsb == 2)
+      assert(Codegen.rateCfgTxClkPhaseLsb == 14)
+      assert(Codegen.rateCfgRxTermCodeLsb == 17)
+    }
     it("should format function calls") {
       assert(f.formatFnCall("foo") == "foo(base);\n")
       assert(f.formatFnCall("foo", Seq("a", "b")) == "foo(base, a, b);\n")
@@ -126,6 +160,20 @@ class CodegenSpec extends AnyFunSpec {
       )
       assert(result.contains("{"))
       assert(result.contains("}"))
+    }
+    it("should hand results back through pointer args") {
+      val result = f.formatFn(
+        "myFn",
+        "body;\n",
+        Seq(Arg("x", Datatype.Long), Arg("y", Datatype.LongOut))
+      )
+      assert(
+        result.startsWith(
+          "static inline void myFn(uintptr_t base, uint64_t x, uint64_t *y)"
+        )
+      )
+      assert(f.formatAssignOut("y", "x") == "*y = x;\n")
+      assert(f.formatOutArg("y") == "&y")
     }
     it("should format write and read as base-relative MMIO accesses") {
       assert(

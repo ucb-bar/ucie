@@ -16,6 +16,11 @@ import edu.berkeley.cs.uciedigital.phy.macros.clocking.{
   PsijTracker,
   RstSync
 }
+import edu.berkeley.cs.uciedigital.phy.macros.{
+  PhyZqCalIO,
+  RxDataLane,
+  ZqCalCfgIO
+}
 import edu.berkeley.cs.uciedigital.utils.Sync3
 
 /** Clock source controls, on their own clock.
@@ -135,6 +140,13 @@ class UcieClkRegs(
         Input(Vec(UcieClkRegs.meteredClocks.length, Clock()))
       // The PHY's PSIJ tracker and trainer PLL.
       val psij = Flipped(new PhyPsijIO)
+      // The termination the UCIe controller gives a lane it terminates: the
+      // rate table's code for the rate training settled on, in place of every
+      // leg, while `rxTermFromRateTable` is set. See `PhySignalTranslation`.
+      val rxTermFromRateTable = Output(Bool())
+      val rxTermCode = Output(UInt(RxDataLane.TerminationBits.W))
+      // The PHY's ZQ calibration controller, on this block's clock.
+      val zqCal = Flipped(new PhyZqCalIO)
     })
 
     // Reset values describe a part that has been told nothing:
@@ -354,8 +366,12 @@ class UcieClkRegs(
     // Resets to match the shadow registers: analog bypass pin, no PLL. Zero
     // would select PLL8 with that PLL off, a dead UCIe main clock that the
     // PHY test clock domain (on its own bypass pin) would not notice.
+    //
+    // An entry's termination code is not a clock setting: the live copy
+    // holds 0 there, and no apply compares or moves it.
     val live = RegInit(
       (new ClkRateCfgIO).Lit(
+        _.rxTermCode -> 0.U,
         _.txClkPhase -> 0.U,
         _.delayTaps -> ClockingTile.phaseSelWidth.U,
         _.clkGateEdgeSel -> false.B,
@@ -406,6 +422,7 @@ class UcieClkRegs(
       Mux(phaseFromTable, applyEntry.delayTaps, PopCount(clkPhaseSel))
     pending.clkGateEdgeSel :=
       Mux(phaseFromTable, applyEntry.clkGateEdgeSel, clkGateEdgeSel)
+    pending.rxTermCode := 0.U
 
     // Which lock the gate waits on. The tile reports each PLL's lock raw, so
     // the selection is decoded here, with every selector listed. Then a macro
@@ -626,11 +643,16 @@ class UcieClkRegs(
         _.delayTaps,
         _.clkGateEdgeSel
       )
+      // Not clocking, so not compared: writing an entry's termination code
+      // must never start an apply.
+      val notClocking = Seq[ClkRateCfgIO => Data](_.rxTermCode)
       def same(fs: Seq[ClkRateCfgIO => Data]): Bool =
         fs.map(f => f(live).asUInt === f(selected).asUInt).reduce(_ && _)
       require(
-        (rate ++ phase).map(_(live).getWidth).sum == live.getWidth,
-        "every ClkRateCfgIO field must be compared"
+        (rate ++ phase ++ notClocking).map(_(live).getWidth).sum ==
+          live.getWidth,
+        "every ClkRateCfgIO field must be compared, or listed in " +
+          "`notClocking` as deliberately left out"
       )
       same(rate) && (!phaseFromTable || same(phase))
     }
@@ -1182,6 +1204,39 @@ class UcieClkRegs(
     }
     val psijPllStatus = io.psij.pllStatus
 
+    // RX TERMINATION PER RATE
+    //
+    // With the UCIe controller in charge of the lanes, it terminates a lane
+    // with every leg on. With this set, it uses the rate table's code for the
+    // rate training settled on instead (`ClkRateCfgIO.rxTermCode`), which
+    // software fills, from `zq_apply` for instance. Low out of reset.
+    // `ucieRxTermFromPhyTest` overrides both.
+    //
+    // The code goes out through a flop that takes the entry only while
+    // `freqSel` holds still, so the termination legs never see the table's
+    // mux mid-change. It follows a rewrite of the entry in use at once.
+    val rxTermFromRateTable = RegInit(false.B)
+    val rxTermCode = RegInit(0.U(RxDataLane.TerminationBits.W))
+    when(freqSelSettled) {
+      rxTermCode := selected.rxTermCode
+    }
+    io.rxTermFromRateTable := rxTermFromRateTable
+    io.rxTermCode := rxTermCode
+
+    // ZQ CALIBRATION
+    //
+    // The PHY's ZQ calibration controller, in a block of its own after the
+    // PSIJ block (`UcieClkRegs.zqBase`). It runs on this block's clock and
+    // reset, so its inputs come straight from these registers and its status
+    // reads with no synchronizer; it synchronizes `start` and the macro's
+    // comparators itself. A link without the macro keeps the registers' slots
+    // and names, but they read 0 and drop writes, so every link has one
+    // register layout.
+    val hasZq = params.hasZqCal
+    val zqCfg = RegInit(0.U.asTypeOf(new ZqCalCfgIO))
+    io.zqCal.cfg := (if (hasZq) zqCfg else 0.U.asTypeOf(zqCfg))
+    val zqStatus = io.zqCal.status
+
     val regmap: Seq[(Int, Seq[RegField])] = {
       val scalars = Seq(
         toRegFieldRw(mainClkSel, "mainClkSel"),
@@ -1256,7 +1311,8 @@ class UcieClkRegs(
           "rxClkDetectStatus"
         ),
         toRegFieldRw(clkPhaseFromTable, "clkPhaseFromTable"),
-        toRegFieldRw(repairClkPhase, "repairClkPhase")
+        toRegFieldRw(repairClkPhase, "repairClkPhase"),
+        toRegFieldRw(rxTermFromRateTable, "rxTermFromRateTable")
       )
       // The table is at a fixed slot so adding a scalar does not move every
       // entry. But one scalar too many then silently overlaps `rateCfg_0`.
@@ -1322,6 +1378,33 @@ class UcieClkRegs(
         s"UcieClkRegs' ${psijFields.length} PSIJ registers at slot " +
           s"${UcieClkRegs.psijBase} overlap the rate table or leave the block"
       )
+      def zq(f: RegField): RegField =
+        if (hasZq) f else RegField.r(f.width, 0.U(f.width.W), f.desc.orNull)
+      // Software writes `start` 1, waits for `done`, then writes it 0. The
+      // manual fields drive the macro while `zqManualEn` is set.
+      val zqFields = Seq(
+        toRegFieldRw(zqCfg.start, "zqCalStart"),
+        toRegFieldR(zqStatus.done, "zqCalDone"),
+        toRegFieldR(zqStatus.sat, "zqCalSat"),
+        toRegFieldR(zqStatus.resOnCode, "zqCalResOnCode"),
+        toRegFieldR(zqStatus.enpCode, "zqCalEnpCode"),
+        toRegFieldR(zqStatus.ennCode, "zqCalEnnCode"),
+        toRegFieldR(zqStatus.stepEn, "zqCalStepEn"),
+        toRegFieldRw(zqCfg.manEn, "zqManualEn"),
+        toRegFieldRw(zqCfg.manClk, "zqManualClk"),
+        toRegFieldRw(zqCfg.manSwap, "zqManualSwap"),
+        toRegFieldRw(zqCfg.manResOnPad, "zqManualResOnPad"),
+        toRegFieldRw(zqCfg.manResOnInt, "zqManualResOnInt"),
+        toRegFieldRw(zqCfg.manEnp, "zqManualEnp"),
+        toRegFieldRw(zqCfg.manEnn, "zqManualEnn"),
+        toRegFieldR(zqStatus.cmpOut, "zqCmpOut")
+      ).map(zq)
+      require(
+        UcieClkRegs.zqBase >= UcieClkRegs.psijBase + psijFields.length &&
+          (UcieClkRegs.zqBase + zqFields.length) * 8 <= regionSize,
+        s"UcieClkRegs' ${zqFields.length} ZQ calibration registers at slot " +
+          s"${UcieClkRegs.zqBase} overlap the PSIJ block or leave the block"
+      )
       scalars.zipWithIndex.map { case (f, i) => (i * 8) -> Seq(f) } ++
         (0 until UcieClkRegs.rateCfgs).map { r =>
           ((UcieClkRegs.rateCfgBase + r) * 8) -> Seq(
@@ -1329,6 +1412,8 @@ class UcieClkRegs(
           )
         } ++ psijFields.zipWithIndex.map { case (f, i) =>
           ((UcieClkRegs.psijBase + i) * 8) -> Seq(f)
+        } ++ zqFields.zipWithIndex.map { case (f, i) =>
+          ((UcieClkRegs.zqBase + i) * 8) -> Seq(f)
         }
     }
 
@@ -1392,10 +1477,16 @@ class RepairClkPhaseIO extends Bundle {
   * follow the lanes. The PLL enables cover the whole part, so an entry that
   * turns off a PLL one of those clocks divides stops that clock.
   *
-  * The phase fields are declared first, so the rate fields keep the low bit
-  * positions software had (`Codegen.rateCfg*Lsb`).
+  * Also the RX termination code (`RES_ON`) the UCIe controller gives a lane it
+  * terminates at that rate, with `rxTermFromRateTable` set. It is not clocking:
+  * no apply compares or moves it.
+  *
+  * Later fields are declared first, so the earlier ones keep the low bit
+  * positions software had (`Codegen.rateCfg*Lsb`): the phase fields above the
+  * rate fields, and the termination code above them all.
   */
 class ClkRateCfgIO extends Bundle {
+  val rxTermCode = UInt(RxDataLane.TerminationBits.W)
   val txClkPhase = UInt(ClockingTile.txClkPhaseWidth.W)
   val delayTaps = UInt(UcieClkRegs.delayTapsWidth.W)
   val clkGateEdgeSel = Bool()
@@ -1492,6 +1583,11 @@ object UcieClkRegs {
     * after the rate table.
     */
   val psijBase = 96
+
+  /** Which 8-byte slot the ZQ calibration's registers start at, after the PSIJ
+    * block.
+    */
+  val zqBase = 160
 
   /** Where this block sits above `UcieTLParams.address`, clear of the PhyTest
     * and controller register blocks below it.

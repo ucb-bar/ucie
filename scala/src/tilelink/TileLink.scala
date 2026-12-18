@@ -20,12 +20,22 @@ import freechips.rocketchip.diplomacy.TransferSizes
 import freechips.rocketchip.diplomacy.IdRange
 import testchipip.soc.ChipletIO
 
-class UcieBumpsIO(numLanes: Int = 16, hasTxDebugLane: Boolean = true)
-    extends ChipletIO {
+class UcieBumpsIO(
+    numLanes: Int = 16,
+    hasTxDebugLane: Boolean = true,
+    hasZqCal: Boolean = false
+) extends ChipletIO {
   val phy = new PhyBumpsIO(numLanes)
   val debug = new DebugBumpsIO(hasTxDebugLane)
+  // The ZQ bump on a link with the ZQ calibration (`hasZqCal`): the external
+  // 50 ohm resistor, to the supply. A board drives it, not the partner die, so
+  // `connect` and `loopback` leave it to the harness, which drives 1 for a
+  // fitted resistor and 0 for none.
+  val zq_cal_50ohm = Option.when(hasZqCal)(Input(Bool()))
 
   def tieoff: Unit = {
+    // No resistor.
+    zq_cal_50ohm.foreach(_ := false.B)
     phy.rxData := DontCare
     phy.rxValid := false.B
     phy.rxTrack := false.B
@@ -297,7 +307,9 @@ class UcieTL(
       clkRegs.module.regmap.map { case (off, fields) =>
         (off + UcieClkRegs.offset) -> fields
       }
-    val io = IO(new UcieBumpsIO(params.numLanes, params.hasTxDebugLane))
+    val io = IO(
+      new UcieBumpsIO(params.numLanes, params.hasTxDebugLane, params.hasZqCal)
+    )
 
     // PHY
     val phy = Module(
@@ -306,10 +318,16 @@ class UcieTL(
         params.clkDistLayout,
         params.psijTrackerLane,
         params.hasPsijPll,
-        params.dccCalImpl
+        params.dccCalImpl,
+        params.hasZqCal
       )(params.includeDefaultModels)
     )
     io.phy <> phy.io.top
+    io.zq_cal_50ohm.foreach(phy.io.zqCal50ohm.get := _)
+    // The chip clock and reset, for the ZQ calibration controller, which runs
+    // beside the clock register block that drives it.
+    phy.io.clkRst.chipClk := childClock
+    phy.io.clkRst.chipRst := childReset.asBool
     // The UCIe reset, and only it: every UCIe clock domain resets on this,
     // not on the chip reset, which stops at the clock register block. That
     // block holds it asserted after chip reset, so the domains still start in
@@ -361,6 +379,7 @@ class UcieTL(
     phy.io.clkRst.pll12Cfg := clkRegs.module.io.pll12Cfg
     phy.io.clkRst.pll8Dcoarse := clkRegs.module.io.pll8Dcoarse
     phy.io.clkRst.psij <> clkRegs.module.io.psij
+    phy.io.clkRst.zqCal <> clkRegs.module.io.zqCal
     clkRegs.module.io.pll8CodeFull := phy.io.clkRst.pll8CodeFull
     clkRegs.module.io.pll8CodeInt := phy.io.clkRst.pll8CodeInt
     clkRegs.module.io.pll12CodeFull := phy.io.clkRst.pll12CodeFull
@@ -536,6 +555,8 @@ class UcieTL(
     signals.io.ctlSel := selUcie
     signals.io.txEqFromPhyTest := ucieDigital.io.txEqFromPhyTest
     signals.io.rxTermFromPhyTest := ucieDigital.io.rxTermFromPhyTest
+    signals.io.rxTermFromRateTable := clkRegs.module.io.rxTermFromRateTable
+    signals.io.rxTermCode := clkRegs.module.io.rxTermCode
     signals.io.analog <> ucieDigital.io.phyFacingIo.phy
     signals.io.txctlIn := regs.module.io.phy.txctl
     signals.io.rxctlIn := regs.module.io.phy.rxctl

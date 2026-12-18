@@ -75,7 +75,7 @@ class UcieChipletLink(
   val control_manager_node: Option[TLRegisterNode] = None
   val clock_node = Some(ucie.digitalClockNode)
   val top_IO = BundleBridgeSource(() =>
-    new UcieBumpsIO(params.numLanes, params.hasTxDebugLane)
+    new UcieBumpsIO(params.numLanes, params.hasTxDebugLane, params.hasZqCal)
   )
 
   /** UcieTL's register port, synchronous to this link's clock. */

@@ -3,8 +3,8 @@
   go across as they are, and the controller's lane controls reach the tiles.
   PhyTest registers own every tile setting, and the controller only gates
   them while it is selected, except Rx termination, which the controller
-  sets per rate. A mode bit each hands Tx EQ and Rx termination back to
-  PhyTest.
+  sets per rate: every leg, or the rate table's code for the rate. A mode
+  bit each hands Tx EQ and Rx termination back to PhyTest.
  */
 
 package edu.berkeley.cs.uciedigital.tilelink
@@ -50,6 +50,12 @@ class PhySignalTranslation(numLanes: Int, afe: AfeParams) extends RawModule {
     // settings stand in place of the controller's; see below. Static.
     val txEqFromPhyTest = Input(Bool())
     val rxTermFromPhyTest = Input(Bool())
+    // With the controller selected, a lane it terminates takes `rxTermCode`,
+    // the rate table's code for the rate training settled on, instead of
+    // every leg. Both from the clock register block, each off a flop; the
+    // code moves only with the rate or when software rewrites the entry.
+    val rxTermFromRateTable = Input(Bool())
+    val rxTermCode = Input(UInt(RxDataLane.TerminationBits.W))
 
     // The tile settings PhyTest holds, and what reaches the tiles
     val txctlIn = Input(Vec(numLanes + 4, new TxLaneDigitalCtlIO))
@@ -152,17 +158,20 @@ class PhySignalTranslation(numLanes: Int, afe: AfeParams) extends RawModule {
   // With the controller selected, it sets Rx termination on every lane: every
   // leg on where Rx Termination Status says terminated (its per-rate table at
   // the operating rate, under PHY Control), every leg off elsewhere. With
-  // `rxTermFromPhyTest`, PhyTest's legs stand at every rate, as when PhyTest
-  // owns the lanes; Rx Termination Status then shows only what the
-  // controller would have set.
+  // `rxTermFromRateTable`, a terminated lane takes the clock register block's
+  // code for the rate instead of every leg, as calibrated against the ZQ
+  // resistor. With `rxTermFromPhyTest`, PhyTest's legs stand at every rate,
+  // as when PhyTest owns the lanes; Rx Termination Status then shows only
+  // what the controller would have set.
+  val termLegs = Mux(
+    io.rxTermFromRateTable,
+    io.rxTermCode,
+    PhySignalTranslation.allTermLegs
+  )
   for ((out, in) <- io.rxctlOut.zip(io.rxctlIn)) {
     out := in
     when(io.ctlSel && !io.rxTermFromPhyTest) {
-      out.tile.RES_ON := Mux(
-        io.analog.rxTermEnable,
-        PhySignalTranslation.allTermLegs,
-        0.U
-      )
+      out.tile.RES_ON := Mux(io.analog.rxTermEnable, termLegs, 0.U)
     }
   }
 }
