@@ -50,6 +50,8 @@ object DccLoopBench {
     (48.5, 0.15, 0.0)
   )
   val n = lanes.length
+  // `dcc_cal`'s TRACK_EVERY: cycles of `clk` from a tracking round to the next.
+  val trackEvery = 8192
 }
 
 // Clock, reset, the controllers' inputs, drift, and the checks. The PHY test
@@ -233,9 +235,13 @@ ${caseFn("bit", "lane_dec", "cmp_dec")}
   int prev;
   int held [N];
   longint t0;
-  // A round measures to an RDAC step, so tracking leaves a lane up to about
-  // one step further from 50% than a calibration.
+  // Tracking leaves the filter up to its deadband plus half an RDAC step, one
+  // step in all, from the target, so a lane can end further from 50% than a
+  // calibration.
   localparam real TRACK_TOL = 100.0 / 128.0;
+  // More cycles than a round's wait and its searches. A round moves the code
+  // by one at most.
+  localparam int ROUND = $trackEvery + 1000;
   // One RDAC step, % of the supply.
   localparam real RDAC_STEP = 100.0 / 128.0;
 
@@ -360,7 +366,7 @@ ${caseFn("bit", "lane_dec", "cmp_dec")}
     #1;
     for (int i = 0; i < N; i++) if (!lane_tracking(i)) fail($$sformatf("lane %0d not tracking in mode 2", i));
     drift[N - 1] = 10;
-    repeat (8000) @(posedge clk);
+    repeat (12 * ROUND) @(posedge clk);
     #1;
     expect_locked(TRACK_TOL, "tracked");
     if (lane_code(N - 1) >= held[N - 1]) fail("the drifted lane did not track down");
@@ -370,7 +376,7 @@ ${caseFn("bit", "lane_dec", "cmp_dec")}
     repeat (8) @(posedge clk);
     for (int i = 0; i < N; i++) held[i] = lane_code(i);
     drift[N - 1] = -10;
-    repeat (4000) begin
+    repeat (2 * ROUND) begin
       @(posedge clk) #1;
       for (int i = 0; i < N; i++)
         if (lane_cmp_clk(i)) fail($$sformatf("lane %0d comparator runs while gated", i));
@@ -378,7 +384,7 @@ ${caseFn("bit", "lane_dec", "cmp_dec")}
     for (int i = 0; i < N; i++)
       if (lane_code(i) != held[i]) fail($$sformatf("lane %0d moved while gated", i));
     @(negedge clk) vin_gated = 0;
-    repeat (8000) @(posedge clk);
+    repeat (24 * ROUND) @(posedge clk);
     #1;
     expect_locked(TRACK_TOL, "tracked after the gap");
     if (lane_code(N - 1) <= held[N - 1]) fail("the drifted lane did not track up after the gap");
