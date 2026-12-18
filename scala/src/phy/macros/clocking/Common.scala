@@ -4,6 +4,8 @@ import chisel3._
 import chisel3.experimental.BundleLiterals._
 import chisel3.util._
 
+import edu.berkeley.cs.uciedigital.phy.macros.RawOverride
+
 // Clocking, reset, and pad macros used by the PHY.
 //
 // Blackboxes that wrap an analog cell use the cell's module and pin names
@@ -92,11 +94,14 @@ object ClockingTile {
     */
   val pll8Settings = PllSettings(true, 8979, 1180, 72, 72 << 12, 374, 0x3c)
 
-  /** PLL12 nominal settings: as PLL8, with the gains scaled by 0.64 for its 2
-    * MHz fine step, Kp 5734/4096 and Ki 755/4096. It has no coarse band, so
-    * `dcoarse` is unused.
+  /** PLL12 nominal settings: as PLL8, with the gains scaled by 0.34 for its
+    * roughly 4 MHz fine step at Dbias 142 (loop gain Kp * Kdco / N kept), Kp
+    * 3053/4096 and Ki 401/4096. Dbias 142 puts the DCO at the knee of its bias
+    * curve, where the fine range (about 11.9-12.4 GHz) covers 12.0 GHz; at
+    * higher Dbias the bias current saturates and the range sits above it. It
+    * has no coarse band, so `dcoarse` is unused.
     */
-  val pll12Settings = PllSettings(true, 5734, 755, 72, 72 << 12, 374, 0)
+  val pll12Settings = PllSettings(true, 3053, 401, 72, 72 << 12, 142, 0)
 
   /** Width of PLL8's coarse frequency code. */
   val pllDcoarseWidth = 6
@@ -124,6 +129,80 @@ class PllCfgIO extends Bundle {
   val codeByp = UInt(20.W)
   // Used only while the PLL is enabled. Zero leaves it off.
   val dbias = UInt(9.W)
+}
+
+/** A PLL's loop pins: its digital loop's reset and settings. */
+class PllLoopPinsIO extends Bundle {
+  val reset = Bool()
+  val auto_en = Bool()
+  val kp = UInt(16.W)
+  val ki = UInt(16.W)
+  val code_init = UInt(8.W)
+}
+
+/** A PLL's oscillator pins: the bypass code, the RDAC and, on PLL8 only, the
+  * coarse band. The cell's `Dcoarseb` is always its complement.
+  */
+class PllDcoPinsIO(coarse: Boolean) extends Bundle {
+  val code_byp = UInt(20.W)
+  val Dbias = UInt(9.W)
+  val Dcoarse = Option.when(coarse)(UInt(ClockingTile.pllDcoarseWidth.W))
+}
+
+/** Every control pin of a PLL, as the cell names them. */
+class PllRawPinsIO(coarse: Boolean) extends Bundle {
+  val loop = new PllLoopPinsIO
+  val dco = new PllDcoPinsIO(coarse)
+}
+
+/** Every control pin of `main_clk_sel_core`, as the cell names them, but the
+  * `S2DSel_B` pins: each is always its pair's complement.
+  */
+class MainClkSelRawPinsIO extends Bundle {
+  val mainClkSel = UInt(2.W)
+  val TxClkSel = UInt(2.W)
+  val TxClkQSel = UInt(2.W)
+  val TxClkQDiv2PhaseSel = Bool()
+  val TxClkQDiv2PhaseS2DSel = Bool()
+  val TxClkQDiv4PhaseSel = UInt(2.W)
+  val TxClkQDiv4PhaseS2DSel = Bool()
+}
+
+/** Every control pin of `global_delayline_gate`. */
+class ClkGateRawPinsIO extends Bundle {
+  val clkEn = Bool()
+  val clkGateEdgeSel = Bool()
+  val rst = Bool()
+}
+
+/** Every control pin of `phytest_div_core`. */
+class PhyTestDivRawPinsIO extends Bundle {
+  val PLL_sel = Bool()
+  val sel = UInt(3.W)
+  val phyTestClkEn = Bool()
+  val rst = Bool()
+}
+
+/** Every control pin of `sb_div_core`. */
+class SbDivRawPinsIO extends Bundle {
+  val PLL_sel = Bool()
+  val sb_sel = UInt(2.W)
+  val sbClkEn = Bool()
+  val rst = Bool()
+}
+
+/** Raw overrides for the clocking tile's macros, one per macro: while one is
+  * selected, that macro's pins come from its registers as written, not from the
+  * tile's mapping of the clock registers. The global delay line has none: its
+  * taps are already one register bit each.
+  */
+class ClkTileRawIO extends Bundle {
+  val pll8 = new RawOverride(new PllRawPinsIO(coarse = true))
+  val pll12 = new RawOverride(new PllRawPinsIO(coarse = false))
+  val mainClkSel = new RawOverride(new MainClkSelRawPinsIO)
+  val gate = new RawOverride(new ClkGateRawPinsIO)
+  val phyTestDiv = new RawOverride(new PhyTestDivRawPinsIO)
+  val sbDiv = new RawOverride(new SbDivRawPinsIO)
 }
 
 /** The clocking tile's controls and clocks. The tile is six macros: two PLLs,
@@ -263,6 +342,9 @@ class ClockingTileIO extends Bundle {
   val ClkTileRstb = Input(AsyncReset())
 
   /** 100 MHz ref clock the PLLs lock to. */
+  /** Raw overrides of the macros' pins. */
+  val Raw = Input(new ClkTileRawIO)
+
   val RefClk = Input(Clock())
   // `DigBypassClk`, the PHY test bypass clock, keeps its old name, which
   // existing physical designs route it by.
@@ -287,29 +369,49 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   dontTouch(io.TxClkGenRstb)
 
   // A PLL is off with its RDAC at zero, and `reset` holds only its digital
-  // loop, so the enable drives both.
-  def enable(pll: PllIO, en: Bool, cfg: PllCfgIO): Unit = {
-    pll.reset := !en
-    pll.Dbias := Mux(en, cfg.dbias, 0.U)
-    pll.auto_en := cfg.autoEn
-    pll.kp := cfg.kp
-    pll.ki := cfg.ki
-    pll.code_init := cfg.codeInit
-    pll.code_byp := cfg.codeByp
+  // loop, so the enable drives both. A raw override drives every pin as
+  // written instead.
+  def pllPins(
+      en: Bool,
+      cfg: PllCfgIO,
+      coarse: Option[UInt],
+      raw: RawOverride[PllRawPinsIO]
+  ): PllRawPinsIO = {
+    val d = Wire(chiselTypeOf(raw.pins))
+    d.loop.reset := !en
+    d.loop.auto_en := cfg.autoEn
+    d.loop.kp := cfg.kp
+    d.loop.ki := cfg.ki
+    d.loop.code_init := cfg.codeInit
+    d.dco.code_byp := cfg.codeByp
+    d.dco.Dbias := Mux(en, cfg.dbias, 0.U)
+    d.dco.Dcoarse.foreach(_ := coarse.get)
+    Mux(raw.sel, raw.pins, d)
+  }
+  def drive(pll: PllIO, p: PllRawPinsIO): Unit = {
+    pll.reset := p.loop.reset
+    pll.auto_en := p.loop.auto_en
+    pll.kp := p.loop.kp
+    pll.ki := p.loop.ki
+    pll.code_init := p.loop.code_init
+    pll.code_byp := p.dco.code_byp
+    pll.Dbias := p.dco.Dbias
   }
 
   val pll8 = Module(new Pll8g)
   pll8.io.clk_ref := io.RefClk
-  enable(pll8.io, io.Pll8En, io.Pll8Cfg)
-  pll8.io.Dcoarse := io.Pll8Dcoarse
-  pll8.io.Dcoarseb := ~io.Pll8Dcoarse
+  val pll8Pins =
+    pllPins(io.Pll8En, io.Pll8Cfg, Some(io.Pll8Dcoarse), io.Raw.pll8)
+  drive(pll8.io, pll8Pins)
+  pll8.io.Dcoarse := pll8Pins.dco.Dcoarse.get
+  pll8.io.Dcoarseb := ~pll8Pins.dco.Dcoarse.get
   io.Pll8Lock := true.B
   io.Pll8CodeFull := pll8.io.code_full
   io.Pll8CodeInt := pll8.io.code_int
 
   val pll12 = Module(new Pll12g)
   pll12.io.clk_ref := io.RefClk
-  enable(pll12.io, io.Pll12En, io.Pll12Cfg)
+  drive(pll12.io, pllPins(io.Pll12En, io.Pll12Cfg, None, io.Raw.pll12))
   io.Pll12Lock := true.B
   io.Pll12CodeFull := pll12.io.code_full
   io.Pll12CodeInt := pll12.io.code_int
@@ -320,26 +422,35 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   txClkGen.io.PLLclk_8G := pll8.io.clk_out
   txClkGen.io.PLLclk_12G := pll12.io.clk_out
   txClkGen.io.clk_bypass := io.BypassClk
-  txClkGen.io.mainClkSel := Cat(
+  val mainDec = Wire(new MainClkSelRawPinsIO)
+  mainDec.mainClkSel := Cat(
     io.MainClkSel(1),
     io.MainClkSel(0) ^ !io.MainClkSel(1)
   )
   // The cell's division codes run /2, /1, off, /4.
   val txClkSel = MuxLookup(io.TxClkDiv, 3.U)(Seq(0.U -> 1.U, 1.U -> 0.U))
-  txClkGen.io.TxClkSel := txClkSel
-  txClkGen.io.TxClkQSel := txClkSel
+  mainDec.TxClkSel := txClkSel
+  mainDec.TxClkQSel := txClkSel
   // The cell sets TxClkQ's lag behind TxClk: whole main clock cycles by
   // rotating its divider, half a cycle by clocking it on the other main clock
   // edge (`S2DSel` low). `TxClkPhase` is a lead in half cycles, so the lag is
   // its negative modulo 2*div: 3 bits wrap at 8 (/4), the low 2 at 4 (/2).
   // Both dividers get the setting; only the selected one is used.
   val txClkLag = 0.U(ClockingTile.txClkPhaseWidth.W) - io.TxClkPhase
-  txClkGen.io.TxClkQDiv2PhaseSel := txClkLag(1)
-  txClkGen.io.TxClkQDiv2PhaseS2DSel := !txClkLag(0)
-  txClkGen.io.TxClkQDiv2PhaseS2DSel_B := txClkLag(0)
-  txClkGen.io.TxClkQDiv4PhaseSel := txClkLag(2, 1)
-  txClkGen.io.TxClkQDiv4PhaseS2DSel := !txClkLag(0)
-  txClkGen.io.TxClkQDiv4PhaseS2DSel_B := txClkLag(0)
+  mainDec.TxClkQDiv2PhaseSel := txClkLag(1)
+  mainDec.TxClkQDiv2PhaseS2DSel := !txClkLag(0)
+  mainDec.TxClkQDiv4PhaseSel := txClkLag(2, 1)
+  mainDec.TxClkQDiv4PhaseS2DSel := !txClkLag(0)
+  val main = Mux(io.Raw.mainClkSel.sel, io.Raw.mainClkSel.pins, mainDec)
+  txClkGen.io.mainClkSel := main.mainClkSel
+  txClkGen.io.TxClkSel := main.TxClkSel
+  txClkGen.io.TxClkQSel := main.TxClkQSel
+  txClkGen.io.TxClkQDiv2PhaseSel := main.TxClkQDiv2PhaseSel
+  txClkGen.io.TxClkQDiv2PhaseS2DSel := main.TxClkQDiv2PhaseS2DSel
+  txClkGen.io.TxClkQDiv2PhaseS2DSel_B := !main.TxClkQDiv2PhaseS2DSel
+  txClkGen.io.TxClkQDiv4PhaseSel := main.TxClkQDiv4PhaseSel
+  txClkGen.io.TxClkQDiv4PhaseS2DSel := main.TxClkQDiv4PhaseS2DSel
+  txClkGen.io.TxClkQDiv4PhaseS2DSel_B := !main.TxClkQDiv4PhaseS2DSel
 
   // Global delay line on the TX quadrature clock, and the TX clock gate on
   // both clocks after it.
@@ -349,9 +460,14 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   val txClkGate = Module(new GlobalDelaylineGate)
   txClkGate.io.TxClk := txClkGen.io.TxClk
   txClkGate.io.TxClkQ := txDelayLine.io.Vout
-  txClkGate.io.clkEn := io.ClkGateEn
-  txClkGate.io.clkGateEdgeSel := io.ClkGateEdgeSel
-  txClkGate.io.rst := !io.ClkTileRstb.asBool
+  val gateDec = Wire(new ClkGateRawPinsIO)
+  gateDec.clkEn := io.ClkGateEn
+  gateDec.clkGateEdgeSel := io.ClkGateEdgeSel
+  gateDec.rst := !io.ClkTileRstb.asBool
+  val gate = Mux(io.Raw.gate.sel, io.Raw.gate.pins, gateDec)
+  txClkGate.io.clkEn := gate.clkEn
+  txClkGate.io.clkGateEdgeSel := gate.clkGateEdgeSel
+  txClkGate.io.rst := gate.rst
   io.TxClkQ := txClkGate.io.TxClkQ_out
   io.TxClk := txClkGate.io.TxClk_out
 
@@ -360,32 +476,45 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   val phyTestDiv = Module(new PhyTestDivCore)
   phyTestDiv.io.PLLclk_8G := pll8.io.clk_out
   phyTestDiv.io.PLLclk_12G := pll12.io.clk_out
-  // The cells' `PLL_sel` is high for PLL8; the source selects are 0 for PLL8.
-  phyTestDiv.io.PLL_sel := !io.PhyTestClkSrcSel(0)
   phyTestDiv.io.clk_bypass := io.DigBypassClk
-  phyTestDiv.io.sel := Cat(
+  val phyTestDec = Wire(new PhyTestDivRawPinsIO)
+  // The cells' `PLL_sel` is high for PLL8; the source selects are 0 for PLL8.
+  phyTestDec.PLL_sel := !io.PhyTestClkSrcSel(0)
+  phyTestDec.sel := Cat(
     !io.PhyTestClkBypassEn,
     MuxLookup(io.PhyTestClkDiv, 1.U(2.W))(
       Seq(3.U -> 0.U, 5.U -> 3.U, 6.U -> 2.U, 7.U -> 2.U)
     )
   )
-  phyTestDiv.io.phyTestClkEn := io.PhyTestClkEn
-  phyTestDiv.io.rst := !io.ClkTileRstb.asBool
+  phyTestDec.phyTestClkEn := io.PhyTestClkEn
+  phyTestDec.rst := !io.ClkTileRstb.asBool
+  val phyTest =
+    Mux(io.Raw.phyTestDiv.sel, io.Raw.phyTestDiv.pins, phyTestDec)
+  phyTestDiv.io.PLL_sel := phyTest.PLL_sel
+  phyTestDiv.io.sel := phyTest.sel
+  phyTestDiv.io.phyTestClkEn := phyTest.phyTestClkEn
+  phyTestDiv.io.rst := phyTest.rst
   io.PhyTestClk := phyTestDiv.io.PhyTestClk
 
   // TX sideband divider. Its codes run /5, /10, bypass, /15.
   val sbDiv = Module(new SbDivCore)
   sbDiv.io.PLLclk_8G := pll8.io.clk_out
   sbDiv.io.PLLclk_12G := pll12.io.clk_out
-  sbDiv.io.PLL_sel := !io.SbClkSrcSel(0)
   sbDiv.io.clk_bypass := io.SbBypassClk
-  sbDiv.io.sb_sel := Mux(
+  val sbDec = Wire(new SbDivRawPinsIO)
+  sbDec.PLL_sel := !io.SbClkSrcSel(0)
+  sbDec.sb_sel := Mux(
     io.SbClkBypassEn,
     2.U,
     MuxLookup(io.SbClkDiv, 1.U(2.W))(Seq(1.U -> 0.U, 3.U -> 3.U))
   )
-  sbDiv.io.sbClkEn := io.SbClkEn
-  sbDiv.io.rst := !io.ClkTileRstb.asBool
+  sbDec.sbClkEn := io.SbClkEn
+  sbDec.rst := !io.ClkTileRstb.asBool
+  val sb = Mux(io.Raw.sbDiv.sel, io.Raw.sbDiv.pins, sbDec)
+  sbDiv.io.PLL_sel := sb.PLL_sel
+  sbDiv.io.sb_sel := sb.sb_sel
+  sbDiv.io.sbClkEn := sb.sbClkEn
+  sbDiv.io.rst := sb.rst
   io.SbClk := sbDiv.io.SbClk
 }
 

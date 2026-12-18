@@ -56,7 +56,20 @@ object ControllerDiagnosticsTestDriver {
     )
   }
 
-  val items: String = """
+  /** Rising edges of each `dccTxLanes` controller's comparator clock while it
+    * tracks: a tracking round has run.
+    */
+  val dccRoundItems: String =
+    s"integer dcc_round_edges [${dccTxLanes.size}];\n" +
+      s"initial for (int k = 0; k < ${dccTxLanes.size}; k++) dcc_round_edges[k] = 0;\n" +
+      dccTxLanes.zipWithIndex
+        .map { case (l, k) =>
+          s"always @(posedge ${l.tile}.dccCal.cmp_clk) if (${l.tile}.dccCal.tracking) " +
+            s"dcc_round_edges[$k] = dcc_round_edges[$k] + 1;"
+        }
+        .mkString("", "\n", "\n")
+
+  val items: String = dccRoundItems + """
 `define LTSM SimTop.harness.ucieTL.controller.ucieDigital_logicalPhy.ltsm
 // link_status's bit in LinkStatus: `Codegen.linkStatusLinkUpBit`.
 localparam int LINK_UP_BIT = 15;
@@ -198,15 +211,27 @@ begin : controller_diagnostics
   expect_up("with the trims back");
 
   // 4. Continuous DCC calibration of the TX tiles while traffic flows: each
-  // lane's own controller calibrates, then tracks.
+  // lane's own controller calibrates, then tracks, and the traffic runs until
+  // each has run a tracking round.
   $$display("== continuous DCC calibration under traffic");
 ${dccTxLanes.map(_.write(DccMode.TrackGated)).mkString("\n")}
-  for (int round = 0; round < 4; round++)
-    traffic(16, 64'h7777_0000_0000_0000 + (round << 32));
+  begin
+    int round;
+    bit all;
+    round = 0;
+    do begin
+      traffic(16, 64'h7777_0000_0000_0000 + (round << 32));
+      round++;
+      all = 1;
+      for (int k = 0; k < ${dccTxLanes.size}; k++) if (dcc_round_edges[k] == 0) all = 0;
+    end while (!all && round < 60);
+    if (!all) $$fatal(1, "a lane ran no tracking round in %0d rounds of traffic", round);
+    $$display("  every lane ran a tracking round by %0d rounds of traffic", round);
+  end
 ${dccTxLanes
       .map(l =>
         s"""${l.readStatus}
-  $$display("  DCC ${l.name}: code %0d, calibrating %0d, tracking %0d, after four rounds of traffic",
+  $$display("  DCC ${l.name}: code %0d, calibrating %0d, tracking %0d, after the traffic",
             $$signed(v[`DCC_STATUS_CODE_LSB +: 8]), v[`DCC_STATUS_CALIBRATING_LSB], v[`DCC_STATUS_TRACKING_LSB]);"""
       )
       .mkString("\n")}

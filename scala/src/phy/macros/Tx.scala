@@ -135,6 +135,10 @@ class TxLaneIO extends Bundle {
 
   /** The controller of the tile's duty-cycle corrector. */
   val dcc = new DccLaneIO
+
+  /** The corrector's pins as written, in place of `dccCal`'s while selected.
+    */
+  val dccRaw = Input(new RawOverride(new DccRawPinsIO))
 }
 
 /** One UCIe TX tile: a 32:1 serializer on both clock edges, a delay line and
@@ -147,7 +151,8 @@ class TxLaneIO extends Bundle {
   *
   * Control reaches the tile's pins unchanged, so what the register file holds
   * is what the driver sees. The corrector's controller, `dccCal`, sits beside
-  * the tile.
+  * the tile; the tile's raw override, while selected, drives every corrector
+  * pin as written instead.
   */
 class TxLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
     includeDefaultModels: Boolean = false
@@ -172,7 +177,7 @@ class TxLane(dccCalImpl: DccCalImpl = DccCalImpl.Model)(implicit
   bb.ENN_EQ := io.ctl.ENN_EQ
   bb.Dctrl := io.ctl.Dctrl
 
-  DccCal.attach(io.dcc, bb, dccCalImpl)
+  DccCal.attach(io.dcc, bb, dccCalImpl, io.dccRaw)
 }
 
 /** The TX tile, `TX_EDIT4_DCC`, with port names matching its pins. Left off are

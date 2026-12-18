@@ -444,6 +444,10 @@ class UcieRegBridge(
   io.phyCtrl.linkOpParamOverride := tsOverride
   io.phyCtrl.remoteRxTerminated :=
     io.regs.vendorToPhy.map(_.remoteRxTerminated).getOrElse(false.B)
+  io.phyCtrl.remoteRxPostambleWords :=
+    io.regs.vendorToPhy.map(_.remoteRxPostambleWords).getOrElse(0.U)
+  io.phyCtrl.txClkParkLow :=
+    io.regs.vendorToPhy.map(_.txClkParkLow).getOrElse(false.B)
   io.phyCtrl.maxErrorThresholdPerLane := ts4(15, 4)
 
   // Training Setup 3, Module 0 only. The Repair Lane mask of Training Setup 4

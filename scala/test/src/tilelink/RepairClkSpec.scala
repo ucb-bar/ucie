@@ -11,13 +11,24 @@ import freechips.rocketchip.tilelink._
 import freechips.rocketchip.diplomacy.AddressSet
 import edu.berkeley.cs.chippy.{TLTester, TLTesterIO}
 import edu.berkeley.cs.uciedigital.Utils
-import edu.berkeley.cs.uciedigital.phy.PhyBumpsIO
+import edu.berkeley.cs.uciedigital.phy.{Phy, PhyBumpsIO}
+import edu.berkeley.cs.uciedigital.phytest.PhyTest
 
 /** One direction of the package between two dies: every TX bump of one die to
-  * the same RX bump of the other, through a transport delay. `clkPBroken` holds
-  * the P clock lane low at the far end, as an open trace would. `faultData` and
-  * `faultValid` invert bumps for as long as they are held, for a glitch on the
-  * package.
+  * the same RX bump of the other, through a transport delay. An undriven bump
+  * arrives as z, which the RX tile reads as its termination says. `clkPBroken`
+  * holds the P clock lane low at the far end, as an open trace would.
+  * `faultData` and `faultValid` invert bumps for as long as they are held, for
+  * a glitch on the package.
+  *
+  * A stimulus can also set, by hierarchical reference, run-time variables that
+  * are 0 unless set: `data_rj_ps` and `clk_rj_ps`, the rms of Gaussian random
+  * jitter added to each edge of every data, valid and track bump and of the P
+  * clock bump, drawn independently per lane and per edge; `clk_extra_ps`, extra
+  * delay on the P clock bump alone, for a slow drift of the clock path against
+  * the data paths; and `data_extra_ps` and `valid_extra_ps`, extra delay on the
+  * data bumps and on the valid bump, for valid skewed against the data either
+  * way.
   */
 class DieToDieChannel(numLanes: Int, delayPs: Double)
     extends BlackBox
@@ -76,16 +87,36 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
        |    sbRxClk = 0;
        |    sbRxData = 0;
        |  end
+       |  // Run-time jitter and drift (see the Scala doc), 0 until a stimulus
+       |  // sets them. Each lane draws its jitter from its own seed, so lanes
+       |  // are independent; lane ${numLanes} is valid, ${numLanes + 1} track.
+       |  real data_rj_ps = 0.0;
+       |  real clk_rj_ps = 0.0;
+       |  real clk_extra_ps = 0.0;
+       |  real data_extra_ps = 0.0;
+       |  real valid_extra_ps = 0.0;
+       |  integer seed [${numLanes + 3}];
+       |  initial for (int i = 0; i < ${numLanes + 3}; i++) seed[i] = 7919 * (i + 1);
+       |  function automatic real jittered(input integer lane, input real rj_ps);
+       |    real d;
+       |    d = ${delayPs};
+       |    if (rj_ps > 0.0) d = d + rj_ps * $$dist_normal(seed[lane], 0, 1000000) / 1.0e6;
+       |    return d < 0.0 ? 0.0 : d;
+       |  endfunction
        |  // A fault inverts its bump; a bump without one passes through as it
        |  // is, z included (z ^ 0 is x, and the RX tile reads z as the
-       |  // termination says but x as x).
-       |  always @(txData or faultData)
-       |    for (int i = 0; i < ${numLanes}; i++)
-       |      rxData[i] <= #(${delayPs}) faultData[i] ? ~txData[i] : txData[i];
+       |  // termination says but x as x). One process per lane, so a lane is
+       |  // rescheduled only by its own edges.
+       |  for (genvar i = 0; i < ${numLanes}; i++) begin : lane
+       |    always @(txData[i] or faultData[i])
+       |      rxData[i] <= #(jittered(i, data_rj_ps) + data_extra_ps) faultData[i] ? ~txData[i] : txData[i];
+       |  end
        |  always @(txValid or faultValid)
-       |    rxValid <= #(${delayPs}) faultValid ? ~txValid : txValid;
-       |  always @(txTrack) rxTrack <= #(${delayPs}) txTrack;
-       |  always @(txClkP or clkPBroken) rxClkP <= #(${delayPs}) txClkP & !clkPBroken;
+       |    rxValid <= #(jittered(${numLanes}, data_rj_ps) + valid_extra_ps) faultValid ? ~txValid : txValid;
+       |  always @(txTrack) rxTrack <= #(jittered(${numLanes + 1}, data_rj_ps)) txTrack;
+       |  // The P clock bump likewise passes z, unless its trace is open.
+       |  always @(txClkP or clkPBroken)
+       |    rxClkP <= #(jittered(${numLanes + 2}, clk_rj_ps) + clk_extra_ps) clkPBroken ? 1'b0 : txClkP;
        |  always @(txClkN) rxClkN <= #(${delayPs}) txClkN;
        |  always @(sbTxClk) sbRxClk <= #(${delayPs}) sbTxClk;
        |  always @(sbTxData) sbRxData <= #(${delayPs}) sbTxData;
@@ -119,7 +150,7 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
   * shared: no crossing joins the two dies' chip clocks, only each die's PHY
   * clocks to the partner's.
   */
-class TwoDieTestHarness(channelDelayPs: Double)(implicit
+class TwoDieTestHarness(channelDelayPs: Double, psij: Boolean = false)(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
 ) extends LazyModule {
@@ -144,7 +175,8 @@ class TwoDieTestHarness(channelDelayPs: Double)(implicit
         UcieTLParams(
           includeDefaultModels = includeDefaultModels,
           sim = true,
-          maxInflight = 1
+          maxInflight = 1,
+          psijTrackerLane = Option.when(psij)(4)
         ),
         Seq(AddressSet(0x0, 0xffffL)),
         TestHarness.beatBytes,
@@ -243,6 +275,14 @@ abstract class TwoDieTestDriver extends TestDriver {
     * undivided.
     */
   def bypassHalfPeriodPs: Double = 62.5
+
+  /** Half period of the PLL reference, in ps: 5000 is 100 MHz. Both dies share
+    * the reference (UCIe sec 5.1.1).
+    */
+  def refHalfPeriodPs: Double = 5000.0
+
+  /** Half period of the PHY test clock's bypass pin, in ps: 625 is 800 MHz. */
+  def digitalBypassHalfPeriodPs: Double = 625.0
 
   /** How long after die A's clocks die B's start, in ps: a phase offset. The
     * two dies share a reference clock (UCIe sec 5.1.1), so the offset holds.
@@ -400,17 +440,17 @@ ${Codegen.indent(topItems)}
   // Die A's analog bypass: the main clock it divides. 8 GHz unless the driver
   // says otherwise.
   always #${bypassHalfPeriodPs} ucieBypassClock = ~ucieBypassClock;
-  always #625 ucieDigitalBypassClock = ~ucieDigitalBypassClock;
+  always #${digitalBypassHalfPeriodPs} ucieDigitalBypassClock = ~ucieDigitalBypassClock;
   always #625 ucieSidebandBypassClock = ~ucieSidebandBypassClock;
-  always #5000 ucieRefClock = ~ucieRefClock;
+  always #${refHalfPeriodPs} ucieRefClock = ~ucieRefClock;
   // Die B's clocks: the same, ${
           if (dieBPhasePs == 0.0) "in step with die A's"
           else s"$dieBPhasePs ps behind die A's"
         }.
 ${dieBClock("ucieBypassClockB", bypassHalfPeriodPs)}
-${dieBClock("ucieDigitalBypassClockB", 625.0)}
+${dieBClock("ucieDigitalBypassClockB", digitalBypassHalfPeriodPs)}
 ${dieBClock("ucieSidebandBypassClockB", 625.0)}
-${dieBClock("ucieRefClockB", 5000.0)}
+${dieBClock("ucieRefClockB", refHalfPeriodPs)}
 
 
   initial begin
@@ -624,9 +664,13 @@ object DataSampleCheck {
     )
 }
 
+/** `driver` on a [[TwoDieTestHarness]]; `psij` puts the PSIJ tracker on RX data
+  * lane 4 of both dies.
+  */
 class TwoDieSimTop[T <: TwoDieTestDriver](
     driver: => T,
-    channelDelayPs: Double
+    channelDelayPs: Double,
+    psij: Boolean = false
 )(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
@@ -635,7 +679,7 @@ class TwoDieSimTop[T <: TwoDieTestDriver](
 
   withClockAndReset(drv.digitalClock, drv.reset) {
     val harness = Module(
-      LazyModule(new TwoDieTestHarness(channelDelayPs)).module
+      LazyModule(new TwoDieTestHarness(channelDelayPs, psij)).module
     )
     harness.io.ucieBypassClock := drv.ucieBypassClock
     harness.io.ucieDigitalBypassClock := drv.ucieDigitalBypassClock
@@ -658,33 +702,30 @@ class TwoDieSimTop[T <: TwoDieTestDriver](
   }
 }
 
-/** UCIe's MBINIT.REPAIRCLK between two dies, with the repair this PHY offers:
-  * an RX whose forwarded clock fails runs on its own die's TX clock instead.
+/** UCIe's MBINIT.REPAIRCLK between two dies: detecting which clock lanes work.
+  * This PHY has no N clock receiver and no redundant clock lane, so a failed
+  * lane is reported, not repaired; under the controller it ends in TRAINERROR,
+  * as UCIe asks of a Standard Package.
   *
   * Both dies run at 4 GT/s, the rate UCIe trains MBINIT at: the 8 GHz main
   * clock divided by 4, a 2 GHz forwarded clock. Each step runs on both dies at
   * once, as in UCIe both partners train together:
   *
   *   1. Each RX moves onto its own die's TX clock (`rxClkFromTxQ`), since the
-  *      forwarded clock is what is on trial, and arms its capture to start on
-  *      the first word with a one on track or the P clock lane
-  *      (`RxStartMode.clkRepair`). 2. Each TX sends 128 iterations of the clock
-  *      repair pattern (16 clock cycles, then 8 cycles low: 48 UI) on its P
-  *      clock lane and track, from its pattern SRAM (`txClkPFromSram`).
-  *      Everything else stays low. 3. Software reads each RX's capture of the P
-  *      clock lane and track and looks for 16 iterations in a row, at any
-  *      alignment, as UCIe asks. 4. The repair: an RX whose P clock lane passed
-  *      goes back onto the forwarded clock; one whose lane failed stays on its
-  *      own TX clock. 5. LFSR traffic both ways, scored by each RX, shows both
-  *      links work.
+  *      forwarded clock is what is on trial and cannot sample itself, and arms
+  *      its capture to start on the first word with a one on track or the P
+  *      clock lane (`RxStartMode.clkRepair`). 2. Each TX sends 128 iterations
+  *      of the clock repair pattern (16 clock cycles, then 8 cycles low: 48 UI)
+  *      on its P clock lane and track, from its pattern SRAM
+  *      (`txClkPFromSram`). Everything else stays low. 3. Software reads each
+  *      RX's capture of the P clock lane and track and looks for 16 iterations
+  *      in a row, at any alignment, as UCIe asks.
   *
-  * Run twice: with both links whole, then with die A's P clock trace to die B
-  * open. The second time die B must fail RCKP, pass RTRK, stay on its own TX
-  * clock and still receive clean traffic. The channel delays every bump, so no
-  * die samples its partner in the phase a loopback would give.
-  *
-  * The PHY has no N clock receiver and no redundant clock lane, so only RCKP
-  * and RTRK are checked, and a failed track lane is reported, not repaired.
+  * Run twice. With both links whole, every lane must pass; each RX then goes
+  * back onto the forwarded clock, and LFSR traffic both ways, scored by each
+  * RX, shows it did. With die A's P clock trace to die B open, only die B's
+  * RCKP must fail. The channel delays every bump, so no die samples its partner
+  * in the phase a loopback would give.
   */
 class RepairClkTestDriver extends TwoDieTestDriver {
   setStimulus(
@@ -708,8 +749,8 @@ begin : repair_clk
   assert(a_p && a_t && b_p && b_t)
     else $fatal(1, "a whole link failed clock repair: A RCKP %0d RTRK %0d, B RCKP %0d RTRK %0d",
                 a_p, a_t, b_p, b_t);
-  apply_repair(a_p, b_p);
-  traffic(0, 0);
+  back_on_fwd_clk();
+  traffic();
 
   $display("== Die A's P clock trace to die B open ==");
   clkPBrokenAtoB = 1'b1;
@@ -717,8 +758,7 @@ begin : repair_clk
   assert(a_p && a_t && !b_p && b_t)
     else $fatal(1, "expected only B's RCKP to fail: A RCKP %0d RTRK %0d, B RCKP %0d RTRK %0d",
                 a_p, a_t, b_p, b_t);
-  apply_repair(a_p, b_p);
-  traffic(0, 1);
+  // Reported, not repaired: with no redundant clock lane the link is down
 end
     """.trim,
     dieItems = RepairClkTestDriver.dieItems,
@@ -864,6 +904,9 @@ function automatic int repair_run(input reg [CAPTURE_BITS-1:0] bits);
   return best;
 endfunction
 
+// The last RCKP capture.
+reg [CAPTURE_BITS-1:0] rckp;
+
 // The RX half after the start: waits for the capture, reads RCKP and RTRK
 // and scores them.
 task automatic check_repairclk(input string die, output bit clkp_ok, output bit track_ok);
@@ -872,6 +915,7 @@ task automatic check_repairclk(input string die, output bit clkp_ok, output bit 
   int rp, rt;
   wait_received(CAPTURE_WORDS, got);
   read_capture(`CLK_P_SRAM_LANE, p);
+  rckp = p;
   read_capture(`TRACK_LANE, t);
   rp = repair_run(p);
   rt = repair_run(t);
@@ -904,14 +948,13 @@ task automatic arm_lfsr(input longint packets);
 endtask
 
 // Scores the far TX's LFSR run on this die's RX.
-task automatic check_lfsr(input string die, input longint packets, input bit on_tx_clk);
+task automatic check_lfsr(input string die, input longint packets);
   reg [63:0] got, errored, bits0;
   wait_received(packets, got);
   `READ_UCIE(regDrv, `RX_LANE_ERRORED, errored);
   `READ_UCIE(regDrv, `RX_BIT_ERRORS, bits0);
-  $display("  die %s RX on %s: %0d of %0d packets, lanes errored 0x%0x, lane 0 bit errors %0d",
-           die, on_tx_clk ? "its own TX clock" : "the forwarded clock",
-           got, packets, errored, bits0);
+  $display("  die %s RX: %0d of %0d packets, lanes errored 0x%0x, lane 0 bit errors %0d",
+           die, got, packets, errored, bits0);
   assert(got == packets && errored == 0)
     else $fatal(1, "die %s: traffic not clean", die);
 endtask
@@ -959,21 +1002,16 @@ task automatic repairclk(output bit a_p, output bit a_t, output bit b_p, output 
   join
 endtask
 
-// The repair: each RX back onto the forwarded clock if its RCKP passed,
-// otherwise left on its own TX clock.
-task automatic apply_repair(input bit a_p, input bit b_p);
-  $display("  repair: die A RX on %s, die B RX on %s",
-           a_p ? "the forwarded clock" : "its own TX clock",
-           b_p ? "the forwarded clock" : "its own TX clock");
+// Each RX back onto the forwarded clock after REPAIRCLK.
+task automatic back_on_fwd_clk();
   fork
-    dieA.set_rx_clk_src(!a_p);
-    dieB.set_rx_clk_src(!b_p);
+    dieA.set_rx_clk_src(0);
+    dieB.set_rx_clk_src(0);
   join
 endtask
 
-// LFSR traffic both ways at once, scored by each RX. `a_tx`/`b_tx` say which
-// RX runs on its own TX clock, for the report.
-task automatic traffic(input bit a_tx, input bit b_tx);
+// LFSR traffic both ways at once, scored by each RX.
+task automatic traffic();
   fork
     dieA.arm_lfsr(TRAFFIC_PACKETS);
     dieB.arm_lfsr(TRAFFIC_PACKETS);
@@ -983,24 +1021,615 @@ task automatic traffic(input bit a_tx, input bit b_tx);
     dieB.tx_go();
   join
   fork
-    dieA.check_lfsr("A", TRAFFIC_PACKETS, a_tx);
-    dieB.check_lfsr("B", TRAFFIC_PACKETS, b_tx);
+    dieA.check_lfsr("A", TRAFFIC_PACKETS);
+    dieB.check_lfsr("B", TRAFFIC_PACKETS);
   join
 endtask
+"""
+}
+
+/** MBINIT.REPAIRCLK with a fault the lab can make: die B turns its own P clock
+  * lane's TX driver off with register writes alone. Its `txctl` tile word gets
+  * every driver and EQ segment off, `Dctrl` kept, so the bump is undriven and
+  * die A's terminated receiver reads it low, as with an open trace. The
+  * channel's fault inputs stay off.
+  *
+  * Not a raw override: in the tile model, a tile held in reset still clocks its
+  * last 2:1 stage, so it sends what that stage holds (a clock, if a clock word
+  * is in it), and the corrector passes its clock whatever its switches. The
+  * driver enables give an undriven bump whatever the lane holds.
+  *
+  * Run three times. With the link whole every lane passes. With B's driver off
+  * only A's RCKP fails: B's bump stays z with no edge, and A captures all
+  * zeros. With the tile word written back every lane passes; each RX then goes
+  * back onto the forwarded clock, and LFSR traffic both ways is clean.
+  * `ControllerTwoDieSpec` makes the same fault under the controller.
+  */
+class RepairClkDriverOffTestDriver extends TwoDieTestDriver {
+  private val chBtoA = "TwoDieSimTop.harness.channelBtoA"
+
+  setStimulus(
+    "RepairClkDriverOffTestDriver",
+    s"""
+begin : repair_clk_driver_off
+  bit a_p, a_t, b_p, b_t;
+
+  fork
+    dieA.setup_mbinit_rate();
+    dieB.setup_mbinit_rate();
+  join
+  fork
+    dieA.seed_lfsrs();
+    dieB.seed_lfsrs();
+  join
+  check_fwd_clk_rates();
+
+  $$display("== Both links whole ==");
+  repairclk(a_p, a_t, b_p, b_t);
+  assert(a_p && a_t && b_p && b_t)
+    else $$fatal(1, "a whole link failed clock repair: A RCKP %0d RTRK %0d, B RCKP %0d RTRK %0d",
+                a_p, a_t, b_p, b_t);
+
+  // Each RX is still on its own TX clock, so A's RX clock does not stop with
+  // B's forwarded clock.
+  $$display("== Die B's P clock driver off, by its registers ==");
+  dieB.clk_p_driver_off();
+  repeat (8) @(posedge digitalClock);
+  $$display("  die B's P clock bump %b, at die A %b", $chBtoA.txClkP, $chBtoA.rxClkP);
+  assert($chBtoA.txClkP === 1'bz && $chBtoA.rxClkP === 1'bz)
+    else $$fatal(1, "die B's P clock bump is driven with its driver off");
+  b_clk_p_watch = 1'b1;
+  repairclk(a_p, a_t, b_p, b_t);
+  b_clk_p_watch = 1'b0;
+  $$display("  die B's P clock bump: %0d edges while off", b_clk_p_edges);
+  assert(b_clk_p_edges == 0 && $chBtoA.txClkP === 1'bz)
+    else $$fatal(1, "die B's P clock bump moved with its driver off");
+  assert(!a_p && a_t && b_p && b_t)
+    else $$fatal(1, "expected only A's RCKP to fail: A RCKP %0d RTRK %0d, B RCKP %0d RTRK %0d",
+                a_p, a_t, b_p, b_t);
+  // Low, as A's termination holds the undriven bump: not x
+  assert(dieA.rckp === '0) else $$fatal(1, "die A's RCKP capture is not all zeros");
+
+  $$display("== Die B's P clock driver restored ==");
+  dieB.clk_p_driver_restore();
+  repairclk(a_p, a_t, b_p, b_t);
+  assert(a_p && a_t && b_p && b_t)
+    else $$fatal(1, "the restored link failed clock repair: A RCKP %0d RTRK %0d, B RCKP %0d RTRK %0d",
+                a_p, a_t, b_p, b_t);
+  back_on_fwd_clk();
+  traffic();
+end
+    """.trim,
+    dieItems =
+      RepairClkTestDriver.dieItems + RepairClkDriverOffTestDriver.dieItems,
+    topItems = RepairClkTestDriver.topItems + s"""
+// Edges on die B's P clock bump while watched.
+int b_clk_p_edges = 0;
+bit b_clk_p_watch = 1'b0;
+always @($chBtoA.txClkP) if (b_clk_p_watch) b_clk_p_edges++;
+"""
+  )
+}
+
+object RepairClkDriverOffTestDriver {
+  private val clkPLane = Phy.clkPLane(UcieTLParams().numLanes)
+
+  /** Per die: its P clock lane's TX driver off and back on, by register writes
+    * alone.
+    */
+  val dieItems: String = s"""
+// The P clock lane's TX tile word, saved when its driver goes off.
+reg [63:0] clk_p_tile;
+
+// The P clock lane's driver off: every driver and EQ segment off, so its bump
+// is undriven, and `Dctrl` as it was, so its clock path stays put.
+task automatic clk_p_driver_off();
+  `READ_UCIE(regDrv, `TXCTL + $clkPLane * `TXCTL_WIDTH + `TXCTL_TILE_OFS, clk_p_tile);
+  write_txctl($clkPLane, `TXCTL_TILE_OFS,
+              (clk_p_tile & `TX_CTL_DELAY_MASK) | (`DISABLE_TX_CTL & ~`TX_CTL_DELAY_MASK));
+endtask
+
+// The P clock lane's tile word back as it was.
+task automatic clk_p_driver_restore();
+  write_txctl($clkPLane, `TXCTL_TILE_OFS, clk_p_tile);
+endtask
+"""
+}
+
+/** The clock-lane check as lab software runs it from a host, through the
+  * generated `repairclk_*` helpers, with die B's clocks `offsetPs` behind die
+  * A's: every clock input of die B starts that much later, as two dies whose
+  * shared reference reaches them at different times. (A channel delay is no
+  * substitute: it delays a die's pattern and forwarded clock alike.) The host
+  * procedure of the bring-up guide, section 8.5:
+  *
+  *   1. Both dies at 4 GT/s on the data phase, then `repairclk_setup`. 2. Die A
+  *      steps its TX quadrature clock over a whole UI (`repairclk_phase`:
+  *      coarse phases 0 and 2, then 1 and 3, the global delay through a coarse
+  *      step at each, finer than a sampler's aperture), die B on the data
+  *      phase. At each point both dies capture: `repairclk_arm`, then
+  *      `repairclk_send`, then `repairclk_report`. Then die B steps, die A on
+  *      the data phase. 3. A lane is clean with 16 whole iterations in a row.
+  *      Its failing points mark its partner's edges. Divided by 4 a sample's
+  *      place is known only to half a UI, so each point's delay is taken modulo
+  *      half a UI. 4. Each die's track samples move with its own phase, and
+  *      both dies' P clock samples with the difference between the two phases.
+  *      The pair of swept points furthest from all four edges is chosen. 5.
+  *      Half the sum of the two P clock edges seen in A's sweep, less B's
+  *      phase, is B's clock offset behind A, modulo half a UI when both edges
+  *      were seen at coarse phases of one parity (a quarter UI otherwise).
+  *
+  * The bench checks: every lane's edge found in each sweep that moves it, with
+  * clean points around it; both sweeps agree on the P clock edges; at the
+  * chosen phases every lane passes, and the bench's sampling check (both halves
+  * of the divide-by-4 uncertainty) finds every sample at least `sampleFloorPs`
+  * from an edge and within a few ps of what the sweep predicted; the offset
+  * read matches `offsetPs`; and after `repairclk_restore`, LFSR traffic both
+  * ways is clean on the data phase. Before the restore, a capture with die A's
+  * P clock trace to B open must fail B's P clock lane alone. [[RepairClkSpec]]
+  * then checks every printed `repairclk_lane` line against the bench's own
+  * scoring of the same capture.
+  */
+class RepairClkSweepTestDriver(val offsetPs: Double) extends TwoDieTestDriver {
+  override def desiredName: String = s"RepairClkSweep_${offsetPs.round}ps"
+  override def dieBPhasePs: Double = offsetPs
+  override def timeoutCycles: Int = RepairClkSweep.timeoutCycles
+
+  setStimulus(
+    desiredName,
+    RepairClkSweep.body(offsetPs, sampleFloorPs),
+    dieItems = RepairClkTestDriver.dieItems + RepairClkSweep.dieItems,
+    topItems = RepairClkTestDriver.topItems + RepairClkSweep.topItems
+  )
+}
+
+object RepairClkSweep {
+  val timeoutCycles: Int = 1500000
+
+  /** 4 GT/s off the 8 GHz bypass clock: the UI, the half UI a sample's place is
+    * known to, and the coarse phase step (half a main clock period).
+    */
+  val uiPs: Double = 250.0
+  val halfPs: Double = uiPs / 2
+  val coarsePs: Double = 62.5
+
+  /** The data phase both dies start and end on: coarse phase, taps, edge select
+    * (the 4 GT/s entry's).
+    */
+  val ref: (Int, Int) = (0, 25)
+  val edge: Int = 1
+
+  /** The sweep: coarse phases of one parity, then the other, so a slip of the
+    * quadrature divider (a change of the low bit) can come only between the
+    * two; the global delay through a coarse step at each, 3 taps (4.8 ps)
+    * apart, finer than the 6 ps aperture.
+    */
+  val points: Seq[(Int, Int)] = {
+    val lastTap = math.ceil(coarsePs / BringupRate.tapPs).toInt - 1
+    for (c <- Seq(0, 2, 1, 3); t <- 0 to lastTap by 3) yield (c, t)
+  }
+  def foldedPs(c: Int, t: Int): Double =
+    ((c % 2) * coarsePs + t * BringupRate.tapPs) % halfPs
+  def unfoldedPs(c: Int, t: Int): Double =
+    (c * coarsePs + t * BringupRate.tapPs) % uiPs
+
+  /** The most a lane's failing points may lie from their middle: half the 6 ps
+    * aperture and a sweep step.
+    */
+  val spreadMaxPs: Double = 8.0
+
+  /** How closely the two sweeps must agree on each P clock edge, the sampling
+    * check's margins match the ones predicted, and the offset read match the
+    * one injected.
+    */
+  val agreePs: Double = 5.0
+  val offsetTolPs: Double = 5.0
+
+  private def arr(xs: Seq[String]): String = xs.mkString("'{", ", ", "}")
+
+  /** Per die: the bench's own scoring of the capture the generated report just
+    * printed, for the host's decisions.
+    */
+  val dieItems: String = """
+// The longest runs of whole iterations in the last capture, on the P clock
+// lane and track; 0 for a capture short of the SRAM's depth.
+task automatic rc_runs(output int clkp, output int trk);
+  reg [CAPTURE_BITS-1:0] p, t;
+  reg [63:0] got;
+  clkp = 0;
+  trk = 0;
+  `READ_UCIE(regDrv, `RX_PACKETS_RECEIVED, got);
+  if (got < CAPTURE_WORDS) return;
+  read_capture(`CLK_P_SRAM_LANE, p);
+  read_capture(`TRACK_LANE, t);
+  clkp = repair_run(p);
+  trk = repair_run(t);
+endtask
+"""
+
+  /** The host's side, in the top module: one capture on both dies, the two
+    * sweeps, and the analysis. Lanes are numbered as the sampling check's: A's
+    * P clock, A's track, B's P clock, B's track.
+    */
+  def topItems: String = {
+    val np = points.length
+    s"""
+localparam int NP = $np;
+localparam int DETECT = `REPAIR_CLK_DETECT;
+localparam real HALF = $halfPs;
+localparam real UI = $uiPs;
+localparam real PI = 3.141592653589793;
+localparam int REF_C = ${ref._1};
+localparam int REF_T = ${ref._2};
+localparam int EDGE = $edge;
+int pc[NP] = ${arr(points.map(_._1.toString))};
+int pt[NP] = ${arr(points.map(_._2.toString))};
+real pf[NP] = ${arr(points.map { case (c, t) => f"${foldedPs(c, t)}%.2f" })};
+real pu[NP] = ${arr(points.map { case (c, t) => f"${unfoldedPs(c, t)}%.2f" })};
+real pf_ref = ${f"${foldedPs(ref._1, ref._2)}%.2f"};
+real pu_ref = ${f"${unfoldedPs(ref._1, ref._2)}%.2f"};
+string lane_name[4] = '{"A's P clock", "A's track", "B's P clock", "B's track"};
+// Each sweep's runs: [die stepping][lane][point]
+int runs[2][4][NP];
+
+// Whether lane `l` moves when die `ps` (0 A, 1 B) steps: its own track and
+// both P clock lanes.
+function automatic bit moves(input int ps, input int l);
+  return l == 0 || l == 2 || l == 1 + 2 * ps;
+endfunction
+
+// `x` modulo `per`, and its distance to the nearest multiple of `per`.
+function automatic real cmod(input real x, input real per);
+  return x - per * $$floor(x / per);
+endfunction
+function automatic real cdist(input real x, input real per);
+  real m;
+  m = cmod(x, per);
+  return m < per - m ? m : per - m;
+endfunction
+
+// One capture on both dies, as the host runs it: both RXs armed before
+// either TX sends. Prints the bench's own scoring next to the helpers' lines.
+task automatic rc_point(input int tag, output int ap, output int at, output int bp, output int bt);
+  fork
+    dieA.repairclk_arm();
+    dieB.repairclk_arm();
+  join
+  fork
+    dieA.repairclk_send();
+    dieB.repairclk_send();
+  join
+  fork
+    dieA.repairclk_report(10000 + tag);
+    dieB.repairclk_report(20000 + tag);
+  join
+  fork
+    dieA.rc_runs(ap, at);
+    dieB.rc_runs(bp, bt);
+  join
+  $$display("rc_point %0d A %0d %0d B %0d %0d", tag, ap, at, bp, bt);
+endtask
+
+// Die `ps` steps through every point, the other on the data phase.
+task automatic sweep(input int ps);
+  string row[4];
+  for (int l = 0; l < 4; l++) row[l] = "";
+  for (int k = 0; k < NP; k++) begin
+    if (ps == 0) dieA.repairclk_phase(pc[k], pt[k], EDGE);
+    else dieB.repairclk_phase(pc[k], pt[k], EDGE);
+    rc_point(1000 * (ps + 1) + k, runs[ps][0][k], runs[ps][1][k], runs[ps][2][k], runs[ps][3][k]);
+    for (int l = 0; l < 4; l++) row[l] = {row[l], runs[ps][l][k] >= DETECT ? "#" : "."};
+  end
+  if (ps == 0) dieA.repairclk_phase(REF_C, REF_T, EDGE);
+  else dieB.repairclk_phase(REF_C, REF_T, EDGE);
+  for (int l = 0; l < 4; l++)
+    $$display("  %s steps, %s: %s", ps == 0 ? "A" : "B", lane_name[l], row[l]);
+endtask
+
+// Lane `l`'s edge in die `ps`'s sweep: the circular mean of its failing
+// points' delays, modulo half a UI (`unf` 0), or modulo a UI over the points
+// of one coarse parity `par` (`unf` 1). `spread`: the furthest failing point.
+task automatic lane_edge(input int ps, input int l, input bit unf, input int par,
+                         output real e, output int nfail, output real spread);
+  real per, sx, sy, p;
+  per = unf ? UI : HALF;
+  sx = 0.0;
+  sy = 0.0;
+  nfail = 0;
+  e = 0.0;
+  spread = 0.0;
+  for (int k = 0; k < NP; k++)
+    if (runs[ps][l][k] < DETECT && (!unf || pc[k] % 2 == par)) begin
+      p = unf ? pu[k] : pf[k];
+      sx += $$cos(2.0 * PI * p / per);
+      sy += $$sin(2.0 * PI * p / per);
+      nfail++;
+    end
+  if (nfail == 0) return;
+  e = cmod($$atan2(sy, sx) * per / (2.0 * PI), per);
+  for (int k = 0; k < NP; k++)
+    if (runs[ps][l][k] < DETECT && (!unf || pc[k] % 2 == par)) begin
+      p = unf ? pu[k] : pf[k];
+      if (cdist(p - e, per) > spread) spread = cdist(p - e, per);
+    end
+endtask
+
+// The host's reading of both sweeps: every lane's edge, the phases to use
+// (`ka`, `kb`: points for A and B) with the margins they leave (`pm`, by
+// lane), and B's clock offset behind A.
+real pm[4];
+real offset_read;
+real offset_period;
+task automatic analyse(output int ka, output int kb);
+  real e[2][4], sp, dap, dbp, dap2, dbp2, eat, ebt, best, m, x, y, ua, ub;
+  int nf, nc, bad;
+  bad = 0;
+  for (int ps = 0; ps < 2; ps++)
+    for (int l = 0; l < 4; l++) begin
+      nc = 0;
+      for (int k = 0; k < NP; k++) if (runs[ps][l][k] >= DETECT) nc++;
+      if (!moves(ps, l)) begin
+        $$display("  %s steps: %s does not move, clean at %0d of %0d points", ps == 0 ? "A" : "B", lane_name[l], nc, NP);
+        continue;
+      end
+      lane_edge(ps, l, 0, 0, e[ps][l], nf, sp);
+      $$display("  %s steps: %s edge at %0.1f ps modulo half a UI (%0d points failing, %0d clean, furthest %0.1f ps off)",
+                ps == 0 ? "A" : "B", lane_name[l], e[ps][l], nf, nc, sp);
+      if (nf == 0 || nc == 0 || sp > $spreadMaxPs) begin
+        $$display("  %s steps: no clean window found for %s", ps == 0 ? "A" : "B", lane_name[l]);
+        bad++;
+      end
+    end
+  if (bad != 0) $$fatal(1, "%0d lanes have no clean window", bad);
+
+  // The P clock edges as differences of the two dies' phases (A's less B's),
+  // from each sweep, then their mean.
+  dap = cmod(e[0][0] - pf_ref, HALF);
+  dbp = cmod(e[0][2] - pf_ref, HALF);
+  dap2 = cmod(pf_ref - e[1][0], HALF);
+  dbp2 = cmod(pf_ref - e[1][2], HALF);
+  $$display("  P clock edges at phase A - B = %0.1f (A's) and %0.1f ps (B's) from A's sweep, %0.1f and %0.1f from B's",
+            dap, dbp, dap2, dbp2);
+  if (cdist(dap - dap2, HALF) > $agreePs || cdist(dbp - dbp2, HALF) > $agreePs)
+    $$fatal(1, "the two sweeps disagree on the P clock edges");
+  dap = cmod(dap + (cmod(dap2 - dap + HALF / 2.0, HALF) - HALF / 2.0) / 2.0, HALF);
+  dbp = cmod(dbp + (cmod(dbp2 - dbp + HALF / 2.0, HALF) - HALF / 2.0) / 2.0, HALF);
+  eat = e[0][1];
+  ebt = e[1][3];
+
+  // The pair of points furthest from every edge
+  best = -1.0;
+  ka = 0;
+  kb = 0;
+  for (int a = 0; a < NP; a++)
+    for (int b = 0; b < NP; b++) begin
+      x = pf[a];
+      y = pf[b];
+      m = cdist(x - eat, HALF);
+      if (cdist(y - ebt, HALF) < m) m = cdist(y - ebt, HALF);
+      if (cdist(x - y - dap, HALF) < m) m = cdist(x - y - dap, HALF);
+      if (cdist(x - y - dbp, HALF) < m) m = cdist(x - y - dbp, HALF);
+      if (m > best + 1.0e-6) begin
+        best = m;
+        ka = a;
+        kb = b;
+      end
+    end
+  x = pf[ka];
+  y = pf[kb];
+  pm[0] = cdist(x - y - dap, HALF);
+  pm[1] = cdist(x - eat, HALF);
+  pm[2] = cdist(x - y - dbp, HALF);
+  pm[3] = cdist(y - ebt, HALF);
+  $$display("  phases: A coarse %0d taps %0d, B coarse %0d taps %0d; margins A's P clock %0.1f, A's track %0.1f, B's P clock %0.1f, B's track %0.1f ps",
+            pc[ka], pt[ka], pc[kb], pt[kb], pm[0], pm[1], pm[2], pm[3]);
+
+  // B's offset behind A: half the sum of the P clock edges in A's sweep, less
+  // B's phase. From one parity's points, modulo half a UI; else a quarter.
+  // B's sweep gives it too, as A's phase less half the sum.
+  offset_period = HALF / 2.0;
+  offset_read = cmod(e[0][0] + e[0][2] - 2.0 * pf_ref, HALF) / 2.0;
+  m = cmod(2.0 * pf_ref - e[1][0] - e[1][2], HALF) / 2.0;
+  $$display("  offset modulo a quarter UI: %0.1f ps from A's sweep, %0.1f from B's", offset_read, m);
+  if (cdist(offset_read - m, HALF / 2.0) > $agreePs) $$fatal(1, "the two sweeps disagree on the offset");
+  for (int par = 0; par < 2 && offset_period < HALF; par++) begin
+    int na, nb;
+    lane_edge(0, 0, 1, par, ua, na, sp);
+    lane_edge(0, 2, 1, par, ub, nb, sp);
+    if (na > 0 && nb > 0) begin
+      offset_period = HALF;
+      offset_read = cmod(ua + ub - 2.0 * pu_ref, UI) / 2.0;
+      $$display("  both P clock edges seen at coarse phases of parity %0d", par);
+    end
+  end
+  $$display("  die B's clocks read %0.1f ps behind die A's, modulo %0.1f ps", offset_read, offset_period);
+endtask
+"""
+  }
+
+  def body(offsetPs: Double, floorPs: Double): String = s"""
+begin : repairclk_sweep
+  int ka, kb, ap, at, bp, bt, bad;
+  real err;
+
+  $$display("== Die B's clocks $offsetPs ps behind die A's");
+  fork
+    dieA.setup_mbinit_rate();
+    dieB.setup_mbinit_rate();
+  join
+  fork
+    dieA.seed_lfsrs();
+    dieB.seed_lfsrs();
+  join
+  fork
+    dieA.repairclk_phase(REF_C, REF_T, EDGE);
+    dieB.repairclk_phase(REF_C, REF_T, EDGE);
+  join
+  check_fwd_clk_rates();
+
+  // The sweeps sample on edges on purpose: the bench judges only the phases
+  // chosen.
+  repair_sampling_hold = 1'b1;
+  fork
+    dieA.repairclk_setup();
+    dieB.repairclk_setup();
+  join
+  $$display("== Die A steps its phase");
+  sweep(0);
+  $$display("== Die B steps its phase");
+  sweep(1);
+  analyse(ka, kb);
+  err = cdist(offset_read - $offsetPs, offset_period);
+  if (err > $offsetTolPs)
+    $$fatal(1, "die B's offset read %0.1f ps modulo %0.1f, injected $offsetPs", offset_read, offset_period);
+  if (offset_period < HALF)
+    $$display("  (only modulo a quarter UI: the two P clock edges were seen at coarse phases of different parity)");
+  for (int l = 0; l < 4; l++)
+    if (pm[l] < $floorPs) $$fatal(1, "the phases chosen leave %s %0.1f ps from an edge", lane_name[l], pm[l]);
+
+  $$display("== The phases chosen, judged by the bench");
+  fork
+    dieA.repairclk_phase(pc[ka], pt[ka], EDGE);
+    dieB.repairclk_phase(pc[kb], pt[kb], EDGE);
+  join
+  repair_sampling_hold = 1'b0;
+  rc_point(3000, ap, at, bp, bt);
+  repair_sampling_hold = 1'b1;
+  if (ap < DETECT || at < DETECT || bp < DETECT || bt < DETECT)
+    $$fatal(1, "a lane fails at the phases chosen");
+  // A dead lane at the same phases: die A's P clock trace to B open, so only
+  // B's P clock lane fails, with no run at all.
+  clkPBrokenAtoB = 1'b1;
+  rc_point(3001, ap, at, bp, bt);
+  clkPBrokenAtoB = 1'b0;
+  if (ap < DETECT || at < DETECT || bp != 0 || bt < DETECT)
+    $$fatal(1, "with A's P clock trace open, expected B's P clock lane alone to fail");
+  fork
+    dieA.repairclk_restore(REF_C, REF_T, EDGE);
+    dieB.repairclk_restore(REF_C, REF_T, EDGE);
+  join
+  // The restore ended the sampling window: each lane's margin over both
+  // halves of the divide-by-4 uncertainty, against the sweep's prediction.
+  bad = 0;
+  for (int l = 0; l < 4; l++) begin
+    $$display("  %s: margin %0.1f ps, predicted %0.1f", lane_name[l], repair_sampling_margin_ps[l], pm[l]);
+    if (repair_sampling_margin_ps[l] < $floorPs ||
+        repair_sampling_margin_ps[l] - pm[l] > $agreePs || pm[l] - repair_sampling_margin_ps[l] > $agreePs)
+      bad++;
+  end
+  if (bad != 0) $$fatal(1, "%0d lanes' margins are short or not as predicted", bad);
+
+  $$display("== Back on the data phase: traffic both ways");
+  traffic();
+end
 """
 }
 
 class RepairClkSpec extends AnyFunSpec {
   describe("Two dies") {
     it(
-      "should run MBINIT.REPAIRCLK at 4 GT/s and repair an open P clock lane using Xcelium"
+      "should run MBINIT.REPAIRCLK at 4 GT/s and detect an open P clock lane using Xcelium"
     ) {
       implicit val p = Parameters.empty
       Utils.simulate(
         new TwoDieSimTop(new RepairClkTestDriver, channelDelayPs = 40.0),
         Utils.writeXrunSimScript,
-        Utils.buildRoot / "TwoDie_should_run_MBINIT_REPAIRCLK_and_repair_an_open_P_clock_lane_using_Xcelium"
+        Utils.buildRoot / "TwoDie_should_run_MBINIT_REPAIRCLK_and_detect_an_open_P_clock_lane_using_Xcelium"
       )
     }
+
+    it(
+      "should report die B's P clock lane with its driver turned off by register writes, and pass once restored, using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new TwoDieSimTop(
+          new RepairClkDriverOffTestDriver,
+          channelDelayPs = 40.0
+        ),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "TwoDie_should_report_P_clock_lane_with_driver_off_by_registers_and_pass_once_restored_using_Xcelium"
+      )
+    }
+
+    // The host's sweep through the generated helpers, at no offset and with
+    // die B's clocks 50 ps behind, where the controller's REPAIRCLK on the
+    // data phase samples within a few ps of the partner's edges.
+    for (offsetPs <- Seq(0.0, 50.0))
+      it(
+        s"should find every clock lane's window from the host with die B's clocks ${offsetPs.round} ps behind using Xcelium"
+      ) {
+        implicit val p = Parameters.empty
+        val workDir =
+          Utils.buildRoot / s"TwoDie_RepairClkSweep_${offsetPs.round}ps"
+        val probe = workDir / "probe.tcl"
+        os.makeDir.all(workDir)
+        // No waveforms, and past the driver's own timeout
+        os.write.over(
+          probe,
+          s"run ${RepairClkSweep.timeoutCycles.toLong * 2000 + 1000000}\n"
+        )
+        Utils.simulate(
+          new TwoDieSimTop(
+            new RepairClkSweepTestDriver(offsetPs),
+            channelDelayPs = 40.0
+          ),
+          Utils.writeXrunSimScriptWith(probe),
+          workDir
+        )
+        RepairClkSpec.checkSweepLog(workDir / "sim" / "xrun.log")
+      }
+  }
+}
+
+object RepairClkSpec {
+
+  /** The generated report's lines against the bench's own scoring of the same
+    * captures: for every capture, `repairclk_lane <tag> <lane> <run>` on each
+    * die must give the run the bench found (`rc_point <tag> A <P clock> <track>
+    * B <P clock> <track>`), die A's tags 10000 up and B's 20000 up. The sweeps
+    * must include captures on an edge as well as clean ones, and the run must
+    * have finished.
+    */
+  def checkSweepLog(log: os.Path): Unit = {
+    val lines = os.read.lines(log).map(_.trim)
+    assert(lines.contains("TEST PASSED"), s"no TEST PASSED in $log")
+    val numLanes = UcieTLParams().numLanes
+    val track = PhyTest.trackLane(numLanes)
+    val clkP = PhyTest.clkPSramLane(numLanes)
+    val laneLine = "repairclk_lane (\\d+) (\\d+) (\\d+)".r
+    val pointLine =
+      "rc_point (\\d+) A (\\d+) (\\d+) B (\\d+) (\\d+)".r
+    val printed = lines.collect { case laneLine(t, l, r) =>
+      (t.toInt, l.toInt) -> r.toInt
+    }.toMap
+    val points = lines.collect { case pointLine(t, ap, at, bp, bt) =>
+      (t.toInt, ap.toInt, at.toInt, bp.toInt, bt.toInt)
+    }
+    assert(points.length == 2 * RepairClkSweep.points.length + 2)
+    // The capture with A's P clock trace open
+    assert(printed.get((23001, clkP)).contains(0))
+    for (
+      (t, ap, at, bp, bt) <- points;
+      (die, p, tr) <- Seq((10000, ap, at), (20000, bp, bt))
+    ) {
+      assert(
+        printed.get((die + t, clkP)).contains(p),
+        s"capture $t, die ${die / 10000}: P clock run ${printed
+            .get((die + t, clkP))} printed, $p scored"
+      )
+      assert(
+        printed.get((die + t, track)).contains(tr),
+        s"capture $t, die ${die / 10000}: track run ${printed
+            .get((die + t, track))} printed, $tr scored"
+      )
+    }
+    val runs = printed.values.toSeq
+    assert(runs.exists(_ < Codegen.repairClkDetect), "no capture on an edge")
+    assert(runs.exists(_ >= Codegen.repairClkDetect), "no clean capture")
+    println(
+      s"repairclk: ${printed.size} printed lane results match the bench's scoring; ${runs
+          .count(_ < Codegen.repairClkDetect)} on an edge"
+    )
   }
 }

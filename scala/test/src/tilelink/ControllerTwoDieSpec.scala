@@ -3,6 +3,7 @@ package edu.berkeley.cs.uciedigital.tilelink
 import org.scalatest.funspec.AnyFunSpec
 import org.chipsalliance.cde.config.Parameters
 import edu.berkeley.cs.uciedigital.Utils
+import edu.berkeley.cs.uciedigital.logphy.MainbandClockWaveform
 import edu.berkeley.cs.uciedigital.phy.Phy
 import edu.berkeley.cs.uciedigital.phy.macros.{TxLane, TxLaneCtlIO}
 
@@ -20,7 +21,8 @@ case class TwoDieBringup(
     // 0, so the controller's aligner must find the boundary by itself.
     alignWords: Boolean = true,
     // Run the generated `setup_ucie_digital` on both dies at once instead of
-    // the explicit steps, as two chips' software would.
+    // the explicit steps, as two chips' software would. It bypasses
+    // MBINIT.REPAIRCLK, which the explicit steps run unless `repairClkBypass`.
     generated: Boolean = false,
     // Die B is handed to its controller this long after die A starts training.
     // Until then A's SBINIT pattern lands in B's PhyTest sideband tester.
@@ -34,9 +36,14 @@ case class TwoDieBringup(
     resetB: Boolean = false,
     // Die A's P clock lane to die B is open from the start.
     clkPBroken: Boolean = false,
+    // Before the hand-over, die B's software turns its own P clock lane's TX
+    // driver off by register writes (`RepairClkDriverOffTestDriver`): the
+    // link must stay down with A's REPAIRCLK failing the clock lane alone.
+    // Then B writes the tile word back, both controllers restart, and the
+    // link must come up.
+    clkPDriverOffB: Boolean = false,
     // Both dies report MBINIT.REPAIRCLK as passing without checking the clock
-    // lanes, with no RX clock switch: the behaviour before the clock-detect
-    // hookup.
+    // lanes, with no RX clock switch, as the generated bring-ups do.
     repairClkBypass: Boolean = false,
     // Every scenario clocks each die as its software would on silicon: the
     // 8 GHz bypass clock into the rate table, divided by 4 for 4 GT/s (where
@@ -73,6 +80,18 @@ case class TwoDieBringup(
     // back, and rewrites the per-rate termination table, each checked at the
     // tile pins; then traffic again.
     ownershipChecks: Boolean = false,
+    // With the link up, the bench slowly makes die A's forwarded clock path
+    // to die B this many ps slower than its data paths (a drift the trained
+    // phase cannot ride out), while traffic runs and die B's software runs
+    // the spec's runtime recalibration on Track (sec 5.5.1): it starts the
+    // recalibration (Recal Track Pattern init), reads Track sampled a few RX
+    // delay taps later than its data lanes, and when that probe shows the
+    // edge coming asks die A to move its Transmitter earlier (Recal Track Tx
+    // Adjust req), expecting "compensated".
+    recalDriftPs: Option[Double] = None,
+    // Why the scenario is not run, for one that shows behaviour the design
+    // does not have yet: it is registered as ignored.
+    pendingBecause: Option[String] = None,
     // How far die B's clocks trail die A's, in ps. Both dies share a reference
     // clock (UCIe sec 5.1.1), so the offset is fixed.
     dieBPhasePs: Double = 0.0,
@@ -85,6 +104,65 @@ case class TwoDieBringup(
     // entry's phase. The harness checks the margin either way.
     repairClkPhaseA: Option[(Int, Int, Int)] = None,
     repairClkPhaseB: Option[(Int, Int, Int)] = None,
+    // The PLL reference both dies share, in MHz.
+    //
+    // NOT an intended operating point when it isn't 100: the 12 GHz PLL's
+    // model runs about 12.36-12.64 GHz at its reset settings, which misses
+    // 120 x 100 MHz, so the 24 GT/s scenario runs both PLLs off 104 MHz
+    // (PLL12 12.48 GHz, about 25 GT/s; PLL8 8.32 GHz). A workaround until the
+    // 12 GHz PLL's range (or its model) is fixed; then this goes back to 100.
+    refMhz: Double = 100.0,
+    // Software lock detection: every clock apply waits for software (ungate
+    // source MMIO), and the generated bring-up's wait for link-up ends each
+    // one with `pll_lock_ungate` once the PLLs' loop codes have settled off
+    // their rails. The bench checks that the main clock opens onto PLL12 only
+    // at PLL12's target rate.
+    swPllLock: Boolean = false,
+    // Die B's software starts this long after die A's (ns), as two chips'
+    // own cores would: nothing keeps them in step.
+    dieBStartNs: Int = 0,
+    // Time added before each of die B's register accesses (ns): software
+    // slower on one chip than on the other.
+    dieBRegAccessNs: Int = 0,
+    // With `swPllLock`: the rate software falls back to when a PLL never
+    // locks, after refusing to open the clock onto it.
+    fallbackRate: Option[Int] = None,
+    // Both dies opt into strobe mode in ACTIVE (`set_strobe_in_active`), so
+    // the forwarded clock parks between transfers, with this many words of
+    // controller TX postamble (0 for the spec's 16 UI). The traffic is one
+    // transfer at a time with idle gaps, each bounded, and the bench checks
+    // that the clock parks in them.
+    strobeWords: Option[Int] = None,
+    // With `strobeWords`: both dies park their forwarded clock low in every
+    // gap (`set_tx_clk_park_low`) instead of alternating, and the bench checks
+    // no park is high.
+    parkLowOnly: Boolean = false,
+    // With `strobeWords`: the postamble is too short, so die A's first
+    // request, alone on the link, must still wait for its response when the
+    // bound runs out.
+    expectStuck: Boolean = false,
+    // With `strobeWords`: once the link is up, step both dies' postamble down
+    // a word at a time, traffic at each, until a transfer hangs, and report
+    // the least that carried it. It must leave `Codegen.strobePostambleWords`
+    // at least `strobeMarginWords` of margin.
+    sweepPostamble: Boolean = false,
+    // Every RX data lane, valid and track on its backup handoff
+    // (`sample_negedge`), from before the hand-over.
+    rxSampleNegedge: Boolean = false,
+    // With the software trainer, the global delay MBINIT runs at (4 GT/s, PLL8
+    // divided by 4), in taps; the trainer moves it at the trained rate. 25
+    // puts the samples about 46 ps clear of the data edges off 8 GHz.
+    div4Taps: Int = 25,
+    // PLL8's coarse band, written on both dies before the PLLs start (default:
+    // its reset value, which reaches 80 x 100 MHz but not 80 x 104 MHz).
+    pll8Dcoarse: Option[Int] = None,
+    // PLL12's Dbias, written on both dies before training (default: its reset
+    // value). Low enough, its DCO can't reach the target and the loop code
+    // rails at the top.
+    pll12Dbias: Option[Int] = None,
+    // A line the log must contain, such as which rail `pll_lock_ungate` found
+    // a PLL on.
+    logMustContain: Option[String] = None,
     // Words of TileLink traffic each way per round, and rounds.
     trafficWords: Int = 8,
     trafficRounds: Int = 2,
@@ -101,6 +179,7 @@ class ControllerTwoDieTestDriver(cfg: TwoDieBringup) extends TwoDieTestDriver {
   override def desiredName: String = s"ControllerTwoDie_${cfg.name}"
   override def timeoutCycles: Int = cfg.timeoutCycles
   override def dieBPhasePs: Double = cfg.dieBPhasePs
+  override def refHalfPeriodPs: Double = 5.0e5 / cfg.refMhz
 
   val numLanes = UcieTLParams().numLanes
   val uiPs = bypassHalfPeriodPs
@@ -108,8 +187,9 @@ class ControllerTwoDieTestDriver(cfg: TwoDieBringup) extends TwoDieTestDriver {
   setStimulus(
     s"ControllerTwoDie_${cfg.name}",
     ControllerTwoDieTestDriver.body(cfg, uiPs),
-    dieItems = ControllerTwoDieTestDriver.dieItems(numLanes),
-    topItems = ControllerTwoDieTestDriver.topItems(numLanes)
+    dieItems = ControllerTwoDieTestDriver.dieItems(numLanes) +
+      RepairClkDriverOffTestDriver.dieItems,
+    topItems = ControllerTwoDieTestDriver.topItems(numLanes, cfg.refMhz)
   )
 }
 
@@ -163,6 +243,86 @@ task automatic ctrl_handover(input bit bypass);
   `WRITE_UCIE(regDrv, `UCIE_REPAIR_CLK_BYPASS, bypass);
   `WRITE_UCIE(regDrv, `UCIE_CONTROLLER_RST, 64'h0);
   ctrl_config();
+endtask
+
+// Software's way out of a rate change that waits on a PLL that never
+// locks: the generated `abandon_rate_change` (the controller into reset, the
+// stuck apply let finish onto a clock nothing uses, then the rate table's
+// first entry once its PLL holds).
+task automatic ctrl_pll_abandon();
+  reg [63:0] busy;
+  abandon_rate_change();
+  `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
+  if (busy != 0) $$fatal(1, "the rate table never got back to entry 0");
+  `READ_UCIE(regDrv, `FREQ_SEL_OBSERVED, busy);
+  $$display("  rate change abandoned, back on rate %0d", busy);
+endtask
+
+// Every data lane's and valid's RX delay to `data` taps, track's to `track`.
+task automatic ctrl_rx_delays(input [63:0] data, input [63:0] track);
+  for (int l = 0; l <= `VALID_LANE; l++) set_rx_delay(l, data);
+  set_rx_delay(`TRACK_LANE, track);
+endtask
+
+// RECAL_CTRL is the upper half of the pair TRAIN_MODE starts (its lower half
+// kept), RECAL_STATUS the lower half of the next.
+localparam [63:0] RECAL_PAIR = `TRAIN_SW_JOBS_EN;
+task automatic recal_ctrl(input [31:0] ctrl);
+  reg [63:0] v;
+  `READ_UCIE(regDrv, RECAL_PAIR, v);
+  `WRITE_UCIE(regDrv, RECAL_PAIR, (v & 64'hffff_ffff) | ({32'h0, ctrl} << 32));
+endtask
+task automatic recal_status(output reg [31:0] st);
+  reg [63:0] v;
+  `READ_UCIE(regDrv, RECAL_PAIR + 8, v);
+  st = v[31:0];
+endtask
+
+// Software's runtime recalibration of this die's Receiver on Track, `rounds`
+// times, as the spec has it: start (the partner sends Track), read Track
+// over a while, and if the late probe (track `probe` RX delay taps behind the
+// data lanes) has lost the ones' calibrated edge, ask the partner to move its
+// Transmitter 2/64 UI earlier; then finish. Every adjust must come back
+// compensated.
+task automatic ctrl_recal_track(input int rounds, input int probe);
+  reg [31:0] st;
+  reg [63:0] ones, zeros, even;
+  bit ref_side, have_ref;
+  have_ref = 0;
+  for (int k = 0; k < rounds; k++) begin
+    recal_ctrl(32'h1);
+    recal_ctrl(32'h3);
+    st = 0;
+    for (int i = 0; i < 2000 && !st[1]; i++) recal_status(st);
+    if (!st[1]) $$fatal(1, "B's runtime recalibration never reached tracking (status %h)", st);
+    `WRITE_UCIE(regDrv, `TRACK_CNT_RST, 64'h1);
+    #(1.0e6);
+    `WRITE_UCIE(regDrv, `TRACK_CNT_HOLD, 64'h1);
+    `READ_UCIE(regDrv, `TRACK_ONES, ones);
+    `READ_UCIE(regDrv, `TRACK_ZEROS, zeros);
+    `READ_UCIE(regDrv, `TRACK_ONES_EVEN, even);
+    `WRITE_UCIE(regDrv, `TRACK_CNT_HOLD, 64'h0);
+    if (!have_ref) begin
+      ref_side = even * 2 > ones;
+      have_ref = 1;
+    end
+    $$display("  recal %0d: track ones %0d, on even UIs %0d", k, ones, even);
+    if ((ref_side ? even : ones - even) * 4 < ones * 3) begin
+      // Earlier (MsgInfo[8] set), by 2/64 UI
+      recal_ctrl(32'h1 | (32'h1_02 << 16) | 32'h4);
+      for (int i = 0; i < 2000; i++) begin
+        recal_status(st);
+        if (!st[2]) break;
+      end
+      $$display("  recal %0d: adjust req answered %0d (1 compensated, 2 not, 3 stall), timed out %0d", k, st[4:3], st[5]);
+      if (st[4:3] != 2'd1) $$fatal(1, "die A did not compensate B's Track drift (adjust status %0d)", st[4:3]);
+    end
+    recal_ctrl(32'h9);
+    for (int i = 0; i < 2000; i++) begin
+      recal_status(st);
+      if (!st[0]) break;
+    end
+  end
 endtask
 
 // Back into reset and out again, for a controller whose partner went away.
@@ -220,10 +380,10 @@ endtask
 // the 4 GT/s phase (see `ctrl_clocking`), which the trainer moves at the
 // trained rate. The table's first apply turns PLL8 on; the top module waits
 // for it to settle.
-task automatic ctrl_clocking_pll();
+task automatic ctrl_clocking_pll(input [63:0] div4_taps);
   reg [63:0] busy;
   `WRITE_UCIE(regDrv, `CLK_GATE_EDGE_SEL, 64'h1);
-  set_global_delay(64'd25);
+  set_global_delay(div4_taps);
   set_rate_cfg(64'd0, 64'd0, 64'd2, 64'd2);
   set_rate_cfg(64'd1, 64'd0, 64'd1, 64'd2);
   set_rate_cfg(64'd2, 64'd1, 64'd1, 64'd3);
@@ -242,6 +402,13 @@ endtask
 // whether the hardware tuner may train above 4 GT/s.
 reg [3:0] ctrl_target_speed = 4'd3;
 bit ctrl_full_rate = 1'b1;
+// Advertise and enable TARR (Tx adjust in runtime recalibration): PHY
+// Capability bit 17 and PHY Control bit 21, the halves of one pair.
+bit ctrl_tarr = 1'b0;
+// Strobe mode in ACTIVE with this TX postamble in words (`set_strobe_in_active`).
+bit ctrl_strobe = 1'b0;
+reg [63:0] ctrl_strobe_words = 64'd0;
+bit ctrl_park_low = 1'b0;
 
 // The spec registers are 32 bits at 4-byte spacing and every access here is
 // 64 bits wide, so each goes to an 8-byte-aligned pair: LinkControl with
@@ -271,6 +438,29 @@ task automatic ctrl_config();
               (64'(ctrl_target_speed) << ${Codegen.linkControlTargetSpeedLsb}) | 64'h1);
   `WRITE_UCIE(regDrv, `UNCORR_ERR_STATUS, 64'h0);
   `WRITE_UCIE(regDrv, `CORR_ERR_MASK, 64'h0);
+  if (ctrl_tarr) begin
+    `READ_UCIE(regDrv, `PHY_CAP_RSVD, lc);
+    `WRITE_UCIE(regDrv, `PHY_CAP_RSVD, lc | (64'h1 << 17) | (64'h1 << 53));
+  end
+  if (ctrl_strobe) set_strobe_in_active(ctrl_strobe_words);
+  if (ctrl_park_low) set_tx_clk_park_low(64'd1);
+endtask
+
+// This die's controller TX postamble in ACTIVE, in words, with the link up:
+// LINK_INTEGRATION's field, the rest of the pair kept.
+task automatic ctrl_postamble(input [63:0] words);
+  reg [63:0] pair, mask;
+  mask = 64'h${((1L << MainbandClockWaveform.postambleWordsWidth) - 1).toHexString} << ${Codegen.remoteRxPostambleWordsLsb};
+  `READ_UCIE(regDrv, `REMOTE_RX_TERMINATED, pair);
+  `WRITE_UCIE(regDrv, `REMOTE_RX_TERMINATED, (pair & ~mask) | ((words << ${Codegen.remoteRxPostambleWordsLsb}) & mask));
+endtask
+
+// Every RX data lane, valid and track on the backup handoff, or back. The
+// lane registers answer only once the UCIe reset is released.
+task automatic ctrl_rx_negedge(input [63:0] neg);
+  `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
+  for (int lane = 0; lane < ${Phy.numRxDataLanes(numLanes)}; lane++)
+    write_rxctl(lane, `RXCTL_SAMPLE_NEGEDGE_OFS, neg);
 endtask
 
 // Raw Format and Start Link Training in DVSEC LinkControl.
@@ -299,6 +489,10 @@ task automatic read_reg(input [63:0] addr, output reg [63:0] v);
   `READ_UCIE(regDrv, addr, v);
 endtask
 
+task automatic write_reg(input [63:0] addr, input [63:0] v);
+  `WRITE_UCIE(regDrv, addr, v);
+endtask
+
 task automatic mb_write(input [63:0] addr, input [63:0] data);
   `WRITE(mbDrv, addr, data);
 endtask
@@ -309,14 +503,55 @@ endtask
 """
 
   /** The top module's sequences, which run both dies together. */
-  def topItems(numLanes: Int): String = {
+  def topItems(numLanes: Int, refMhz: Double = 100.0): String = {
     val lanes = (numLanes - 1 to 0 by -1)
     def bits(d: String) =
       lanes.map(i => s"`REQ_$d.resultReg_$i").mkString("{", ", ", "}")
     topItemsText
       .replace("`REQ_A.io_txInitPtTestResults_bits_SWEEP", bits("A"))
-      .replace("`REQ_B.io_txInitPtTestResults_bits_SWEEP", bits("B"))
+      .replace("`REQ_B.io_txInitPtTestResults_bits_SWEEP", bits("B")) +
+      pll12UngateCheck(refMhz)
   }
+
+  /** The bench's own check of software lock detection: whenever an apply opens
+    * a die's main clock gate onto PLL12 (`live_mainClkSel` 1), PLL12's edges
+    * over the last two 1 us windows must agree within 4 and be 120 x the
+    * reference within 0.3 %. `pll12_ungate_waived` turns it off while software
+    * deliberately lets a stuck apply finish with the controller in reset.
+    */
+  def pll12UngateCheck(refMhz: Double): String = s"""
+integer n12_a = 0, n12_b = 0, w12_a0 = 0, w12_a1 = 0, w12_b0 = 0, w12_b1 = 0;
+always @(posedge `TILE_A.pll12.clk_out) n12_a = n12_a + 1;
+always @(posedge `TILE_B.pll12.clk_out) n12_b = n12_b + 1;
+initial forever begin
+  n12_a = 0;
+  n12_b = 0;
+  #(1.0e6);
+  w12_a1 = w12_a0;
+  w12_a0 = n12_a;
+  w12_b1 = w12_b0;
+  w12_b0 = n12_b;
+end
+bit pll12_ungate_waived = 1'b0;
+integer pll12_ungates = 0;
+task automatic check_pll12_ungate(input string die, input integer w0, input integer w1);
+  real want;
+  want = 120.0 * ${refMhz};
+  if (pll12_ungate_waived) begin
+    $$display("  die %s: main clock opened onto PLL12 at %0d MHz with its controller in reset (check waived)", die, w0);
+    return;
+  end
+  pll12_ungates = pll12_ungates + 1;
+  $$display("  die %s: main clock opened onto PLL12 at %0d then %0d MHz over the last two 1 us windows (target %0.0f)",
+            die, w1, w0, want);
+  if (w0 - w1 > 4 || w1 - w0 > 4 || w0 < want * 0.997 || w0 > want * 1.003)
+    $$fatal(1, "die %s: the main clock opened onto PLL12 before it locked", die);
+endtask
+always @(negedge `CLKREGS_A.cfgGate)
+  if (`CLKREGS_A.live_mainClkSel == 2'd1) check_pll12_ungate("A", w12_a0, w12_a1);
+always @(negedge `CLKREGS_B.cfgGate)
+  if (`CLKREGS_B.live_mainClkSel == 2'd1) check_pll12_ungate("B", w12_b0, w12_b1);
+"""
 
   private val topItemsText: String = """
 `define LTSM_A TwoDieSimTop.harness.dieA_ucieTL.controller.ucieDigital_logicalPhy.ltsm
@@ -406,10 +641,10 @@ always @(posedge `REQ_B.resultValid) if (hold_data_check_in_sweep)
 
 // Both dies' PLL clocking (`ctrl_clocking_pll`), the PLLs settled, and
 // entry 0 (PLL8 divided by 4) checked on both tiles.
-task automatic set_clocking_pll();
+task automatic set_clocking_pll(input [63:0] div4_taps);
   fork
-    dieA.ctrl_clocking_pll();
-    dieB.ctrl_clocking_pll();
+    dieA.ctrl_clocking_pll(div4_taps);
+    dieB.ctrl_clocking_pll(div4_taps);
   join
   wait_plls();
   if (`TILE_A.MainClkSel != 0 || `TILE_B.MainClkSel != 0 || `TILE_A.TxClkDiv != 2 || `TILE_B.TxClkDiv != 2)
@@ -417,15 +652,16 @@ task automatic set_clocking_pll();
 endtask
 
 // The rate a software-trained link runs at: both controllers' rate code, the
-// tiles on that rate's entry (5: X2 undivided; 3: PLL8 undivided; 1: PLL8
-// divided by 2), and the phase each die's trainer left.
+// tiles on that rate's entry (5: X2 undivided; 4: PLL12 undivided; 3: PLL8
+// undivided; 2: PLL12 divided by 2; 1: PLL8 divided by 2), and the phase each
+// die's trainer left.
 task automatic expect_rate_sw(input [3:0] code);
   reg [63:0] a, b;
   int sel, div;
   dieA.read_reg(`FREQ_SEL_OBSERVED, a);
   dieB.read_reg(`FREQ_SEL_OBSERVED, b);
-  sel = code == 4'd5 ? 2 : 0;
-  div = code == 4'd1 ? 1 : 0;
+  sel = code == 4'd5 ? 2 : (code == 4'd2 || code == 4'd4) ? 1 : 0;
+  div = (code == 4'd1 || code == 4'd2) ? 1 : code == 4'd0 ? 2 : 0;
   $display("  negotiated rate codes: A %0d, B %0d; tiles A main %0d /%0d phase %0d %0d taps, B main %0d /%0d phase %0d %0d taps",
            a, b, `TILE_A.MainClkSel, 1 << `TILE_A.TxClkDiv, `TILE_A.TxClkPhase, $countones(`TILE_A.PhaseSel),
            `TILE_B.MainClkSel, 1 << `TILE_B.TxClkDiv, `TILE_B.TxClkPhase, $countones(`TILE_B.PhaseSel));
@@ -612,6 +848,13 @@ always @(posedge `RESP_A.clock)
     $display("  %0.3f us: A responder takes verdict RCKP %0d RCKN %0d RTRK %0d (settled %0d)", $realtime / 1e6,
              `RESP_A.io_patternReaderIo_resp_bits_perLaneStatusBits_0, `RESP_A.io_patternReaderIo_resp_bits_perLaneStatusBits_1,
              `RESP_A.io_patternReaderIo_resp_bits_perLaneStatusBits_2, `RESP_A.io_rxClkSrcSettled);
+// A's last responder verdict, 1 passing. REPAIRCLK is MBINIT's first, and
+// there bits 2:0 are RTRK, RCKN and RCKP.
+logic [2:0] repair_verdict_a = 'x;
+always @(posedge `RESP_A.clock)
+  if (`RESP_A.io_patternReaderIo_resp_valid && `RESP_A.io_patternReaderIo_verdictFinal && `RESP_A.io_patternReaderIo_resp_ready)
+    repair_verdict_a = {`RESP_A.io_patternReaderIo_resp_bits_perLaneStatusBits_2, `RESP_A.io_patternReaderIo_resp_bits_perLaneStatusBits_1,
+                        `RESP_A.io_patternReaderIo_resp_bits_perLaneStatusBits_0};
 always @(posedge `RESP_B.clock)
   if (`RESP_B.io_patternReaderIo_resp_valid && `RESP_B.io_patternReaderIo_verdictFinal && `RESP_B.io_patternReaderIo_resp_ready)
     $display("  %0.3f us: B responder takes verdict RCKP %0d RCKN %0d RTRK %0d (settled %0d)", $realtime / 1e6,
@@ -718,6 +961,126 @@ task automatic status(input string tag);
            sb_clk_edges_ab, sb_clk_edges_ba, sb_words_a, sb_words_b);
 endtask
 
+// Every edge of each die's forwarded clock at its partner's P clock bump,
+// and each gap of over 4 ns between edges in ACTIVE: a park. 4 ns is 64 UI at
+// 16 GT/s and 16 UI at 4 GT/s, longer than any gap of a running clock.
+// A park ended by a falling edge was high.
+longint fwd_edges_ab = 0, fwd_edges_ba = 0;
+int fwd_parks_ab = 0, fwd_parks_ba = 0;
+int fwd_high_parks_ab = 0, fwd_high_parks_ba = 0;
+realtime fwd_last_ab = 0, fwd_last_ba = 0;
+always @(TwoDieSimTop.harness.channelAtoB.rxClkP) begin
+  if (`LTSM_B.io_currentState == 5'h17 && $realtime - fwd_last_ab > 4000.0) begin
+    fwd_parks_ab++;
+    if (TwoDieSimTop.harness.channelAtoB.rxClkP === 1'b0) fwd_high_parks_ab++;
+  end
+  fwd_last_ab = $realtime;
+  fwd_edges_ab++;
+end
+always @(TwoDieSimTop.harness.channelBtoA.rxClkP) begin
+  if (`LTSM_A.io_currentState == 5'h17 && $realtime - fwd_last_ba > 4000.0) begin
+    fwd_parks_ba++;
+    if (TwoDieSimTop.harness.channelBtoA.rxClkP === 1'b0) fwd_high_parks_ba++;
+  end
+  fwd_last_ba = $realtime;
+  fwd_edges_ba++;
+end
+// Set when both dies park low only: then no park may be high. Otherwise the
+// parks alternate, so each direction must have had a high one.
+bit expect_park_low_only = 1'b0;
+
+// Both dies' clock mode: Rx Clock Mode Support and Select (PHY Capability
+// [12:11] and PHY Control bit 5, one pair) and Clock Mode Status (PHY Status
+// bit 5), each 0 for strobe and continuous otherwise (Support 10b).
+task automatic expect_clock_mode(input bit strobe);
+  reg [63:0] a, b, sa, sb;
+  dieA.read_reg(`PHY_CAP_RSVD, a);
+  dieB.read_reg(`PHY_CAP_RSVD, b);
+  dieA.read_reg(`PHY_STATUS_RSVD, sa);
+  dieB.read_reg(`PHY_STATUS_RSVD, sb);
+  $display("  Rx Clock Mode Support A %0d B %0d, Select A %0d B %0d, Clock Mode Status A %0d B %0d",
+           a[12:11], b[12:11], a[37], b[37], sa[5], sb[5]);
+  if (strobe ? (a[12:11] != 0 || b[12:11] != 0 || a[37] || b[37] || sa[5] || sb[5])
+             : (a[12:11] != 2 || b[12:11] != 2 || !a[37] || !b[37] || !sa[5] || !sb[5]))
+    $fatal(1, "the dies are not in %s mode", strobe ? "strobe" : "continuous");
+endtask
+
+// The forwarded clocks over 2 us of an idle link, from 2 us after the last
+// transfer: stopped in strobe mode, running otherwise. In strobe mode with
+// `both_sent`, each must also have parked between the transfers before.
+task automatic check_fwd_clock(input bit strobe, input bit both_sent = 1'b1);
+  longint ab, ba;
+  #(2.0e6);
+  ab = fwd_edges_ab;
+  ba = fwd_edges_ba;
+  #(2.0e6);
+  ab = fwd_edges_ab - ab;
+  ba = fwd_edges_ba - ba;
+  $display("  forwarded clock edges over 2 us idle: A->B %0d, B->A %0d; parks in ACTIVE so far: A->B %0d (%0d high), B->A %0d (%0d high)",
+           ab, ba, fwd_parks_ab, fwd_high_parks_ab, fwd_parks_ba, fwd_high_parks_ba);
+  if (strobe && (ab != 0 || ba != 0)) $fatal(1, "a forwarded clock runs on an idle link in strobe mode");
+  if (strobe && both_sent && (fwd_parks_ab == 0 || fwd_parks_ba == 0))
+    $fatal(1, "a forwarded clock never parked between transfers");
+  if (strobe && both_sent && expect_park_low_only && (fwd_high_parks_ab != 0 || fwd_high_parks_ba != 0))
+    $fatal(1, "a forwarded clock parked high with tx_clk_park_low set");
+  if (strobe && both_sent && !expect_park_low_only && (fwd_high_parks_ab == 0 || fwd_high_parks_ba == 0))
+    $fatal(1, "a forwarded clock never parked high: the parks don't alternate");
+  if (!strobe && (ab == 0 || ba == 0)) $fatal(1, "a forwarded clock stopped in continuous mode");
+endtask
+
+// One TileLink access from die `b` (0 A, 1 B) to the partner's RAM, given
+// `limit_ps` to complete, under the register driver's own 20 us. `ok` is 0
+// if it is still waiting then, and the access is dropped from the driver, so
+// the link is not used again after that.
+task automatic bounded_access(input bit b, input bit wr, input [63:0] addr, input [63:0] wdata,
+                              input realtime limit_ps, output bit ok, output reg [63:0] rdata);
+  bit done;
+  reg [63:0] r;
+  realtime t0;
+  done = 0;
+  fork
+    begin
+      if (wr && !b) dieA.mb_write(addr, wdata);
+      else if (wr) dieB.mb_write(addr, wdata);
+      else if (!b) dieA.mb_read(addr, r);
+      else dieB.mb_read(addr, r);
+      done = 1;
+    end
+  join_none
+  t0 = $realtime;
+  while (!done && $realtime - t0 < limit_ps) #(10000);
+  ok = done;
+  rdata = r;
+  if (!done) disable fork;
+endtask
+
+// TileLink traffic one transfer at a time, with `gap_ps` of idle after each:
+// die A writes `n` words into B's RAM and reads them back, then B the same
+// into A's. Each access gets `limit_ps`. `ok` is 0 at the first that does not
+// complete, which is left pending.
+task automatic traffic_gapped(input int n, input [63:0] tag_a, input [63:0] tag_b,
+                              input realtime gap_ps, input realtime limit_ps, output bit ok);
+  reg [63:0] r;
+  ok = 1;
+  for (int d = 0; d < 2 && ok; d++)
+    for (int i = 0; i < 2 * n && ok; i++) begin
+      bounded_access(d, i < n, 64'h8 * (i % n), (d ? tag_b : tag_a) + (i % n), limit_ps, ok, r);
+      if (!ok)
+        $display("  %0.3f us: die %s's %s of word %0d got no response in %0.1f us", $realtime / 1e6,
+                 d ? "B" : "A", i < n ? "write" : "read", i % n, limit_ps / 1e6);
+      else if (i >= n && r !== (d ? tag_b : tag_a) + (i % n))
+        $fatal(1, "die %s read back %h from word %0d, wanted %h", d ? "B" : "A", r, i % n, (d ? tag_b : tag_a) + (i % n));
+      #(gap_ps);
+    end
+  if (ok) $display("  gapped traffic clean: %0d words each way, one at a time", n);
+endtask
+
+// Each die's controller RX aligner: the shift it locked in ACTIVE.
+task automatic report_aligners();
+  $display("  RX aligners: A offset %0d (shift %0d), B offset %0d (shift %0d)",
+           `ALN_A.io_offset, `ALN_A.shiftReg, `ALN_B.io_offset, `ALN_B.shiftReg);
+endtask
+
 // TileLink traffic both ways at once: each die writes `n` words into the
 // partner's RAM, then reads them back.
 task automatic traffic(input int n, input [63:0] tag_a, input [63:0] tag_b);
@@ -773,13 +1136,31 @@ begin : controller_two_die
   bit up_a, up_b, cycled;
   reg [63:0] v;
 """)
+    if (cfg.recalDriftPs.isDefined)
+      sb.append("""
+  // Both dies advertise and enable TARR, so the Tx adjust request is sent.
+  dieA.ctrl_tarr = 1'b1;
+  dieB.ctrl_tarr = 1'b1;
+""")
     val fullRate = if (cfg.hwFullRate) 1 else 0
     val trainedCode = if (cfg.hwFullRate) 3 else 0
+    // PLL settings software writes before the table's first apply carries
+    // them to the PLLs.
+    for (
+      (reg, value) <- cfg.pll8Dcoarse.map("PLL8_DCOARSE" -> _).toSeq ++
+        cfg.pll12Dbias.map("PLL12_DBIAS" -> _)
+    )
+      sb.append(s"""
+  fork
+    dieA.write_reg(`$reg, 64'd$value);
+    dieB.write_reg(`$reg, 64'd$value);
+  join
+""")
     if (cfg.swTrainRate.isDefined)
-      sb.append("""
+      sb.append(s"""
   // The clocking as each die's software sets it off the PLLs: the rate table
   // carries every rate, and the software trainer owns the phase.
-  set_clocking_pll();
+  set_clocking_pll(64'd${cfg.div4Taps});
   hold_data_check_in_sweep = 1'b1;
 """)
     else
@@ -806,6 +1187,31 @@ begin : controller_two_die
     sb.append(s"""
   clkPBrokenAtoB = ${if (cfg.clkPBroken) 1 else 0};
 """)
+    if (cfg.rxSampleNegedge)
+      sb.append(s"""
+  // Every RX lane on its backup handoff, for PhyTest's alignment run and the
+  // controller alike.
+  fork
+    dieA.ctrl_rx_negedge(64'h1);
+    dieB.ctrl_rx_negedge(64'h1);
+  join
+""")
+    for (words <- cfg.strobeWords)
+      sb.append(s"""
+  // Both dies' software opts into strobe mode in ACTIVE, $words words of TX
+  // postamble.
+  dieA.ctrl_strobe = 1'b1;
+  dieB.ctrl_strobe = 1'b1;
+  dieA.ctrl_strobe_words = 64'd$words;
+  dieB.ctrl_strobe_words = 64'd$words;
+""")
+    if (cfg.parkLowOnly)
+      sb.append("""
+  // Both dies park low only.
+  dieA.ctrl_park_low = 1'b1;
+  dieB.ctrl_park_low = 1'b1;
+  expect_park_low_only = 1'b1;
+""")
     if (cfg.generated || cfg.swTrainRate.isDefined) {
       val setup = cfg.swTrainRate match {
         case Some(code) => s"setup_ucie_digital_sw_trained(64'd$code)"
@@ -813,14 +1219,64 @@ begin : controller_two_die
           if (cfg.hwFullRate) "setup_ucie_digital_at_rate(64'd3)"
           else "setup_ucie_digital()"
       }
+      if (cfg.swPllLock)
+        sb.append(s"""
+  // Software lock detection from here on: every clock apply waits until
+  // software opens the gate, which the bring-up's wait for link-up does once
+  // `pll_lock_ungate` finds the PLLs locked.
+  fork
+    dieA.set_ungate_src(`CLK_UNGATE_SRC_MMIO, 64'd0);
+    dieB.set_ungate_src(`CLK_UNGATE_SRC_MMIO, 64'd0);
+  join
+""")
+      if (cfg.dieBRegAccessNs > 0)
+        sb.append(s"""
+  dieB.regDrv.access_delay = ${cfg.dieBRegAccessNs}ns;
+""")
+      // With strobe, each die's software opts in first
+      def run(die: String): String =
+        cfg.strobeWords
+          .map(w => s"die$die.set_strobe_in_active(64'd$w); ")
+          .getOrElse("") +
+          (if (cfg.parkLowOnly) s"die$die.set_tx_clk_park_low(64'd1); "
+           else "") + s"die$die.$setup;"
       sb.append(s"""
   // Both chips' software at once. Each die's `align_rx_words` measures the
   // partner's run, and each polls its own link-up.
   fork
-    dieA.$setup;
-    dieB.$setup;
+    begin ${run("A")} end
+    begin ${if (cfg.dieBStartNs > 0) s"#${cfg.dieBStartNs}ns; " else ""}${run(
+          "B"
+        )} end
   join
-  wait_link_up(${linkUpPs}, up_a, up_b);
+""")
+      cfg.fallbackRate match {
+        case Some(fallback) =>
+          sb.append(s"""
+  // The rate change waited on a PLL that never locked: `pll_lock_ungate`
+  // refused it, and the bring-up gave up with the link down and the gate
+  // shut. Each die's software abandons the change with its controller in
+  // reset (the stuck apply then finishes onto a clock nothing uses), and
+  // trains again with Target Link Speed $fallback.
+  dieA.read_link_status(v[31:0]);
+  if (link_up(v[31:0])) $$fatal(1, "the link came up on a PLL that never locked");
+  $$display("  rate change refused: LTSM A 0x%0h B 0x%0h, both dies falling back to rate $fallback",
+            `LTSM_A.io_currentState, `LTSM_B.io_currentState);
+  pll12_ungate_waived = 1'b1;
+  fork
+    dieA.ctrl_pll_abandon();
+    dieB.ctrl_pll_abandon();
+  join
+  pll12_ungate_waived = 1'b0;
+  fork
+    dieA.setup_ucie_digital_sw_trained(64'd$fallback);
+    dieB.setup_ucie_digital_sw_trained(64'd$fallback);
+  join
+""")
+        case None =>
+      }
+      sb.append(s"""
+  wait_link_up(64'd${linkUpPs}, up_a, up_b);
 """)
     } else {
       sb.append(s"""
@@ -829,8 +1285,23 @@ begin : controller_two_die
     dieB.ctrl_prepare($align);
   join
   status("prepared");
-  dieA.ctrl_handover($bypass);
 """)
+      if (cfg.clkPDriverOffB)
+        sb.append(s"""
+  // A's P clock receiver terminated, as `setup_ucie_digital` leaves it, so
+  // the undriven bump reads low (`ctrl_prepare` terminates only the lanes
+  // that carry words). A's RX runs on B's forwarded clock under PhyTest, so
+  // it is gated across the change.
+  dieA.write_rxctl(${Phy.clkPLane(numLanes)}, `RXCTL_RES_ON_OFS, `RX_TERMINATION);
+  dieA.set_rx_clk_en(64'h0);
+  dieB.clk_p_driver_off();
+  dieA.set_rx_clk_en(64'h1);
+  repeat (8) @(posedge digitalClock);
+  if (TwoDieSimTop.harness.channelBtoA.rxClkP !== 1'bz ||
+      TwoDieSimTop.harness.dieA_ucieTL.phy.rxClkP.verilogBlackBox.CLK_OUT !== 1'b0)
+    $$fatal(1, "B's undriven P clock bump does not read low at A");
+""")
+      sb.append(s"  dieA.ctrl_handover($bypass);\n")
       if (cfg.lateBUs == 0.0) {
         sb.append(s"  dieB.ctrl_handover($bypass);\n")
         sb.append("  dieA.ctrl_start();\n")
@@ -844,19 +1315,32 @@ begin : controller_two_die
 """)
         if (cfg.startBoth) sb.append("  dieB.ctrl_start();\n")
       }
-      sb.append(s"  wait_link_up(${linkUpPs}, up_a, up_b);\n")
+      sb.append(s"  wait_link_up(64'd${linkUpPs}, up_a, up_b);\n")
     }
     sb.append(s"""
   status("trained");
 """)
     cfg.swTrainRate match {
-      case Some(code) =>
+      case Some(asked) =>
+        val code = cfg.fallbackRate.getOrElse(asked)
         sb.append(s"""
   // The link trained at the rate software asked for, on that rate's entry.
   expect_rate_sw($code);
 """)
+        if (cfg.swPllLock)
+          sb.append(s"""
+  // Software opened the main clock onto PLL12 only once it had locked (each
+  // opening checked as it happened: the rate change on each die, then every
+  // phase move of the trainer's), or never, after a refusal.
+  $$display("  main clock opened onto PLL12 %0d times", pll12_ungates);
+  if (${
+              if (cfg.fallbackRate.isDefined) "pll12_ungates != 0"
+              else "pll12_ungates < 2"
+            })
+    $$fatal(1, "the main clock opened onto PLL12 %0d times", pll12_ungates);
+""")
       case None =>
-        if (!cfg.clkPBroken)
+        if (!cfg.clkPBroken && !cfg.clkPDriverOffB)
           sb.append(s"""
   // The link trained at the rate software allowed, 16 GT/s, or 4 GT/s with
   // the hardware tuner capped, and the tiles run that rate's entry.
@@ -872,10 +1356,129 @@ begin : controller_two_die
             `LTSM_A.io_currentState, `LTSM_B.io_currentState);
 """)
     } else {
+      if (cfg.clkPDriverOffB)
+        sb.append(s"""
+  // B's P clock bump is undriven, so A's REPAIRCLK fails the clock lane
+  // (RCKN is received on P, so it reports what RCKP does) and passes track.
+  if (up_a || up_b) $$fatal(1, "the link came up with die B's P clock driver off");
+  $$display("  the link stayed down with B's P clock driver off: LTSM A 0x%0h B 0x%0h; A's REPAIRCLK verdict RTRK RCKN RCKP %b",
+            `LTSM_A.io_currentState, `LTSM_B.io_currentState, repair_verdict_a);
+  if (repair_verdict_a !== 3'b100) $$fatal(1, "A's REPAIRCLK verdict is not the clock lane alone");
+  $$display("== die B's P clock driver restored, both controllers restarted");
+  dieB.clk_p_driver_restore();
+  fork
+    dieA.ctrl_restart();
+    dieB.ctrl_restart();
+  join
+  dieA.ctrl_start();
+  wait_link_up(64'd${linkUpPs}, up_a, up_b);
+  status("restored");
+  expect_rate($trainedCode, $manual);
+""")
       sb.append(s"""
   if (!(up_a && up_b)) $$fatal(1, "link training did not bring both dies up");
+  expect_clock_mode(${if (cfg.strobeWords.isDefined) 1 else 0});
+""")
+      // A transfer's bound: many round trips at 4 GT/s, and under the
+      // register driver's own 20 us
+      val limitPs = 15e6
+      // Idle after each transfer: past the longest postamble at 4 GT/s
+      val gapPs = 300e3
+      if (cfg.strobeWords.isEmpty)
+        sb.append(s"""
   for (int round = 0; round < ${cfg.trafficRounds}; round++)
     traffic(${cfg.trafficWords}, 64'ha000_0000_0000_0000 + (round << 32), 64'hb000_0000_0000_0000 + (round << 32));
+  check_fwd_clock(0);
+""")
+      else if (cfg.expectStuck)
+        sb.append(s"""
+  // Die A's write, alone on the link: its burst's tail waits in B's receive
+  // pipeline for the next burst from A, which never comes, so B never sees
+  // the request and A never gets the response.
+  #($gapPs);
+  report_aligners();
+  begin
+    bit ok;
+    longint ab;
+    ab = fwd_edges_ab;
+    bounded_access(1'b0, 1'b1, 64'h0, 64'h5555_0000_0000_0000, $limitPs, ok, v);
+    if (ok) $$fatal(1, "die A's write completed with ${cfg.strobeWords.get} words of postamble");
+    $$display("  die A's write still waits after %0.1f us, as expected; A's forwarded clock gave B %0d edges meanwhile",
+              $limitPs / 1e6, fwd_edges_ab - ab);
+    // One word of data and the spec's 16 UI of postamble, less the fall the
+    // first park in ACTIVE (a high one) holds back for its pre-drive
+    if (fwd_edges_ab - ab != 47)
+      $$fatal(1, "A's forwarded clock gave B %0d edges, not 32 + 16 - 1", fwd_edges_ab - ab);
+  end
+  // Only A sent, and both clocks stay parked
+  check_fwd_clock(1, 0);
+""")
+      else if (cfg.sweepPostamble)
+        sb.append(s"""
+  // Both dies' postamble a word less each step, with the link idle, until a
+  // transfer hangs.
+  begin
+    bit ok;
+    int words, least;
+    least = -1;
+    report_aligners();
+    for (words = ${cfg.strobeWords.get}; words >= 0; words--) begin
+      dieA.ctrl_postamble(words);
+      dieB.ctrl_postamble(words);
+      #(1.0e6);
+      $$display("== postamble %0d words (%0d UI)", words, words == 0 ? 16 : words * 32);
+      traffic_gapped(2, 64'h6000_0000_0000_0000 + (words << 32), 64'h7000_0000_0000_0000 + (words << 32),
+                     $gapPs, $limitPs, ok);
+      if (!ok) break;
+      least = words;
+    end
+    report_aligners();
+    $$display("== least postamble that carried gapped traffic both ways: %0d words; %0d words hung",
+              least, words);
+    if (least < 0) $$fatal(1, "the first postamble tried already hung");
+    if (words < 0) $$fatal(1, "even the spec's postamble carried the traffic");
+    if (least + ${Codegen.strobeMarginWords} > ${Codegen.strobePostambleWords})
+      $$fatal(1, "the default postamble (%0d words) leaves under ${Codegen.strobeMarginWords} words of margin",
+              ${Codegen.strobePostambleWords});
+  end
+""")
+      else
+        sb.append(s"""
+  // One transfer at a time, each bounded, with the clock parked between.
+  begin
+    bit ok;
+    report_aligners();
+    for (int round = 0; round < ${cfg.trafficRounds}; round++) begin
+      traffic_gapped(${cfg.trafficWords}, 64'ha000_0000_0000_0000 + (round << 32),
+                     64'hb000_0000_0000_0000 + (round << 32), $gapPs, $limitPs, ok);
+      if (!ok) $$fatal(1, "a transfer hung in strobe mode with ${cfg.strobeWords.get} words of postamble");
+    end
+    check_fwd_clock(1);
+    // Both ways at once, then idle again
+    traffic(${cfg.trafficWords}, 64'h8000_0000_0000_0000, 64'h9000_0000_0000_0000);
+    check_fwd_clock(1);
+  end
+""")
+    }
+    for (drift <- cfg.recalDriftPs) {
+      val probe = 8
+      sb.append(s"""
+  // The drift, with traffic, and die B's runtime recalibration on Track.
+  // B's data lanes and valid sit at RX delay 0, track $probe taps later, so
+  // Track's probe samples ${probe * 0.6} ps late.
+  dieB.ctrl_rx_delays(0, $probe);
+  fork
+    begin
+      for (int k = 1; k <= 40; k++) begin
+        TwoDieSimTop.harness.channelAtoB.clk_extra_ps = $drift * k / 40.0;
+        #(2.0e6);
+      end
+    end
+    for (int round = 0; round < 8; round++)
+      traffic(8, 64'hd000_0000_0000_0000 + (round << 32), 64'he000_0000_0000_0000 + (round << 32));
+    dieB.ctrl_recal_track(41, $probe);
+  join
+  $$display("  traffic clean through a $drift ps drift of A's clock path");
 """)
     }
     if (cfg.ownershipChecks) {
@@ -968,7 +1571,7 @@ begin : controller_two_die
   dieA.ctrl_retrain();
   wait_retrain(${linkUpPs}, cycled);
   if (!cycled) $$fatal(1, "the link did not retrain");
-  wait_link_up(${linkUpPs}, up_a, up_b);
+  wait_link_up(64'd${linkUpPs}, up_a, up_b);
   status("retrained");
   if (!(up_a && up_b)) $$fatal(1, "the link did not come back from the retrain");
   traffic(${cfg.trafficWords}, 64'hc000_0000_0000_0000, 64'hd000_0000_0000_0000);
@@ -989,7 +1592,7 @@ begin : controller_two_die
   data_sampling_hold = 1'b0;
   repair_sampling_hold = 1'b0;
   wait_link_cycle(${linkUpPs}, cycled);
-  wait_link_up(${linkUpPs}, up_a, up_b);
+  wait_link_up(64'd${linkUpPs}, up_a, up_b);
   status("after the glitch");
   if (!(up_a && up_b)) $$fatal(1, "the link did not recover from the glitch");
   traffic(${cfg.trafficWords}, 64'he000_0000_0000_0000, 64'hf000_0000_0000_0000);
@@ -1019,13 +1622,13 @@ begin : controller_two_die
   status("die B prepared");
   dieB.ctrl_handover($bypass);
   dieB.ctrl_start();
-  wait_link_up(${linkUpPs}, up_a, up_b);
+  wait_link_up(64'd${linkUpPs}, up_a, up_b);
   status("die B back");
   if (!(up_a && up_b)) begin
     $$display("  die A did not follow by itself; restarting its controller");
     dieA.ctrl_restart();
     dieA.ctrl_start();
-    wait_link_up(${linkUpPs}, up_a, up_b);
+    wait_link_up(64'd${linkUpPs}, up_a, up_b);
     status("die A restarted");
   end
   if (!(up_a && up_b)) $$fatal(1, "the link did not come back after die B's reset");
@@ -1046,14 +1649,30 @@ class ControllerTwoDieSpec extends AnyFunSpec {
 
   describe("Two dies under the UCIe controller") {
     for (cfg <- scenarios) {
-      it(s"should ${cfg.name.replace('_', ' ')} using Xcelium") {
-        simulate(cfg)
+      val name = s"should ${cfg.name.replace('_', ' ')} using Xcelium"
+      cfg.pendingBecause match {
+        case None    => it(name)(simulate(cfg))
+        case Some(_) => ignore(name)(simulate(cfg))
       }
     }
   }
 }
 
 object ControllerTwoDieSpec {
+
+  /** PLL8's coarse band on the 104 MHz reference: five bits set, the band
+    * around 8.35 GHz, so 80 x 104 MHz sits mid-range. The reset band (four
+    * bits) tops out short of it, and its loop code sits on the top rail.
+    */
+  val pll8DcoarseRef104: Int = 0x3e
+
+  /** The 4 GT/s global delay on the 104 MHz reference. PLL8 there runs at 8.32
+    * GHz, so the 4 GT/s UI is 4% shorter, and at 25 taps the samples sit about
+    * 7 ps before a data edge. At 0 they are about 48 ps clear, or 73 ps in the
+    * other half of the divide-by-4 phase uncertainty.
+    */
+  val div4TapsRef104: Int = 0
+
   val scenarios: Seq[TwoDieBringup] = Seq(
     TwoDieBringup("train_from_die_A_and_carry_traffic_both_ways"),
     TwoDieBringup(
@@ -1075,6 +1694,10 @@ object ControllerTwoDieSpec {
       clkPBroken = true,
       linkUpUs = 200.0
     ),
+    TwoDieBringup(
+      "stay_down_with_die_B_P_clock_driver_off_by_its_registers_then_train_once_restored",
+      clkPDriverOffB = true
+    ),
     // REPAIRCLK runs at 4 GT/s (250 ps UI). At no offset the 4 GT/s entry's
     // phase puts every sample at least 45 ps clear in either half of the
     // divide-by-4 uncertainty. 50 ps puts die A's P clock and track samples
@@ -1085,6 +1708,15 @@ object ControllerTwoDieSpec {
       "train_with_die_B_clocks_on_die_A_s_REPAIRCLK_sampling_edges",
       dieBPhasePs = 50.0,
       repairClkPhaseA = Some((0, 59, 1))
+    ),
+    // The phases `RepairClkSpec`'s host sweep chose for die B 50 ps behind
+    // (A coarse 1, 15 taps; B coarse 0, 15 taps), programmed for the
+    // controller's own check.
+    TwoDieBringup(
+      "train_with_die_B_50_ps_behind_on_the_REPAIRCLK_phases_the_host_sweep_chose",
+      dieBPhasePs = 50.0,
+      repairClkPhaseA = Some((1, 15, 1)),
+      repairClkPhaseB = Some((0, 15, 1))
     ),
     // A quarter UI puts both dies' P clock samples 7.5 ps from an edge and
     // their track samples 17.5 ps from one. A's track samples move with A's
@@ -1101,6 +1733,70 @@ object ControllerTwoDieSpec {
       "train_at_4_GT_s_with_the_hardware_tuner_capped",
       hwFullRate = false
     ),
+    // Strobe mode in ACTIVE between two dies of this design: each die's
+    // software opts in (`set_strobe_in_active`) with the generated postamble,
+    // so the forwarded clock parks between transfers and still delivers each
+    // one whole.
+    TwoDieBringup(
+      "carry_traffic_both_ways_with_the_forwarded_clock_parked_between_transfers",
+      strobeWords = Some(Codegen.strobePostambleWords)
+    ),
+    // The same in the documented order: each die's software opts in, then
+    // runs the generated bring-up.
+    TwoDieBringup(
+      "carry_traffic_with_the_forwarded_clock_parked_after_the_generated_bringup",
+      strobeWords = Some(Codegen.strobePostambleWords),
+      generated = true
+    ),
+    // The same with both dies parking low in every gap, the fallback for a
+    // high park that misbehaves.
+    TwoDieBringup(
+      "carry_traffic_with_the_forwarded_clock_parked_low_only_after_the_generated_bringup",
+      strobeWords = Some(Codegen.strobePostambleWords),
+      generated = true,
+      parkLowOnly = true
+    ),
+    // The spec's 16 UI postamble is too short for this RX: a request alone on
+    // the link never reaches the partner.
+    TwoDieBringup(
+      "hang_a_lone_request_in_strobe_mode_with_the_spec_postamble",
+      strobeWords = Some(0),
+      expectStuck = true
+    ),
+    // The least postamble that carries traffic, found by stepping it down a
+    // word at a time, at 16 and 4 GT/s, on either RX handoff.
+    TwoDieBringup(
+      "find_the_least_strobe_postamble_at_16_GT_s",
+      strobeWords = Some(16),
+      sweepPostamble = true
+    ),
+    // With every `rxUiDelay` at 0 the RX words sit elsewhere in the
+    // partner's: another alignment.
+    TwoDieBringup(
+      "find_the_least_strobe_postamble_at_16_GT_s_without_aligning_the_RX_words",
+      strobeWords = Some(16),
+      sweepPostamble = true,
+      alignWords = false
+    ),
+    TwoDieBringup(
+      "find_the_least_strobe_postamble_at_16_GT_s_on_the_backup_RX_handoff",
+      strobeWords = Some(16),
+      sweepPostamble = true,
+      rxSampleNegedge = true
+    ),
+    TwoDieBringup(
+      "find_the_least_strobe_postamble_at_4_GT_s",
+      strobeWords = Some(16),
+      sweepPostamble = true,
+      hwFullRate = false
+    ),
+    TwoDieBringup(
+      "find_the_least_strobe_postamble_at_4_GT_s_on_the_backup_RX_handoff",
+      strobeWords = Some(16),
+      sweepPostamble = true,
+      rxSampleNegedge = true,
+      hwFullRate = false
+    ),
     TwoDieBringup(
       "train_with_the_phase_left_to_the_direct_registers",
       phaseManual = true,
@@ -1110,20 +1806,92 @@ object ControllerTwoDieSpec {
       "hand_termination_and_EQ_to_PhyTest_and_back_while_up",
       ownershipChecks = true
     ),
-    // The highest rate the models run: PLL8 undivided. 32 GT/s off X2 does
-    // not: the clocking model's doubler output is high about 20 ps of each
-    // 62.5 ps period, its periods alternate 66.5 and 58.5 ps, and the TX
-    // tile's 30 ps output delay swallows the short UIs, so the clock lane
-    // stops toggling (the model also warns that the post-layout X2 cell drops
-    // pulses). 24 GT/s needs PLL12 at 12 GHz, which its model does not reach
-    // from the 100 MHz reference.
+    // Software training at 16, 8 and 32 GT/s (PLL8 undivided, PLL8 divided
+    // by 2, and its X2 clock undivided). 24 GT/s is the PLL12 scenarios
+    // below.
     TwoDieBringup(
       "train_at_16_GT_s_with_the_software_trainer",
       swTrainRate = Some(3)
     ),
+    // Two chips' cores are never in step: die B's software starts 50 us
+    // late (its `align_rx_words` then frames nothing, which the controller's
+    // aligner makes up for), or runs slower throughout (300 ns more per
+    // register access), so the two dies' point tests interleave differently.
+    TwoDieBringup(
+      "train_at_16_GT_s_with_the_software_trainer_die_B_starting_50_us_later",
+      swTrainRate = Some(3),
+      dieBStartNs = 50000
+    ),
+    TwoDieBringup(
+      "train_at_16_GT_s_with_the_software_trainer_die_B_software_slower",
+      swTrainRate = Some(3),
+      dieBRegAccessNs = 300
+    ),
     TwoDieBringup(
       "train_at_8_GT_s_with_the_software_trainer",
       swTrainRate = Some(1)
+    ),
+    TwoDieBringup(
+      "train_at_32_GT_s_with_the_software_trainer",
+      swTrainRate = Some(5)
+    ),
+    // The Track lane's purpose (UCIe sec 5.5.1): a drift of the clock path
+    // past the trained phase's margin, recalibrated at runtime while traffic
+    // runs. Not there yet. Run with the ignore lifted, it reaches the Tx
+    // Adjust req (TARR negotiated) and stops on its answer, "not
+    // compensated": the runtime recalibration responder cannot move a
+    // Transmitter. Before that, B's Track counters read no ones for the
+    // first rounds of tracking, while traffic ran, and ones only once it
+    // had stopped. Track is also launched like data rather than with the
+    // forwarded clock's phase. Kept as the behaviour to reach.
+    TwoDieBringup(
+      "keep_traffic_clean_through_a_clock_path_drift_with_runtime_recalibration_on_Track",
+      recalDriftPs = Some(40.0),
+      pendingBecause = Some(
+        "the runtime recalibration responder cannot adjust its Transmitter"
+      )
+    ),
+    // The full bring-up: MBINIT at 4 GT/s off PLL8, a rate change to 24 GT/s
+    // in SPEEDIDLE that turns PLL12 on and moves the main clock onto it, held
+    // until software's lock detection opens the gate, then training and
+    // traffic at 24 GT/s. On a 104 MHz reference, a WORKAROUND (see `refMhz`):
+    // the 12 GHz PLL's model cannot reach 12 GHz from 100 MHz.
+    TwoDieBringup(
+      "train_at_24_GT_s_switching_to_PLL12_once_software_sees_it_lock",
+      swTrainRate = Some(4),
+      refMhz = 104.0,
+      pll8Dcoarse = Some(pll8DcoarseRef104),
+      div4Taps = div4TapsRef104,
+      swPllLock = true
+    ),
+    // The same on the intended 100 MHz reference, where the 12 GHz PLL's
+    // model sits on a rail short of 12 GHz: software must refuse to open the
+    // clock onto it, and the link comes up at 16 GT/s instead.
+    TwoDieBringup(
+      "refuse_a_PLL12_that_never_locks_and_fall_back_to_16_GT_s",
+      swTrainRate = Some(4),
+      swPllLock = true,
+      fallbackRate = Some(3),
+      logMustContain = Some("pll_lock unlocked: PLL12 on its bottom rail"),
+      linkUpUs = 2400.0,
+      timeoutCycles = 5000000
+    ),
+    // The other rail, on the 104 MHz reference: PLL12's bias set so low its
+    // DCO can't reach 12.48 GHz, so its loop code climbs to the top and stays
+    // there, still. Software must refuse it as a railed PLL, say which rail,
+    // and fall back to 16 GT/s.
+    TwoDieBringup(
+      "refuse_a_PLL12_stuck_on_its_top_rail_and_fall_back_to_16_GT_s",
+      swTrainRate = Some(4),
+      refMhz = 104.0,
+      pll8Dcoarse = Some(pll8DcoarseRef104),
+      div4Taps = div4TapsRef104,
+      swPllLock = true,
+      pll12Dbias = Some(100),
+      fallbackRate = Some(3),
+      logMustContain = Some("pll_lock unlocked: PLL12 on its top rail"),
+      linkUpUs = 2400.0,
+      timeoutCycles = 5000000
     )
   )
 
@@ -1154,5 +1922,9 @@ object ControllerTwoDieSpec {
       ),
       workDir
     )
+    cfg.logMustContain.foreach { line =>
+      val log = os.read(workDir / "sim" / "xrun.log")
+      assert(log.contains(line), s"the log has no \"$line\"")
+    }
   }
 }

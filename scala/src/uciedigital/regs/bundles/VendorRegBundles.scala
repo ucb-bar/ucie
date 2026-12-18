@@ -9,6 +9,7 @@ import chisel3.util.Valid
 import edu.berkeley.cs.uciedigital.common._
 import edu.berkeley.cs.uciedigital.logphy.{
   AfeParams,
+  MainbandClockWaveform,
   RxRecalCtrl,
   RxRecalStatus,
   VendorTrainerCtrl,
@@ -18,6 +19,11 @@ import edu.berkeley.cs.uciedigital.logphy.{
 class VendorToPhy(slots: PhySlots = PhySlots(16)) extends Bundle {
   val tsOverrideEnable = Bool()
   val remoteRxTerminated = Bool()
+  // Postamble words our TX sends in Active; see `PhyVendorRegBlock.linkRows`
+  val remoteRxPostambleWords =
+    UInt(MainbandClockWaveform.postambleWordsWidth.W)
+  // Park our forwarded clock low in every gap; see `PhyVendorRegBlock`
+  val txClkParkLow = Bool()
   // Rx termination per rate, bit i for SpeedMode code i; see
   // `PhyVendorRegBlock.linkRows`
   val rxTermAtRate = UInt(SpeedMode.all.length.W)

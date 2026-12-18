@@ -14,6 +14,8 @@ class MainbandClockWaveformIO(nLanes: Int, serRatio: Int) extends Bundle {
   val continuous = Input(Bool())
   val quarterRate = Input(Bool())
   val parkLow = Input(Bool())
+  // Whole words of postamble in place of the spec's, 0 for the spec's
+  val postambleWords = Input(UInt(MainbandClockWaveform.postambleWordsWidth.W))
 
   val clkP = Output(UInt(serRatio.W))
   val clkN = Output(UInt(serRatio.W))
@@ -23,6 +25,11 @@ class MainbandClockWaveformIO(nLanes: Int, serRatio: Int) extends Bundle {
   val predriveWord = Output(Bool())
 }
 
+object MainbandClockWaveform {
+  // Up to 31 words of postamble
+  val postambleWordsWidth = 5
+}
+
 class MainbandClockWaveform(nLanes: Int, serRatio: Int) extends Module {
   require(serRatio % 8 == 0, "serRatio must be a whole number of 8 UI frames")
 
@@ -30,14 +37,22 @@ class MainbandClockWaveform(nLanes: Int, serRatio: Int) extends Module {
 
   val halfRatePostambleUI = 16
   val quarterRatePostambleUI = 32
+  val maxPostambleWords = (1 << MainbandClockWaveform.postambleWordsWidth) - 1
 
   // 8 UI of the allowed 1 to 8, so the gated period stays a multiple of 8 UI
   val predriveUI = 8
 
-  val postambleUI =
+  // A gap keeps the length its last word set, so a change can't restart a
+  // parked clock without the low before it
+  val gapPostambleWords =
+    RegInit(0.U(MainbandClockWaveform.postambleWordsWidth.W))
+  val postambleUI = Mux(
+    gapPostambleWords =/= 0.U,
+    gapPostambleWords * serRatio.U,
     Mux(io.quarterRate, quarterRatePostambleUI.U, halfRatePostambleUI.U)
+  )
   val postambleWordSpan =
-    (quarterRatePostambleUI + serRatio - 1) / serRatio
+    ((quarterRatePostambleUI + serRatio - 1) / serRatio).max(maxPostambleWords)
 
   // ===========================================================================
   // Gap tracking
@@ -78,6 +93,7 @@ class MainbandClockWaveform(nLanes: Int, serRatio: Int) extends Module {
   }
   when(transmitting) {
     everTransmitted := true.B
+    gapPostambleWords := io.postambleWords
   }
 
   when(transmitting) {
@@ -92,14 +108,23 @@ class MainbandClockWaveform(nLanes: Int, serRatio: Int) extends Module {
   // Demand waiting on ready is not a gap either.
   val inGap = !io.txDemand && everTransmitted
 
+  val parkHigh = RegInit(false.B)
+
+  // A high park starts at the postamble's last fall and holds high, and the
+  // pre-drive's fall gives that edge back (UCIe sec 5.11, Figure 5-68), so a
+  // gap has its postamble's edges at either park level. A rise into the park
+  // after a whole postamble would add two edges and move an RX that counts
+  // them. Training parks low, and only Active alternates.
+  val holdLastFall = !io.parkLow && !parkHigh
+  val parkFromUI = postambleUI -
+    Mux(holdLastFall, Mux(io.quarterRate, 2.U, 1.U), 0.U)
+
   // The gating event starts at the first parked UI
   val wordHasParkedUI = !io.continuous && !restartOwed && inGap &&
-    ((postambleUiSoFar + (serRatio - 1).U) >= postambleUI)
+    ((postambleUiSoFar +& (serRatio - 1).U) >= parkFromUI)
   // The previous word is the last one that left, not the last cycle
   val parkingStart =
     wordHasParkedUI && !RegEnable(wordHasParkedUI, false.B, slot)
-
-  val parkHigh = RegInit(false.B)
 
   // The first parked UI is in this word, so the register alone is a word late
   val parkHighNow = !io.parkLow && Mux(parkingStart, !parkHigh, parkHigh)
@@ -130,7 +155,7 @@ class MainbandClockWaveform(nLanes: Int, serRatio: Int) extends Module {
   val clkNBits = Wire(Vec(serRatio, Bool()))
   for (i <- 0 until serRatio) {
     // A postamble can end inside a word, so the check is per UI
-    val inPostamble = (postambleUiSoFar + i.U) < postambleUI
+    val inPostamble = (postambleUiSoFar +& i.U) < parkFromUI
     val togglePBit = Mux(
       io.quarterRate,
       ForwardedClock.phase1(i, true).B,

@@ -5,7 +5,11 @@
 
 package edu.berkeley.cs.uciedigital.verif
 
-import edu.berkeley.cs.uciedigital.logphy.{AfeParams, MainbandRxDescrambler}
+import edu.berkeley.cs.uciedigital.logphy.{
+  AfeParams,
+  MainbandClockWaveform,
+  MainbandRxDescrambler
+}
 import edu.berkeley.cs.uciedigital.phy.{RxLaneDigitalCtlIO, TxLaneDigitalCtlIO}
 import edu.berkeley.cs.uciedigital.rdi.RdiParams
 import edu.berkeley.cs.uciedigital.sideband.SidebandParams
@@ -97,7 +101,8 @@ object Targets {
       params = Seq(
         "N_LANES" -> afe.mbLanes,
         "SER_RATIO" -> afe.mbSerializerRatio,
-        "N_BYTES" -> rdi.nBytes
+        "N_BYTES" -> rdi.nBytes,
+        "POSTAMBLE_WORDS_W" -> MainbandClockWaveform.postambleWordsWidth
       )
     )
   }
@@ -129,7 +134,8 @@ object Targets {
       resets = Seq("rst"),
       params = Seq(
         "N_LANES" -> afe.mbLanes,
-        "SER_RATIO" -> afe.mbSerializerRatio
+        "SER_RATIO" -> afe.mbSerializerRatio,
+        "POSTAMBLE_WORDS_W" -> MainbandClockWaveform.postambleWordsWidth
       )
     )
   }

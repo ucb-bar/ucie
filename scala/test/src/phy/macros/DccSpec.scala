@@ -50,6 +50,8 @@ object DccLoopBench {
     (48.5, 0.15, 0.0)
   )
   val n = lanes.length
+  // `dcc_cal`'s TRACK_EVERY: cycles of `clk` from a tracking round to the next.
+  val trackEvery = 8192
 }
 
 // Clock, reset, the controllers' inputs, drift, and the checks. The PHY test
@@ -66,6 +68,12 @@ object DccLoopBench {
 //   5. Mode 3: with `vin_gated` high nothing runs and the code holds, drift or
 //      not; once it falls, tracking resumes.
 //   6. Mode 0 again: the code is `code_in` at once.
+//   7. Modes 5 to 7 act as 0.
+//   8. Mode 4: the sensing path follows the inputs, and a sweep of the RDAC
+//      with one-cycle `ovr_cmp_clk` pulses, straight and swapped, reads each
+//      lane's duty cycle and comparator offset from `cmp_dec` to within an
+//      RDAC step. Mode 0 then holds the RDAC, and a move from mode 4 with
+//      `cmp_clk` left high calibrates to `rdac_code_in`.
 class DccLoopStimulus extends ExtModule {
   import DccLoopBench._
   val clk = IO(Output(Clock()))
@@ -73,8 +81,11 @@ class DccLoopStimulus extends ExtModule {
   val mode = IO(Output(UInt(DccMode.Width.W)))
   val code_in = IO(Output(UInt(Dcc.CodeWidth.W)))
   val band = IO(Output(UInt(Dcc.BandWidth.W)))
-  val target = IO(Output(UInt(Dcc.RdacWidth.W)))
+  val rdac_code_in = IO(Output(UInt(Dcc.RdacWidth.W)))
   val vin_gated = IO(Output(Bool()))
+  val ovr_sense_en = IO(Output(Bool()))
+  val ovr_cmp_swap = IO(Output(Bool()))
+  val ovr_cmp_clk = IO(Output(Bool()))
   val drift = IO(Output(Vec(n, UInt(8.W))))
   val en_n = IO(Input(Vec(n, UInt(Dcc.PullDownSwitches.W))))
   val en_p_b = IO(Input(Vec(n, UInt(Dcc.PullUpSwitches.W))))
@@ -84,6 +95,9 @@ class DccLoopStimulus extends ExtModule {
   val tracking = IO(Input(Vec(n, Bool())))
   val cmp_clk = IO(Input(Vec(n, Bool())))
   val sense_en = IO(Input(Vec(n, Bool())))
+  val rdac_code = IO(Input(Vec(n, UInt(Dcc.RdacWidth.W))))
+  val cmp_swap = IO(Input(Vec(n, Bool())))
+  val cmp_dec = IO(Input(Vec(n, Bool())))
 
   private def arr(xs: Seq[Double]) = xs.map(x => f"$x%.4f").mkString(", ")
   private def ports(dir: String, width: Int, name: String) =
@@ -102,11 +116,14 @@ class DccLoopStimulus extends ExtModule {
 module DccLoopStimulus(
   output reg clk,
   output reg rst_n,
-  output reg [1:0] mode,
+  output reg [${DccMode.Width - 1}:0] mode,
   output reg [7:0] code_in,
   output reg [1:0] band,
-  output reg [6:0] target,
+  output reg [6:0] rdac_code_in,
   output reg vin_gated,
+  output reg ovr_sense_en,
+  output reg ovr_cmp_swap,
+  output reg ovr_cmp_clk,
 ${ports("output", 8, "drift")},
 ${ports("input", 83, "en_n")},
 ${ports("input", 79, "en_p_b")},
@@ -115,7 +132,10 @@ ${ports("input", 8, "code")},
 ${ports("input", 1, "calibrating")},
 ${ports("input", 1, "tracking")},
 ${ports("input", 1, "cmp_clk")},
-${ports("input", 1, "sense_en")}
+${ports("input", 1, "sense_en")},
+${ports("input", 7, "rdac_code")},
+${ports("input", 1, "cmp_swap")},
+${ports("input", 1, "cmp_dec")}
 );
   timeunit 1ps;
   timeprecision 1fs;
@@ -123,6 +143,7 @@ ${ports("input", 1, "sense_en")}
   localparam integer N = $n;
   localparam real DUTY [N] = '{${arr(lanes.map(_._1))}};
   localparam real STEP [N] = '{${arr(lanes.map(_._2))}};
+  localparam real OFFSET [N] = '{${arr(lanes.map(_._3))}};
   // Pull-down switches forced off (+) or pull-up switches (-), on top of the
   // controller's code.
   integer drift [N];
@@ -136,6 +157,9 @@ ${caseFn("bit", "lane_calibrating", "calibrating")}
 ${caseFn("bit", "lane_tracking", "tracking")}
 ${caseFn("bit", "lane_cmp_clk", "cmp_clk")}
 ${caseFn("bit", "lane_sense", "sense_en")}
+${caseFn("int", "lane_rdac", "rdac_code")}
+${caseFn("bit", "lane_swap", "cmp_swap")}
+${caseFn("bit", "lane_dec", "cmp_dec")}
 
   function automatic int lane_code(int i);
     return $$signed(8'(lane_code_u(i)));
@@ -211,12 +235,83 @@ ${caseFn("bit", "lane_sense", "sense_en")}
   int prev;
   int held [N];
   longint t0;
-  // A round measures to an RDAC step, so tracking leaves a lane up to about
-  // one step further from 50% than a calibration.
+  // Tracking leaves the filter up to its deadband plus half an RDAC step, one
+  // step in all, from the target, so a lane can end further from 50% than a
+  // calibration.
   localparam real TRACK_TOL = 100.0 / 128.0;
+  // More cycles than a round's wait and its searches. A round moves the code
+  // by one at most.
+  localparam int ROUND = $trackEvery + 1000;
+  // One RDAC step, % of the supply.
+  localparam real RDAC_STEP = 100.0 / 128.0;
+
+  // Mode 4: every lane's sensing path, as its outputs show it. A negative
+  // `rdac` leaves the RDAC unchecked.
+  task automatic expect_sensing(input bit sense, input int rdac, input bit swap, input bit cmp,
+                                input string what);
+    for (int i = 0; i < N; i++)
+      if (lane_sense(i) !== sense || (rdac >= 0 && lane_rdac(i) != rdac) || lane_swap(i) !== swap ||
+          lane_cmp_clk(i) !== cmp || lane_calibrating(i) || lane_tracking(i))
+        fail($$sformatf("%s: lane %0d sense_en %b rdac_code %0d cmp_swap %b cmp_clk %b", what, i,
+                        lane_sense(i), lane_rdac(i), lane_swap(i), lane_cmp_clk(i)));
+  endtask
+
+  // Mode 4: one decision at RDAC code `r` with the inputs straight or swapped,
+  // from a one-cycle pulse of `ovr_cmp_clk`, into `dec`.
+  task automatic decide(input int r, input bit swap, output bit dec [N]);
+    @(negedge clk) rdac_code_in = 7'(r); ovr_cmp_swap = swap;
+    @(negedge clk) ovr_cmp_clk = 1;
+    @(negedge clk) ovr_cmp_clk = 0;
+    // `cmp_clk` rose at the edge between, and falls at the next.
+    for (int i = 0; i < N; i++)
+      if (!lane_cmp_clk(i) || lane_rdac(i) != r || lane_swap(i) != swap)
+        fail($$sformatf("lane %0d: no comparator pulse at RDAC code %0d", i, r));
+    @(posedge clk) #1;
+    for (int i = 0; i < N; i++) begin
+      if (lane_cmp_clk(i)) fail($$sformatf("lane %0d: cmp_clk high two cycles", i));
+      dec[i] = lane_dec(i);
+    end
+  endtask
+
+  // Mode 4: where each lane's decision flips over a sweep of the RDAC,
+  // straight (high from there up) and swapped (low from there up), then the
+  // duty cycle and offset that gives, midway between the codes either side.
+  task automatic sweep_override();
+    bit dec [N];
+    int flip [2][N];
+    for (int s = 0; s < 2; s++) begin
+      for (int i = 0; i < N; i++) flip[s][i] = -1;
+      for (int r = 0; r < 128; r++) begin
+        decide(r, s[0], dec);
+        for (int i = 0; i < N; i++) begin
+          bit after;
+          after = s == 0 ? dec[i] : !dec[i];
+          if (flip[s][i] < 0 && after) flip[s][i] = r;
+          else if (flip[s][i] >= 0 && !after)
+            fail($$sformatf("lane %0d: %s decision flips back at RDAC code %0d",
+                            i, s == 0 ? "straight" : "swapped", r));
+        end
+      end
+    end
+    for (int i = 0; i < N; i++) begin
+      real r0, r1, level, offset;
+      r0 = flip[0][i] - 0.5;
+      r1 = flip[1][i] - 0.5;
+      level = 100.0 * (127.0 - (r0 + r1) / 2.0) / 128.0;
+      offset = (r1 - r0) / 2.0 * RDAC_STEP;
+      $$display("override: lane %0d flips at %0d and %0d: duty %.3f%% (%.3f%%), offset %.3f%% (%.3f%%)",
+                i, flip[0][i], flip[1][i], level, duty(i), offset, OFFSET[i]);
+      if (flip[0][i] < 0 || flip[1][i] < 0)
+        fail($$sformatf("lane %0d: no flip", i));
+      else if (level > duty(i) + RDAC_STEP || level < duty(i) - RDAC_STEP ||
+               offset > OFFSET[i] + RDAC_STEP || offset < OFFSET[i] - RDAC_STEP)
+        fail($$sformatf("lane %0d: override measures duty %.3f%% and offset %.3f%%", i, level, offset));
+    end
+  endtask
 
   initial begin
-    rst_n = 0; mode = 0; code_in = 0; band = 0; target = ${Dcc.RdacMid}; vin_gated = 0;
+    rst_n = 0; mode = 0; code_in = 0; band = 0; rdac_code_in = ${Dcc.RdacMid}; vin_gated = 0;
+    ovr_sense_en = 0; ovr_cmp_swap = 0; ovr_cmp_clk = 0;
     for (int i = 0; i < N; i++) drift[i] = 0;
     #3000;
     expect_codes(0, "in reset");
@@ -271,7 +366,7 @@ ${caseFn("bit", "lane_sense", "sense_en")}
     #1;
     for (int i = 0; i < N; i++) if (!lane_tracking(i)) fail($$sformatf("lane %0d not tracking in mode 2", i));
     drift[N - 1] = 10;
-    repeat (8000) @(posedge clk);
+    repeat (12 * ROUND) @(posedge clk);
     #1;
     expect_locked(TRACK_TOL, "tracked");
     if (lane_code(N - 1) >= held[N - 1]) fail("the drifted lane did not track down");
@@ -281,7 +376,7 @@ ${caseFn("bit", "lane_sense", "sense_en")}
     repeat (8) @(posedge clk);
     for (int i = 0; i < N; i++) held[i] = lane_code(i);
     drift[N - 1] = -10;
-    repeat (4000) begin
+    repeat (2 * ROUND) begin
       @(posedge clk) #1;
       for (int i = 0; i < N; i++)
         if (lane_cmp_clk(i)) fail($$sformatf("lane %0d comparator runs while gated", i));
@@ -289,7 +384,7 @@ ${caseFn("bit", "lane_sense", "sense_en")}
     for (int i = 0; i < N; i++)
       if (lane_code(i) != held[i]) fail($$sformatf("lane %0d moved while gated", i));
     @(negedge clk) vin_gated = 0;
-    repeat (8000) @(posedge clk);
+    repeat (24 * ROUND) @(posedge clk);
     #1;
     expect_locked(TRACK_TOL, "tracked after the gap");
     if (lane_code(N - 1) <= held[N - 1]) fail("the drifted lane did not track up after the gap");
@@ -300,6 +395,59 @@ ${caseFn("bit", "lane_sense", "sense_en")}
     #1;
     expect_codes(-3, "bypass again");
     expect_idle("bypass again");
+
+    // 7. Modes 5 to 7 act as 0.
+    @(negedge clk) mode = 7; code_in = 8'(5);
+    repeat (2) @(posedge clk);
+    #1;
+    expect_codes(5, "mode 7");
+    expect_idle("mode 7");
+
+    // 8. Override, at code 0 with no drift: each lane's duty cycle is its
+    // input's.
+    @(negedge clk) mode = 0; code_in = 0;
+    for (int i = 0; i < N; i++) drift[i] = 0;
+    @(negedge clk) mode = 4; rdac_code_in = 7'd90; ovr_sense_en = 1; ovr_cmp_swap = 1;
+    @(posedge clk) #1;
+    expect_sensing(0, -1, 0, 0, "a cycle into mode 4");
+    @(posedge clk) #1;
+    expect_sensing(1, 90, 1, 0, "two cycles into mode 4");
+    expect_codes(0, "mode 4");
+    sweep_override();
+    // Mode 0 holds the RDAC, whatever `rdac_code_in` does.
+    @(negedge clk) rdac_code_in = 7'd100; ovr_cmp_swap = 1;
+    @(negedge clk) mode = 0;
+    repeat (2) @(posedge clk);
+    #1;
+    expect_idle("mode 0 from 4");
+    expect_sensing(0, 100, 0, 0, "mode 0 from 4");
+    @(negedge clk) rdac_code_in = ${Dcc.RdacMid};
+    repeat (2) @(posedge clk);
+    #1;
+    expect_sensing(0, 100, 0, 0, "mode 0, rdac_code_in moved");
+    // From mode 4 with `cmp_clk` high, a calibration to `rdac_code_in`.
+    @(negedge clk) mode = 4; ovr_cmp_swap = 0; ovr_cmp_clk = 1;
+    repeat (2) @(posedge clk);
+    #1;
+    expect_sensing(1, ${Dcc.RdacMid}, 0, 1, "mode 4, cmp_clk high");
+    @(negedge clk) mode = 1; ovr_sense_en = 0; ovr_cmp_clk = 0;
+    repeat (2) @(posedge clk);
+    #1;
+    for (int i = 0; i < N; i++)
+      if (!lane_calibrating(i) || !lane_cmp_clk(i))
+        fail($$sformatf("lane %0d: no calibration with cmp_clk high from mode 4", i));
+    t0 = $$time;
+    for (int i = 0; i < N; i++)
+      while (lane_calibrating(i)) begin
+        @(posedge clk) #1;
+        if ($$time - t0 > 100_000_000) begin
+          fail("still calibrating from mode 4 after 100 us");
+          break;
+        end
+      end
+    @(posedge clk) #1;
+    expect_locked(0.0, "held from mode 4");
+    expect_idle("held from mode 4");
 
     if (errors != 0) $$fatal(1, "%0d errors", errors);
     $$display("TEST PASSED");
@@ -322,8 +470,11 @@ class DccLoopHarness extends RawModule {
     cal.io.mode := stim.mode
     cal.io.code_in := stim.code_in
     cal.io.band := stim.band
-    cal.io.target := stim.target
+    cal.io.rdac_code_in := stim.rdac_code_in
     cal.io.vin_gated := stim.vin_gated
+    cal.io.ovr_sense_en := stim.ovr_sense_en
+    cal.io.ovr_cmp_swap := stim.ovr_cmp_swap
+    cal.io.ovr_cmp_clk := stim.ovr_cmp_clk
     val (duty, step, offset) = lanes(i)
     val m = Module(new DccModel(duty, step, offset))
     m.suggestName(s"dcc_$i")
@@ -358,13 +509,16 @@ class DccLoopHarness extends RawModule {
     stim.tracking(i) := cal.io.tracking
     stim.cmp_clk(i) := cal.io.cmp_clk
     stim.sense_en(i) := cal.io.sense_en
+    stim.rdac_code(i) := cal.io.rdac_code
+    stim.cmp_swap(i) := cal.io.cmp_swap
+    stim.cmp_dec(i) := cal.io.cmp_dec
   }
 }
 
 class DccSpec extends AnyFunSpec {
   describe("dcc_cal model") {
     it(
-      "should bypass exactly, calibrate, hold, track and pause for vin_gated against the dcc model, using Verilator"
+      "should bypass exactly, calibrate, hold, track, pause for vin_gated and take decisions in override against the dcc model, using Verilator"
     ) {
       implicit val p = Parameters.empty
       Utils.simulate(
@@ -397,7 +551,7 @@ class DccSpec extends AnyFunSpec {
     }
 
     it(
-      "should put a dcc_cal beside each lane tile, its outputs straight on the tile's pins"
+      "should put a dcc_cal beside each lane tile, its outputs on the tile's pins through the raw override's mux alone"
     ) {
       for (
         (wrapper, tile) <- Seq(
@@ -412,17 +566,34 @@ class DccSpec extends AnyFunSpec {
         assert(body.contains("ucie_rst_sync dccRstSync ("), wrapper)
         val cal = connections(body, "dccCal")
         val pins = connections(body, tile)
-        for (pin <- DccCal.tilePins :+ "cmp_q") {
+        for (pin <- DccCal.tilePins) {
           val net = cal(pin)
-          assert(net.nonEmpty && pins(pin) == net, s"$wrapper.$pin")
-          // Only the two ports use the net: nothing between them.
+          // `dcc_cal`'s flop, or the raw override's pin while it is selected
+          assert(
+            net.nonEmpty && pins(pin).startsWith("io_dccRaw_sel ? ") &&
+              pins(pin).endsWith(s" : $net"),
+            s"$wrapper.$pin: ${pins(pin)}"
+          )
+          // Only the controller's port and the mux use the net
           assert(
             body
-              .split(java.util.regex.Pattern.quote(s"($net)"), -1)
+              .split("\n")
+              .filterNot(_.trim.startsWith("wire "))
+              .mkString("\n")
+              .split(java.util.regex.Pattern.quote(net) + "(?!\\w)", -1)
               .length == 3,
             s"$wrapper.$pin: $net goes elsewhere too"
           )
         }
+        // The comparator's output straight back
+        val q = cal("cmp_q")
+        assert(q.nonEmpty && pins("cmp_q") == q, s"$wrapper.cmp_q")
+        assert(
+          body
+            .split(java.util.regex.Pattern.quote(s"($q)"), -1)
+            .length == 3,
+          s"$wrapper.cmp_q: $q goes elsewhere too"
+        )
         assert(
           cal("rst_n") == connections(body, "dccRstSync")("rstbSync"),
           wrapper

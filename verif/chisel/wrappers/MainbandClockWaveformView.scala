@@ -21,6 +21,8 @@ class MainbandClockWaveformView(afe: AfeParams) extends RawModule {
   val continuous = IO(Input(Bool()))
   val quarter_rate = IO(Input(Bool()))
   val park_low = IO(Input(Bool()))
+  val postamble_words =
+    IO(Input(UInt(MainbandClockWaveform.postambleWordsWidth.W)))
   val clk_p = IO(Output(UInt(ser.W)))
   val clk_n = IO(Output(UInt(ser.W)))
   val park_level = IO(Output(UInt(nLanes.W)))
@@ -37,6 +39,7 @@ class MainbandClockWaveformView(afe: AfeParams) extends RawModule {
   dut.io.continuous := continuous
   dut.io.quarterRate := quarter_rate
   dut.io.parkLow := park_low
+  dut.io.postambleWords := postamble_words
   clk_p := dut.io.clkP
   clk_n := dut.io.clkN
   park_level := dut.io.parkLevel.asUInt

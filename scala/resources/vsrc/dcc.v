@@ -21,6 +21,13 @@
 //   - The cell holds a high cmp_q for only about 1.5 ns after cmp_clk falls when hot; the model holds
 //     it until the next rising edge.
 // The band capacitors (cap_sel) change the size of the cell's steps and do nothing here.
+//
+// With +define+DCC_SHAPE (benches that study duty cycle) the output takes the duty cycle too: it
+// rises with vin and falls when its duty cycle is the input's own, measured over the last period,
+// plus DUTY_IN - 50, plus `duty_err` (an error a bench injects at run time), plus the switches'
+// correction. The sensing path then sees that duty cycle. Until the input has run two periods within
+// 10% of each other (after start-up, a clock stop or a rate change), vout follows vin. Without the
+// define vout is vin, as above.
 
 module dcc #(
     parameter real DUTY_IN = 50.0,  // Duty cycle of vin, % of the period
@@ -42,17 +49,67 @@ module dcc #(
     output reg    cmp_q        // Latched decision
 );
 
+`ifndef DCC_SHAPE
 assign vout = vin;
+`endif
 
 `ifndef SYNTHESIS
 real duty, filter, reference;
 integer i;
 
+`ifndef DCC_SHAPE
 always @* begin
     duty = DUTY_IN;
     for (i = 0; i < 83; i = i + 1) if (!en_n[i]) duty = duty + STEP;
     for (i = 0; i < 79; i = i + 1) if (en_p_b[i]) duty = duty - STEP;
 end
+`else
+real duty_err;  // % of the period; a bench sets it
+real in_duty;   // the input's, measured
+real corr, period, gap, t_rise, t_fall, hi;
+reg  vout_r;
+assign vout = vout_r;
+
+always @* begin
+    corr = 0.0;
+    for (i = 0; i < 83; i = i + 1) if (!en_n[i]) corr = corr + STEP;
+    for (i = 0; i < 79; i = i + 1) if (en_p_b[i]) corr = corr - STEP;
+    duty = in_duty + (DUTY_IN - 50.0) + duty_err + corr;
+end
+
+initial begin
+    duty_err = 0.0;
+    in_duty = 50.0;
+    vout_r = 1'b0;
+    period = 0.0;
+    gap = 0.0;
+    t_rise = -1.0;
+    t_fall = -1.0;
+end
+
+always @(posedge vin) begin
+    if (t_rise >= 0.0) begin
+        if (gap > 0.0 && $realtime - t_rise > 0.9 * gap && $realtime - t_rise < 1.1 * gap) begin
+            period = $realtime - t_rise;
+            if (t_fall > t_rise) in_duty = 100.0 * (t_fall - t_rise) / period;
+        end else
+            period = 0.0;
+        gap = $realtime - t_rise;
+    end
+    t_rise = $realtime;
+    vout_r = 1'b1;
+    if (period > 0.0) begin
+        hi = in_duty + (DUTY_IN - 50.0) + duty_err + corr;
+        hi = (hi < 5.0 ? 5.0 : (hi > 95.0 ? 95.0 : hi)) * period / 100.0;
+        vout_r <= #(hi) 1'b0;
+    end
+end
+
+always @(negedge vin) begin
+    t_fall = $realtime;
+    if (period == 0.0) vout_r = 1'b0;
+end
+`endif
 
 always @* if (sense_en) filter = duty;
 

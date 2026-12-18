@@ -86,7 +86,8 @@ bind MainbandClockWaveform MainbandClockWaveform_props #(
 ) u_wire (
   .clk(clock), .rst(reset), .tx_demand(io_txDemand),
   .analog_ready(io_analogReady), .continuous(io_continuous),
-  .quarter_rate(io_quarterRate), .park_low(io_parkLow), .clk_p(io_clkP),
+  .quarter_rate(io_quarterRate), .park_low(io_parkLow),
+  .postamble_words(io_postambleWords), .clk_p(io_clkP),
   .clk_n(io_clkN), .in_idle(io_inIdle), .predrive_word(io_predriveWord),
   .tx_last_bit({
     io_txLastBit_15, io_txLastBit_14, io_txLastBit_13, io_txLastBit_12,

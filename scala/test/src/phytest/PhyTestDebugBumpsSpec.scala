@@ -38,6 +38,8 @@ class PhyTestDebugBumpsHarness(
   // In the full block the divider resets come from the clock register
   // block; the harness reset stands in for it here.
   dut.io.txDividerRstb := (!reset.asBool).asAsyncReset
+  // Every raw override off: the registers' decoded pins
+  dut.io.raw := 0.U.asTypeOf(dut.io.raw)
   dut.io.rxDividerRstb := (!reset.asBool).asAsyncReset
 
   // Both bands under TileLink, so the mainband and sideband testers stay in

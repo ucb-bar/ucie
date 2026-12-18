@@ -124,6 +124,8 @@ object LoopbackPhy {
     c.maxErrorThresholdPerLane := 0.U
     c.rxCompareLaneMask := 0.U
     c.remoteRxTerminated := false.B
+    c.remoteRxPostambleWords := 0.U
+    c.txClkParkLow := false.B
     c.targetWidthCode := "b011".U
     c.txEqEnable := false.B
     c.rxTermEnable := false.B

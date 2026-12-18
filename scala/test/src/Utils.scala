@@ -183,7 +183,9 @@ verilator \\
     // which `-CFLAGS` does not reach. Its `rmapats.c` calls undeclared runtime
     // functions, an error since GCC 14. This flag makes it a warning again,
     // which VCS's `-w` silences. Older GCCs accept the flag too. `-Xcflags` is
-    // undocumented; only `$VCS_HOME/bin/vcs` describes it.
+    // undocumented; only `$VCS_HOME/bin/vcs` describes it. `-exitstatus` makes
+    // the simulation exit nonzero after `$fatal` or `$error`, so a failed run
+    // fails the test.
     os.write.over(
       path,
       s"""#!/bin/bash
@@ -204,7 +206,7 @@ vcs \\
   +define+VCS +define+FSDB $initFlags \\
   -o simulation -Mdir=vcs-sources > >(tee -a vcs.out) 2> >(tee -a vcs.err >&2)
 lines_before=$$(wc -l < simulation.out 2>/dev/null || echo 0)
-./simulation +fsdbfile=waveform.fsdb > >(tee -a simulation.out) 2> >(tee -a simulation.err >&2)
+./simulation +fsdbfile=waveform.fsdb -exitstatus > >(tee -a simulation.out) 2> >(tee -a simulation.err >&2)
 # VCS exits 0 after a `$$fatal` or `$$error`, so fail on its message instead.
 # The log is appended to, so only this run's lines count.
 if tail -n +$$((lines_before + 1)) simulation.out | grep -qE '^(Fatal|Error): '; then
@@ -301,12 +303,18 @@ ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
     * `amsLevel` selects the analog PHY models to build against. `None` keeps
     * the behavioral models in `scala/resources/vsrc`, the only ones Verilator
     * can build. See `verilog/README.md`.
+    *
+    * `swapModels` compiles another file in place of a model the design adds,
+    * named as in `scala/resources/vsrc`. `extraModels` are compiled ahead of
+    * the design, so they may hold packages. Both are empty unless a test asks.
     */
   def simulate[T <: RawModule](
       dut: => T,
       writeSimScript: (Path, String, Path, Seq[Path]) => Unit,
       workDir: Path,
-      amsLevel: Option[AmsLevel] = None
+      amsLevel: Option[AmsLevel] = None,
+      swapModels: Map[String, Path] = Map.empty,
+      extraModels: Seq[Path] = Seq.empty
   )(implicit p: Parameters) = {
     val sourceDir = workDir / "src"
     os.remove.all(sourceDir)
@@ -324,66 +332,74 @@ ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
         sourceDir.toString
       )
     )
-    val sourceFiles = getSourceFiles(sourceDir) ++ {
-      amsLevel match {
-        case Some(level) =>
-          val xceliumHome = Path(sys.env("XCELIUM_HOME"))
-          val disciplines =
-            xceliumHome / "tools.lnx86/spectre/etc/ahdl/disciplines.vams"
-          val constants =
-            xceliumHome / "tools.lnx86/spectre/etc/ahdl/constants.vams"
-          // Behavioral models kept in an AMS build, because `verilog/` has no
-          // model of these cells. The rest of `defaultVsrcDir` is left out so
-          // the AMS model of each cell is used instead.
-          val defaultModels = Seq(
-            "ucie_clk_dist_network.sv",
-            "clk_sync_gate_rst.v",
-            "Divider16_TX.v",
-            "Divider16_RX.v",
-            "mux16to1.v",
-            "pll8g_top.v",
-            "pll12g_top.v",
-            "psij_tracker_top_split.v",
-            // Instantiates the shim's `RX_EDIT_DCC` and the tracker above.
-            "RX_with_psij_tracker_top.v",
-            "psij_pll_top.v",
-            "main_clk_sel_core.v",
-            "global_delayline_gate.v",
-            "global_delayline_v6.v",
-            "phytest_div_core.v",
-            "sb_div_core.v",
-            "clock_receiver_v2.v",
-            "sb_rx.v",
-            "ucie_rst_sync.v",
-            // The lane tiles' duty-cycle corrector, which the shims in
-            // `verilog/common` instantiate as the tile models do, and
-            // the controller beside each tile.
-            "dcc.v",
-            "dcc_cal.v",
-            // The ZQ calibration macro. Its controller, `zq_cal_ctrl.v`, is
-            // RTL that every build takes as it is, so it is not listed.
-            "ZQ_CAL.v"
-          )
-          // A renamed file leaves a dangling entry here that shows up only as
-          // `*SE,FILEMIS` when a simulator runs, after compile, scalafmt and
-          // every CI step have passed. Fail here instead.
-          defaultModels.foreach { m =>
-            require(
-              os.exists(defaultVsrcDir / m),
-              s"`defaultModels` names $m, which is not in $defaultVsrcDir"
-            )
-          }
-          Seq(
-            disciplines,
-            constants,
-            controlFile,
-            Utils.constants
-          ) ++ getSourceFiles(verilogCommonDir) ++
-            getSourceFiles(verilogModelsDir / level.dirName) ++
-            defaultModels.map(module => defaultVsrcDir / module)
-        case None => Seq.empty
-      }
+    val emitted = getSourceFiles(sourceDir)
+    swapModels.keys.foreach { m =>
+      require(
+        emitted.exists(_.last == m),
+        s"`swapModels` names $m, which the design does not add"
+      )
     }
+    val sourceFiles =
+      extraModels ++ emitted.map(f => swapModels.getOrElse(f.last, f)) ++ {
+        amsLevel match {
+          case Some(level) =>
+            val xceliumHome = Path(sys.env("XCELIUM_HOME"))
+            val disciplines =
+              xceliumHome / "tools.lnx86/spectre/etc/ahdl/disciplines.vams"
+            val constants =
+              xceliumHome / "tools.lnx86/spectre/etc/ahdl/constants.vams"
+            // Behavioral models kept in an AMS build, because `verilog/` has no
+            // model of these cells. The rest of `defaultVsrcDir` is left out so
+            // the AMS model of each cell is used instead.
+            val defaultModels = Seq(
+              "ucie_clk_dist_network.sv",
+              "clk_sync_gate_rst.v",
+              "Divider16_TX.v",
+              "Divider16_RX.v",
+              "mux16to1.v",
+              "pll8g_top.v",
+              "pll12g_top.v",
+              "psij_tracker_top_split.v",
+              // Instantiates the shim's `RX_EDIT_DCC` and the tracker above.
+              "RX_with_psij_tracker_top.v",
+              "psij_pll_top.v",
+              "main_clk_sel_core.v",
+              "global_delayline_gate.v",
+              "global_delayline_v6.v",
+              "phytest_div_core.v",
+              "sb_div_core.v",
+              "clock_receiver_v2.v",
+              "sb_rx.v",
+              "ucie_rst_sync.v",
+              // The lane tiles' duty-cycle corrector, which the shims in
+              // `verilog/common` instantiate as the tile models do, and
+              // the controller beside each tile.
+              "dcc.v",
+              "dcc_cal.v",
+              // The ZQ calibration macro. Its controller, `zq_cal_ctrl.v`, is
+              // RTL that every build takes as it is, so it is not listed.
+              "ZQ_CAL.v"
+            )
+            // A renamed file leaves a dangling entry here that shows up only as
+            // `*SE,FILEMIS` when a simulator runs, after compile, scalafmt and
+            // every CI step have passed. Fail here instead.
+            defaultModels.foreach { m =>
+              require(
+                os.exists(defaultVsrcDir / m),
+                s"`defaultModels` names $m, which is not in $defaultVsrcDir"
+              )
+            }
+            Seq(
+              disciplines,
+              constants,
+              controlFile,
+              Utils.constants
+            ) ++ getSourceFiles(verilogCommonDir) ++
+              getSourceFiles(verilogModelsDir / level.dirName) ++
+              defaultModels.map(module => defaultVsrcDir / module)
+          case None => Seq.empty
+        }
+      }
 
     val sourceFilesList = simDir / "sourceFiles.F"
     val simScript = simDir / "simulate.sh"
