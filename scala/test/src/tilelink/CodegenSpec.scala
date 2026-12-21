@@ -606,6 +606,42 @@ class CodegenSpec extends AnyFunSpec {
       ) assert(at(callee) < at(caller), s"$callee after $caller")
     }
     it(
+      "should run no PhyTest exchange in the controller bring-ups, and align in two-die halves"
+    ) {
+      // Two chips' software is never in step, so a bring-up that ran PhyTest
+      // with the partner could reset its RX in the middle of the partner's
+      // run.
+      for (
+        setup <- Seq(
+          codegen.formatSetupUcieDigitalFn(),
+          codegen.formatSetupUcieDigitalFn(atRate = true),
+          codegen.formatSetupUcieDigitalFn(atRate = true, swTrained = true)
+        );
+        fn <- Seq("align_rx_words", "run_lfsr", "reset_fsms", "tx_send_lfsr")
+      ) assert(!setup.contains(s"$fn(base"), s"a bring-up calls $fn")
+      val align = codegen.formatAlignRxWordsFn()
+      val calls = Seq(
+        "align_rx_words_setup(base);",
+        "run_lfsr(base, UCIE_ALIGN_RX_PACKETS);",
+        "align_rx_words_apply(base);"
+      ).map(align.indexOf(_))
+      assert(calls.forall(_ >= 0) && calls == calls.sorted, align)
+      val h = GenUcieHeader.render()
+      def at(fn: String) = {
+        val i = h.indexOf(s" $fn(uintptr_t base")
+        assert(i >= 0, s"no $fn")
+        i
+      }
+      for (
+        (callee, caller) <- Seq(
+          "seed_lfsrs" -> "align_rx_words_setup",
+          "run_lfsr" -> "align_rx_words",
+          "align_rx_words_setup" -> "align_rx_words",
+          "align_rx_words_apply" -> "align_rx_words"
+        )
+      ) assert(at(callee) < at(caller), s"$callee after $caller")
+    }
+    it(
       "should pick the middle of the widest gated run, as the reference does, compiled with the system C compiler"
     ) {
       val cc = scala.util.Try(os.proc("cc", "--version").call()).isSuccess

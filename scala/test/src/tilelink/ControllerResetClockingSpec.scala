@@ -188,7 +188,7 @@ end
   * lead (step 5): every MBINIT burst loses its first two UI and REPAIRMB fails.
   * That one runs MBINIT.REPAIRCLK, which the generated bring-up bypasses.
   * Whether REPAIRMB's point test sees the lost UIs depends on the RX word
-  * boundary: bypassed, at the one `align_rx_words` leaves (or a UI before it)
+  * boundary: bypassed, at the one `align_rx_words` measures (or a UI before it)
   * the link trained with every burst still two UI short, and at each other one
   * tried (`rxUiDelay` moved 1 to 30 UI) REPAIRMB failed. With REPAIRCLK run it
   * fails, presumably because its clock switch leaves the boundary elsewhere.
