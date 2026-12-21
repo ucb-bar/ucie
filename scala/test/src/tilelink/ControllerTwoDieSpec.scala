@@ -16,10 +16,14 @@ case class TwoDieBringup(
     // Both dies write Start Link Training. Otherwise die A alone starts and
     // die B is woken by A's SBINIT pattern, as a partner with no software is.
     startBoth: Boolean = false,
-    // Each die measures its RX word boundary against the partner's PhyTest run
-    // before the hand-over (`align_rx_words`). Off leaves every `rxUiDelay` at
-    // 0, so the controller's aligner must find the boundary by itself.
-    alignWords: Boolean = true,
+    // Before the hand-over, line each die's RX words up with the partner's TX
+    // by hand, one direction at a time, as software that reaches both dies
+    // would (the guide's section 8.4): both dies run `align_rx_words_setup`,
+    // then each in turn arms its RX while neither sends, the partner sends
+    // its run, and it applies `rxUiDelay`. Off, as the generated bring-ups
+    // leave it, every `rxUiDelay` stays 0 and the controller's aligner finds
+    // the boundary by itself.
+    alignWords: Boolean = false,
     // Run the generated `setup_ucie_digital` on both dies at once instead of
     // the explicit steps, as two chips' software would. It bypasses
     // MBINIT.REPAIRCLK, which the explicit steps run unless `repairClkBypass`.
@@ -105,12 +109,6 @@ case class TwoDieBringup(
     repairClkPhaseA: Option[(Int, Int, Int)] = None,
     repairClkPhaseB: Option[(Int, Int, Int)] = None,
     // The PLL reference both dies share, in MHz.
-    //
-    // NOT an intended operating point when it isn't 100: the 12 GHz PLL's
-    // model runs about 12.36-12.64 GHz at its reset settings, which misses
-    // 120 x 100 MHz, so the 24 GT/s scenario runs both PLLs off 104 MHz
-    // (PLL12 12.48 GHz, about 25 GT/s; PLL8 8.32 GHz). A workaround until the
-    // 12 GHz PLL's range (or its model) is fixed; then this goes back to 100.
     refMhz: Double = 100.0,
     // Software lock detection: every clock apply waits for software (ungate
     // source MMIO), and the generated bring-up's wait for link-up ends each
@@ -153,12 +151,10 @@ case class TwoDieBringup(
     // divided by 4), in taps; the trainer moves it at the trained rate. 25
     // puts the samples about 46 ps clear of the data edges off 8 GHz.
     div4Taps: Int = 25,
-    // PLL8's coarse band, written on both dies before the PLLs start (default:
-    // its reset value, which reaches 80 x 100 MHz but not 80 x 104 MHz).
-    pll8Dcoarse: Option[Int] = None,
     // PLL12's Dbias, written on both dies before training (default: its reset
-    // value). Low enough, its DCO can't reach the target and the loop code
-    // rails at the top.
+    // value). A few steps below its knee the DCO can't reach the target and
+    // the loop code rails at the top; a few above, it can't get down to it
+    // and the code rails at the bottom.
     pll12Dbias: Option[Int] = None,
     // A line the log must contain, such as which rail `pll_lock_ungate` found
     // a PLL on.
@@ -199,13 +195,11 @@ object ControllerTwoDieTestDriver {
     * together, plus register and mainband access for the top module.
     */
   def dieItems(numLanes: Int): String = s"""
-// What `setup_ucie_digital` does before it aligns the words: the UCIe reset
+// What `setup_ucie_digital` does before the hand-over: the UCIe reset
 // released, the dividers restarted with both clocks gated, every TX driver on
-// (its trim kept) and every RX data lane terminated. With `align`, then
-// `align_rx_words`, which here measures the partner's PhyTest run, so both
-// dies must run it together. Without, PhyTest keeps the mainband with the
-// same waveforms and every RX lane delay at 0.
-task automatic ctrl_prepare(input bit align);
+// (its trim kept) and every RX data lane terminated. PhyTest keeps the
+// mainband as it is out of reset, and every RX lane delay stays at 0.
+task automatic ctrl_prepare();
   `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
   set_clk_en(64'h0);
   set_rx_clk_en(64'h0);
@@ -220,17 +214,24 @@ task automatic ctrl_prepare(input bit align);
   end
   for (int lane = 0; lane < ${Phy.numRxDataLanes(numLanes)}; lane++)
     write_rxctl(lane, `RXCTL_RES_ON_OFS, `RX_TERMINATION);
-  if (align) align_rx_words();
-  else begin
-    `WRITE_UCIE(regDrv, `CONTROLLER_SEL, `CONTROLLER_SEL_PHYTEST);
-    `WRITE_UCIE(regDrv, `MAINBAND_MODE, `BAND_MODE_MANUAL);
-    `WRITE_UCIE(regDrv, `TX_CLK_P, `DEFAULT_CLK_P);
-    `WRITE_UCIE(regDrv, `TX_CLK_N, `DEFAULT_CLK_N);
-    `WRITE_UCIE(regDrv, `TX_VALID, `DEFAULT_VALID);
-    `WRITE_UCIE(regDrv, `RX_VALID, `DEFAULT_VALID);
-    for (int lane = 0; lane < ${Phy.numRxDataLanes(numLanes)}; lane++)
-      `WRITE_UCIE(regDrv, `RX_UI_DELAY + lane * `RX_UI_DELAY_WIDTH, 64'h0);
-  end
+endtask
+
+// This die's half of lining the RX words up by hand (`alignWords`): with the
+// partner's RX armed and neither sending, send the run it measures.
+task automatic align_send();
+  tx_send_lfsr(64'd${Codegen.alignRxPackets});
+endtask
+
+// The receiving half: wait for the partner's run, set every `rxUiDelay` from
+// it, and fail unless the whole run arrived.
+task automatic align_take(input string die);
+  reg [63:0] n, d;
+  rx_wait_packets(64'd${Codegen.alignRxPackets});
+  align_rx_words_apply();
+  `READ_UCIE(regDrv, `RX_PACKETS_RECEIVED, n);
+  `READ_UCIE(regDrv, `RX_UI_DELAY, d);
+  $$display("  %s: aligned by hand on %0d of ${Codegen.alignRxPackets} packets, rxUiDelay %0d UI", die, n, d);
+  if (n != ${Codegen.alignRxPackets}) $$fatal(1, "%s received %0d of the alignment run's packets", die, n);
 endtask
 
 // The hand-over: two packets of postamble for the controller's gated clock,
@@ -1114,7 +1115,6 @@ endtask
 
   /** The scenario. */
   def body(cfg: TwoDieBringup, uiPs: Double): String = {
-    val align = if (cfg.alignWords) 1 else 0
     val bypass = if (cfg.repairClkBypass) 1 else 0
     val manual = if (cfg.phaseManual) 1 else 0
     val numLanes = UcieTLParams().numLanes
@@ -1146,10 +1146,7 @@ begin : controller_two_die
     val trainedCode = if (cfg.hwFullRate) 3 else 0
     // PLL settings software writes before the table's first apply carries
     // them to the PLLs.
-    for (
-      (reg, value) <- cfg.pll8Dcoarse.map("PLL8_DCOARSE" -> _).toSeq ++
-        cfg.pll12Dbias.map("PLL12_DBIAS" -> _)
-    )
+    for ((reg, value) <- cfg.pll12Dbias.map("PLL12_DBIAS" -> _).toSeq)
       sb.append(s"""
   fork
     dieA.write_reg(`$reg, 64'd$value);
@@ -1241,8 +1238,7 @@ begin : controller_two_die
           (if (cfg.parkLowOnly) s"die$die.set_tx_clk_park_low(64'd1); "
            else "") + s"die$die.$setup;"
       sb.append(s"""
-  // Both chips' software at once. Each die's `align_rx_words` measures the
-  // partner's run, and each polls its own link-up.
+  // Both chips' software at once, each polling its own link-up.
   fork
     begin ${run("A")} end
     begin ${if (cfg.dieBStartNs > 0) s"#${cfg.dieBStartNs}ns; " else ""}${run(
@@ -1281,10 +1277,23 @@ begin : controller_two_die
     } else {
       sb.append(s"""
   fork
-    dieA.ctrl_prepare($align);
-    dieB.ctrl_prepare($align);
+    dieA.ctrl_prepare();
+    dieB.ctrl_prepare();
   join
   status("prepared");
+""")
+      if (cfg.alignWords)
+        sb.append(s"""
+  // The RX words lined up by hand, one direction at a time: each RX armed
+  // while neither die sends, then the partner's run alone.
+  dieA.align_rx_words_setup();
+  dieB.align_rx_words_setup();
+  dieB.rx_arm_lfsr(64'd${Codegen.alignRxPackets});
+  dieA.align_send();
+  dieB.align_take("B");
+  dieA.rx_arm_lfsr(64'd${Codegen.alignRxPackets});
+  dieB.align_send();
+  dieA.align_take("A");
 """)
       if (cfg.clkPDriverOffB)
         sb.append(s"""
@@ -1618,7 +1627,7 @@ begin : controller_two_die
   // so its software sets its clocking again first. Its partner is under the
   // controller, so no PhyTest run is there to align against.
   dieB.ctrl_clocking($manual);
-  dieB.ctrl_prepare(0);
+  dieB.ctrl_prepare();
   status("die B prepared");
   dieB.ctrl_handover($bypass);
   dieB.ctrl_start();
@@ -1660,19 +1669,6 @@ class ControllerTwoDieSpec extends AnyFunSpec {
 
 object ControllerTwoDieSpec {
 
-  /** PLL8's coarse band on the 104 MHz reference: five bits set, the band
-    * around 8.35 GHz, so 80 x 104 MHz sits mid-range. The reset band (four
-    * bits) tops out short of it, and its loop code sits on the top rail.
-    */
-  val pll8DcoarseRef104: Int = 0x3e
-
-  /** The 4 GT/s global delay on the 104 MHz reference. PLL8 there runs at 8.32
-    * GHz, so the 4 GT/s UI is 4% shorter, and at 25 taps the samples sit about
-    * 7 ps before a data edge. At 0 they are about 48 ps clear, or 73 ps in the
-    * other half of the divide-by-4 phase uncertainty.
-    */
-  val div4TapsRef104: Int = 0
-
   val scenarios: Seq[TwoDieBringup] = Seq(
     TwoDieBringup("train_from_die_A_and_carry_traffic_both_ways"),
     TwoDieBringup(
@@ -1680,10 +1676,18 @@ object ControllerTwoDieSpec {
       repairClkBypass = true
     ),
     TwoDieBringup("train_with_both_dies_starting", startBoth = true),
-    TwoDieBringup("train_without_aligning_the_RX_words", alignWords = false),
+    TwoDieBringup("train_with_the_RX_words_aligned_by_hand", alignWords = true),
     TwoDieBringup(
       "train_with_the_generated_bringup_on_both_dies_at_once",
       generated = true
+    ),
+    // Two chips' software is never in step. The generated bring-up runs no
+    // PhyTest exchange with the partner, so die B can start it at any time,
+    // here while die A is still preparing its lanes.
+    TwoDieBringup(
+      "train_with_the_generated_bringup_die_B_starting_300_ns_later",
+      generated = true,
+      dieBStartNs = 300
     ),
     TwoDieBringup("train_with_die_B_handed_over_20_us_late", lateBUs = 20.0),
     TwoDieBringup("retrain_from_LinkControl_while_up", retrain = true),
@@ -1764,38 +1768,17 @@ object ControllerTwoDieSpec {
       expectStuck = true
     ),
     // The least postamble that carries traffic, found by stepping it down a
-    // word at a time, at 16 and 4 GT/s, on either RX handoff.
+    // word at a time, at 16 GT/s on the default RX handoff, with the RX words
+    // aligned by hand (the `rxUiDelay` that holds each lane back needs the
+    // most). The same sweep at 4 GT/s (`hwFullRate` = false), on the backup
+    // handoff (`rxSampleNegedge`) and without aligning the RX words, as the
+    // generated bring-ups leave them, needed the same or less (the guide's
+    // table), so only this one runs in the suite.
     TwoDieBringup(
       "find_the_least_strobe_postamble_at_16_GT_s",
       strobeWords = Some(16),
-      sweepPostamble = true
-    ),
-    // With every `rxUiDelay` at 0 the RX words sit elsewhere in the
-    // partner's: another alignment.
-    TwoDieBringup(
-      "find_the_least_strobe_postamble_at_16_GT_s_without_aligning_the_RX_words",
-      strobeWords = Some(16),
       sweepPostamble = true,
-      alignWords = false
-    ),
-    TwoDieBringup(
-      "find_the_least_strobe_postamble_at_16_GT_s_on_the_backup_RX_handoff",
-      strobeWords = Some(16),
-      sweepPostamble = true,
-      rxSampleNegedge = true
-    ),
-    TwoDieBringup(
-      "find_the_least_strobe_postamble_at_4_GT_s",
-      strobeWords = Some(16),
-      sweepPostamble = true,
-      hwFullRate = false
-    ),
-    TwoDieBringup(
-      "find_the_least_strobe_postamble_at_4_GT_s_on_the_backup_RX_handoff",
-      strobeWords = Some(16),
-      sweepPostamble = true,
-      rxSampleNegedge = true,
-      hwFullRate = false
+      alignWords = true
     ),
     TwoDieBringup(
       "train_with_the_phase_left_to_the_direct_registers",
@@ -1814,9 +1797,8 @@ object ControllerTwoDieSpec {
       swTrainRate = Some(3)
     ),
     // Two chips' cores are never in step: die B's software starts 50 us
-    // late (its `align_rx_words` then frames nothing, which the controller's
-    // aligner makes up for), or runs slower throughout (300 ns more per
-    // register access), so the two dies' point tests interleave differently.
+    // late, or runs slower throughout (300 ns more per register access), so
+    // the two dies' point tests interleave differently.
     TwoDieBringup(
       "train_at_16_GT_s_with_the_software_trainer_die_B_starting_50_us_later",
       swTrainRate = Some(3),
@@ -1854,40 +1836,34 @@ object ControllerTwoDieSpec {
     // The full bring-up: MBINIT at 4 GT/s off PLL8, a rate change to 24 GT/s
     // in SPEEDIDLE that turns PLL12 on and moves the main clock onto it, held
     // until software's lock detection opens the gate, then training and
-    // traffic at 24 GT/s. On a 104 MHz reference, a WORKAROUND (see `refMhz`):
-    // the 12 GHz PLL's model cannot reach 12 GHz from 100 MHz.
+    // traffic at 24 GT/s.
     TwoDieBringup(
       "train_at_24_GT_s_switching_to_PLL12_once_software_sees_it_lock",
       swTrainRate = Some(4),
-      refMhz = 104.0,
-      pll8Dcoarse = Some(pll8DcoarseRef104),
-      div4Taps = div4TapsRef104,
       swPllLock = true
     ),
-    // The same on the intended 100 MHz reference, where the 12 GHz PLL's
-    // model sits on a rail short of 12 GHz: software must refuse to open the
-    // clock onto it, and the link comes up at 16 GT/s instead.
+    // A PLL12 whose fine range misses 12 GHz, as on a part whose bias knee
+    // sits a step or two off the reset Dbias (142): software must refuse to
+    // open the clock onto it, say which rail its code sits on, and bring the
+    // link up at 16 GT/s instead. Dbias 150 puts the fine range above 12 GHz
+    // (from about 12.2 GHz), so the code falls to the bottom rail.
     TwoDieBringup(
-      "refuse_a_PLL12_that_never_locks_and_fall_back_to_16_GT_s",
+      "refuse_a_PLL12_stuck_on_its_bottom_rail_and_fall_back_to_16_GT_s",
       swTrainRate = Some(4),
       swPllLock = true,
+      pll12Dbias = Some(150),
       fallbackRate = Some(3),
       logMustContain = Some("pll_lock unlocked: PLL12 on its bottom rail"),
       linkUpUs = 2400.0,
       timeoutCycles = 5000000
     ),
-    // The other rail, on the 104 MHz reference: PLL12's bias set so low its
-    // DCO can't reach 12.48 GHz, so its loop code climbs to the top and stays
-    // there, still. Software must refuse it as a railed PLL, say which rail,
-    // and fall back to 16 GT/s.
+    // The other rail: Dbias 136 tops the fine range out at about 11.8 GHz, so
+    // the code climbs to the top and stays there, still.
     TwoDieBringup(
       "refuse_a_PLL12_stuck_on_its_top_rail_and_fall_back_to_16_GT_s",
       swTrainRate = Some(4),
-      refMhz = 104.0,
-      pll8Dcoarse = Some(pll8DcoarseRef104),
-      div4Taps = div4TapsRef104,
       swPllLock = true,
-      pll12Dbias = Some(100),
+      pll12Dbias = Some(136),
       fallbackRate = Some(3),
       logMustContain = Some("pll_lock unlocked: PLL12 on its top rail"),
       linkUpUs = 2400.0,

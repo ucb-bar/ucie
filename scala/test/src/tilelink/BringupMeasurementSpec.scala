@@ -8,11 +8,6 @@ import edu.berkeley.cs.uciedigital.phy.Phy
 /** One line rate as bring-up software sets it with the direct registers:
   * `mainClkSel` `src` (0 PLL8, 1 PLL12, 2 PLL8's X2 clock) divided by `div`
   * (`txClkDiv`: 0 for /1, 1 for /2, 2 for /4), off a shared `refMhz` reference.
-  *
-  * `refMhz` other than 100 is NOT an intended operating point: the 12 GHz PLL's
-  * model runs about 12.36-12.64 GHz at its reset settings, which misses 120 x
-  * 100 MHz, so the PLL12 rates run off 104 MHz (12.48 GHz main clock) as a
-  * workaround until the PLL's range (or its model) is fixed.
   */
 case class BringupRate(src: Int, div: Int, refMhz: Double = 100.0) {
   require(src >= 0 && src <= 2 && div >= 0 && div <= 2)
@@ -44,9 +39,10 @@ case class BringupRate(src: Int, div: Int, refMhz: Double = 100.0) {
   def sweep: Seq[(Int, Int)] =
     if (div == 0) (0 until 64 by 2).map(t => (0, t))
     else {
-      // Finer than an edge is wide with little jitter (the sampler's
-      // aperture, about 6 ps), or a sweep can step over both edges and read
-      // every point clean.
+      // Finer than an edge is wide, or a sweep can step over both edges and
+      // read every point clean. Without jitter a divided rate's edge fails
+      // under 2 ps of delay, so the sweep runs with `sweepJitterPs`, which
+      // spreads it over about +/-7 ps at a sweep point's packets.
       val perCoarse =
         math.ceil(coarseStepPs / (fineStepTaps * BringupRate.tapPs)).toInt
       for (c <- 0 until (2 << div); i <- 0 until perCoarse)
@@ -55,6 +51,12 @@ case class BringupRate(src: Int, div: Int, refMhz: Double = 100.0) {
 
   /** The global delay taps between a divided sweep's points. */
   def fineStepTaps: Int = 4
+
+  /** Random jitter on each channel's data and forwarded clock during the sweep,
+    * in ps rms: the bathtubs' (1.4 at 24 and 32 GT/s, 1.8 below), as silicon
+    * always has some.
+    */
+  def sweepJitterPs: Double = if (div == 0 && src != 0) 1.4 else 1.8
 
   /** The nominal delay of a sweep point, in ps. */
   def delayPs(c: Int, t: Int): Double =
@@ -77,17 +79,16 @@ object BringupRate {
   /** The global delay line's tap in the behavioral model. */
   val tapPs = 1.6
 
-  /** Every rate the clocking gives, once each: 4, 8, 16 GT/s off PLL8, about 6,
-    * 12, 25 GT/s off PLL12 (104 MHz reference, a workaround, see
-    * [[BringupRate]]), and 32 GT/s off PLL8's X2 clock.
+  /** Every rate the clocking gives, once each: 4, 8, 16 GT/s off PLL8, 6, 12,
+    * 24 GT/s off PLL12, and 32 GT/s off PLL8's X2 clock.
     */
   val all: Seq[BringupRate] = Seq(
     BringupRate(0, 2),
     BringupRate(0, 1),
     BringupRate(0, 0),
-    BringupRate(1, 2, 104.0),
-    BringupRate(1, 1, 104.0),
-    BringupRate(1, 0, 104.0),
+    BringupRate(1, 2),
+    BringupRate(1, 1),
+    BringupRate(1, 0),
     BringupRate(2, 0)
   )
 }
@@ -294,12 +295,12 @@ endtask
 /** Each rate the clocking gives, brought up between two dies under PhyTest as
   * bring-up software would: clocks moved onto the PLL with software lock
   * detection and metered, the forwarded clock phase swept both ways at once
-  * with short LFSR runs, each direction's widest clean window found and its TX
-  * phase centred in it (divided by 4, a quarter of a UI in from the window's
-  * start, clear in either half of the divide-by-4 uncertainty), then a manual
-  * pattern and an LFSR run checked clean on every data lane, valid and track
-  * both ways, with the data samples' margin to the pad edges checked by the
-  * bench.
+  * with short LFSR runs under random jitter (`BringupRate.sweepJitterPs`), each
+  * direction's widest clean window found and its TX phase centred in it
+  * (divided by 4, a quarter of a UI in from the window's start, clear in either
+  * half of the divide-by-4 uncertainty), then a manual pattern and an LFSR run
+  * checked clean on every data lane, valid and track both ways, with the data
+  * samples' margin to the pad edges checked by the bench.
   */
 class BringupRateTestDriver(r: BringupRate, val packets: Int = 16)
     extends TwoDieTestDriver {
@@ -335,9 +336,7 @@ begin : bringup_rate
   real meter, want, target;
   string row_a, row_b;
 
-  $$display("== ${r.name}: %0.2f GT/s, UI %0.1f ps, main clock %0.2f GHz off ${r.source} (reference ${r.refMhz} MHz${
-        if (r.refMhz != 100.0) ", a workaround: see BringupRate" else ""
-      })",
+  $$display("== ${r.name}: %0.2f GT/s, UI %0.1f ps, main clock %0.2f GHz off ${r.source} (reference ${r.refMhz} MHz)",
             ${r.gtps}, ${r.uiPs}, ${r.mainGhz});
   // The sweep crosses the data edges on purpose; the bench judges only the
   // centred phase.
@@ -364,7 +363,12 @@ begin : bringup_rate
   end
 
   // The sweep, both directions at once: each die's TX phase moves its
-  // forwarded clock, scored at the partner.
+  // forwarded clock, scored at the partner. Under random jitter, as on
+  // silicon, so each data edge fails over a few points rather than one.
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = ${r.sweepJitterPs};
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = ${r.sweepJitterPs};
+  TwoDieSimTop.harness.channelBtoA.data_rj_ps = ${r.sweepJitterPs};
+  TwoDieSimTop.harness.channelBtoA.clk_rj_ps = ${r.sweepJitterPs};
   for (int p = 0; p < NP; p++) begin
     fork
       dieA.bm_set_phase(pc[p], pt[p]);
@@ -402,6 +406,10 @@ begin : bringup_rate
   pick(start_b, len_b, ca, ta);
   pick(start_a, len_a, cb, tb);
   $$display("  centred: A coarse %0d taps %0d, B coarse %0d taps %0d", ca, ta, cb, tb);
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelBtoA.data_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelBtoA.clk_rj_ps = 0.0;
   fork
     dieA.bm_set_phase(ca, ta);
     dieB.bm_set_phase(cb, tb);
@@ -2521,13 +2529,33 @@ class BringupMeasurementSpec extends AnyFunSpec {
           }${if (told) "" else " (not told)"}\n"
       )
       assert(
-        svSlip == slip,
-        s"$name: the bench placed the odd codes $svSlip main clock periods on, the counts say $slip"
+        svKnown == (if (told) 1 else 0),
+        s"$name: the bench ${
+            if (svKnown == 1) "placed the odd codes" else "kept both placements"
+          }, but the overlaps ${if (told) "tell" else "do not tell"} where they sit"
       )
-      assert(
-        told && svKnown == 1,
-        s"$name: the overlaps did not tell where the odd codes sit"
+      if (told)
+        assert(
+          svSlip == slip,
+          s"$name: the bench placed the odd codes $svSlip main clock periods on, the counts say $slip"
+        )
+      // Not told, the transition falls in no overlap of even and odd codes, so
+      // only the codes of one parity see it. Placing the other parity either
+      // way gives the same eye: fit the walls from the codes that see it,
+      // under both placements, and the bench's centre (taken clear of every
+      // error under both) must be clean under both.
+      val sees = (0 to 1).map(par =>
+        pts.exists(p => g.segment(p._1) % 2 == par && ratio(p) > 0)
       )
+      if (!told)
+        assert(
+          sees.count(identity) == 1,
+          s"$name: no overlap tells where the odd codes sit, yet ${
+              if (sees.forall(identity)) "both even and odd codes see"
+              else "no code sees"
+            } a transition"
+        )
+      def use(p: Pt): Boolean = told || sees(g.segment(p._1) % 2)
       // The overlaps, as computed and as placed, segment pair by pair
       for (
         (label, k) <-
@@ -2545,143 +2573,149 @@ class BringupMeasurementSpec extends AnyFunSpec {
           }
         report.append(s"  overlaps $label: ${rows.mkString("; ")}\n")
       }
-      val (_, placedApart) = apart(pairs(slip))
-      assert(
-        placedApart < 0.3,
-        f"$name: placed, the overlaps still read ${100 * placedApart}%.0f %% apart"
-      )
-      // The axis: the segments in placed order, each overlapping the next
-      val starts = (0 until g.segments)
-        .map(s => (g.code(s), g.posPs(s, 0, slip)))
-        .sortBy(_._2)
-      val overlaps = starts.indices.map { i =>
-        val a = starts(i)._2
-        val b = starts((i + 1) % starts.length)._2
-        a + g.linePs - (if (i + 1 < starts.length) b else b + ui)
+      if (told) {
+        val (_, placedApart) = apart(pairs(slip))
+        assert(
+          placedApart < 0.3,
+          f"$name: placed, the overlaps still read ${100 * placedApart}%.0f %% apart"
+        )
       }
-      val all = pts.map(pos(_, slip)).sorted
-      val gaps =
-        all.zip(all.tail :+ (all.head + ui)).map { case (a, b) => b - a }
-      report.append(
-        s"  axis: ${starts
-            .map { case (c, x) => f"code $c at $x%.1f..${x + g.linePs}%.1f" }
-            .mkString(", ")} ps; " +
-          f"overlaps ${overlaps.min}%.1f..${overlaps.max}%.1f ps, largest gap ${gaps.max}%.2f ps\n"
-      )
-      assert(
-        overlaps.forall(_ >= 8.0) && gaps.max <= tapPs + 0.2,
-        s"$name: the stitched axis is not continuous"
-      )
-
-      // Folded on the UI, with the bench's centre at UI/2
-      val Seq(cc, ct) = decision("centre_decision", name)
-      val yc = pos((cc, ct), slip)
-      def x(p: Pt) = g.fold(pos(p, slip) - yc + ui / 2)
-      def xc(p: Pt) = g.fold(pos(p, 0) - yc + ui / 2)
-      os.write.over(
-        dir / s"bathtub_$name.csv",
-        "code,tap,ps_computed,ps,lane,bits,errors\n" + sweep
-          .sortBy(s => (s._3, x((s._1, s._2))))
-          .map { case (c, t, l, b, e) =>
-            f"$c,$t,${xc((c, t))}%.2f,${x((c, t))}%.2f,$l,$b,$e"
-          }
-          .mkString("\n") + "\n"
-      )
       val centre = mine.filter(pass(_) == 2)
       val centreBits = centre.map(_.bits).sum
       val centreErrs = centre.map(_.errors).sum
-      // Each lane's points, those near the folds also a UI on or back, so
-      // both of a transition's flanks are whole at either end
-      val margin = math.min(40.0, ui / 2)
-      val fits = for (lane <- 0 until 16) yield {
-        val pl = sweep
-          .filter(_._3 == lane)
-          .flatMap { case (c, t, _, b, e) =>
-            val xx = x((c, t))
-            (Seq(xx) ++ (if (xx < margin) Seq(xx + ui) else Nil) ++
-              (if (xx > ui - margin) Seq(xx - ui) else Nil)).map((_, b, e))
-          }
-          .sortBy(_._1)
-        val clean = pl.map(_._3 == 0)
-        val mid = pl.indices.minBy(i => math.abs(pl(i)._1 - ui / 2))
-        assert(clean(mid), s"$name lane $lane: errors at the centre")
-        var a = mid; while (a > 0 && clean(a - 1)) a -= 1
-        var b = mid; while (b < clean.length && clean(b)) b += 1
-        val (lo, hi) = (pl(a)._1, pl(b - 1)._1)
-        def ber(p: (Double, Long, Long)) = p._3.toDouble / math.max(p._2, 1L)
-        val l = pl.filter(p => p._1 < lo && p._1 > lo - ui)
-        val rr = pl.filter(p => p._1 > hi && p._1 < hi + ui)
-        val left =
-          if (l.isEmpty) None
-          else fitWall(l.filter(_._1 > l.maxBy(ber)._1), left = true)
-        val right =
-          if (rr.isEmpty) None
-          else fitWall(rr.filter(_._1 < rr.maxBy(ber)._1), left = false)
-        (lane, left, right)
-      }
-      report.append(
-        s"$name: $centreErrs errors in $centreBits bits at the centre (code $cc taps $ct)\n"
-      )
-      val rows = fits.map { case (lane, l, rr) =>
-        val sep = for (a <- l; b <- rr) yield b.muPs - a.muPs
-        val ew12 =
-          for (a <- l; b <- rr; s <- sep)
-            yield s - (a.sigmaPs + b.sigmaPs) * qinv(1e-12 / rho)
+      for (k <- if (told) Seq(slip) else (0 until g.slips)) {
+        val tag = if (told) "" else s" (odd codes ${placement(k)})"
+        val suffix = if (told) "" else s"_placed$k"
+        // The axis: the segments in placed order, each overlapping the next
+        val starts = (0 until g.segments)
+          .map(s => (g.code(s), g.posPs(s, 0, k)))
+          .sortBy(_._2)
+        val overlaps = starts.indices.map { i =>
+          val a = starts(i)._2
+          val b = starts((i + 1) % starts.length)._2
+          a + g.linePs - (if (i + 1 < starts.length) b else b + ui)
+        }
+        val all = pts.map(pos(_, k)).sorted
+        val gaps =
+          all.zip(all.tail :+ (all.head + ui)).map { case (a, b) => b - a }
         report.append(
-          f"  lane $lane%2d: left ${l
-              .map(w => f"mu ${w.muPs}%.1f sigma ${w.sigmaPs}%.2f (${w.points})")
-              .getOrElse("none")}, " +
-            f"right ${rr.map(w => f"mu ${w.muPs}%.1f sigma ${w.sigmaPs}%.2f (${w.points})").getOrElse("none")}, " +
-            f"walls ${sep.map(x => f"$x%.1f").getOrElse("-")} ps apart, eye at 1e-12 ${ew12
-                .map(x => f"$x%.1f")
-                .getOrElse("-")} ps\n"
+          s"  axis$tag: ${starts
+              .map { case (c, x) => f"code $c at $x%.1f..${x + g.linePs}%.1f" }
+              .mkString(", ")} ps; " +
+            f"overlaps ${overlaps.min}%.1f..${overlaps.max}%.1f ps, largest gap ${gaps.max}%.2f ps\n"
         )
-        f"$lane,${l.map(_.muPs).getOrElse(Double.NaN)}%.3f,${l.map(_.sigmaPs).getOrElse(Double.NaN)}%.3f," +
-          f"${rr.map(_.muPs).getOrElse(Double.NaN)}%.3f,${rr
-              .map(_.sigmaPs)
-              .getOrElse(Double.NaN)}%.3f,${ew12.getOrElse(Double.NaN)}%.3f"
+        assert(
+          overlaps.forall(_ >= 8.0) && gaps.max <= tapPs + 0.2,
+          s"$name$tag: the stitched axis is not continuous"
+        )
+
+        // Folded on the UI, with the bench's centre at UI/2
+        val Seq(cc, ct) = decision("centre_decision", name)
+        val yc = pos((cc, ct), k)
+        def x(p: Pt) = g.fold(pos(p, k) - yc + ui / 2)
+        def xc(p: Pt) = g.fold(pos(p, 0) - yc + ui / 2)
+        os.write.over(
+          dir / s"bathtub_$name$suffix.csv",
+          "code,tap,ps_computed,ps,lane,bits,errors\n" + sweep
+            .sortBy(s => (s._3, x((s._1, s._2))))
+            .map { case (c, t, l, b, e) =>
+              f"$c,$t,${xc((c, t))}%.2f,${x((c, t))}%.2f,$l,$b,$e"
+            }
+            .mkString("\n") + "\n"
+        )
+        // Each lane's points, those near the folds also a UI on or back, so
+        // both of a transition's flanks are whole at either end
+        val margin = math.min(40.0, ui / 2)
+        val fits = for (lane <- 0 until 16) yield {
+          val pl = sweep
+            .filter(s => s._3 == lane && use((s._1, s._2)))
+            .flatMap { case (c, t, _, b, e) =>
+              val xx = x((c, t))
+              (Seq(xx) ++ (if (xx < margin) Seq(xx + ui) else Nil) ++
+                (if (xx > ui - margin) Seq(xx - ui) else Nil)).map((_, b, e))
+            }
+            .sortBy(_._1)
+          val clean = pl.map(_._3 == 0)
+          val mid = pl.indices.minBy(i => math.abs(pl(i)._1 - ui / 2))
+          assert(clean(mid), s"$name$tag lane $lane: errors at the centre")
+          var a = mid; while (a > 0 && clean(a - 1)) a -= 1
+          var b = mid; while (b < clean.length && clean(b)) b += 1
+          val (lo, hi) = (pl(a)._1, pl(b - 1)._1)
+          def ber(p: (Double, Long, Long)) = p._3.toDouble / math.max(p._2, 1L)
+          val l = pl.filter(p => p._1 < lo && p._1 > lo - ui)
+          val rr = pl.filter(p => p._1 > hi && p._1 < hi + ui)
+          val left =
+            if (l.isEmpty) None
+            else fitWall(l.filter(_._1 > l.maxBy(ber)._1), left = true)
+          val right =
+            if (rr.isEmpty) None
+            else fitWall(rr.filter(_._1 < rr.maxBy(ber)._1), left = false)
+          (lane, left, right)
+        }
+        report.append(
+          s"$name$tag: $centreErrs errors in $centreBits bits at the centre (code $cc taps $ct)\n"
+        )
+        val rows = fits.map { case (lane, l, rr) =>
+          val sep = for (a <- l; b <- rr) yield b.muPs - a.muPs
+          val ew12 =
+            for (a <- l; b <- rr; s <- sep)
+              yield s - (a.sigmaPs + b.sigmaPs) * qinv(1e-12 / rho)
+          report.append(
+            f"  lane $lane%2d: left ${l
+                .map(w => f"mu ${w.muPs}%.1f sigma ${w.sigmaPs}%.2f (${w.points})")
+                .getOrElse("none")}, " +
+              f"right ${rr.map(w => f"mu ${w.muPs}%.1f sigma ${w.sigmaPs}%.2f (${w.points})").getOrElse("none")}, " +
+              f"walls ${sep.map(x => f"$x%.1f").getOrElse("-")} ps apart, eye at 1e-12 ${ew12
+                  .map(x => f"$x%.1f")
+                  .getOrElse("-")} ps\n"
+          )
+          f"$lane,${l.map(_.muPs).getOrElse(Double.NaN)}%.3f,${l.map(_.sigmaPs).getOrElse(Double.NaN)}%.3f," +
+            f"${rr.map(_.muPs).getOrElse(Double.NaN)}%.3f,${rr
+                .map(_.sigmaPs)
+                .getOrElse(Double.NaN)}%.3f,${ew12.getOrElse(Double.NaN)}%.3f"
+        }
+        os.write.over(
+          dir / s"fit_$name$suffix.csv",
+          "lane,mu_left,sigma_left,mu_right,sigma_right,eye_1e12\n" + rows
+            .mkString("\n") + "\n"
+        )
+        val sigmas =
+          fits.flatMap { case (_, l, rr) => l.toSeq ++ rr.toSeq }.map(_.sigmaPs)
+        val seps = fits.flatMap { case (_, l, rr) =>
+          for (a <- l; b <- rr) yield b.muPs - a.muPs
+        }
+        val eyes = fits.flatMap { case (_, l, rr) =>
+          for (a <- l; b <- rr)
+            yield b.muPs - a.muPs - (a.sigmaPs + b.sigmaPs) * qinv(1e-12 / rho)
+        }
+        def range(xs: Seq[Double], fmt: String) =
+          if (xs.isEmpty) "none"
+          else s"${fmt.format(xs.min)}..${fmt.format(xs.max)}"
+        report.append(
+          f"  $name$tag: ${sigmas.length} walls fitted, sigma ${range(sigmas, "%.2f")} ps (injected ${j.relPs}%.2f), walls ${range(seps, "%.1f")} ps apart (UI $ui%.2f), eye at 1e-12 ${range(eyes, "%.1f")} ps\n"
+        )
+        println(report.toString)
+        report.clear()
+        assert(
+          sigmas.length == 32,
+          s"$name$tag: only ${sigmas.length} of 32 walls had enough tail points to fit"
+        )
+        assert(
+          sigmas.forall(s => s > 0.75 * j.relPs && s < 1.5 * j.relPs),
+          s"$name$tag: a fitted sigma is outside 0.75..1.5 x the injected ${j.relPs} ps"
+        )
+        assert(
+          seps.forall(s => s > ui - 9.0 && s < ui + 3.0),
+          s"$name$tag: the walls' means are not a UI apart, less the aperture"
+        )
+        assert(
+          centre.nonEmpty && centre.forall(
+            _.bits == centrePackets.toLong * serdesRatio
+          ),
+          s"$name: the centre run was short of its $centrePackets packets"
+        )
+        assert(centreErrs == 0, s"$name: errors at the centre")
       }
-      os.write.over(
-        dir / s"fit_$name.csv",
-        "lane,mu_left,sigma_left,mu_right,sigma_right,eye_1e12\n" + rows
-          .mkString("\n") + "\n"
-      )
-      val sigmas =
-        fits.flatMap { case (_, l, rr) => l.toSeq ++ rr.toSeq }.map(_.sigmaPs)
-      val seps = fits.flatMap { case (_, l, rr) =>
-        for (a <- l; b <- rr) yield b.muPs - a.muPs
-      }
-      val eyes = fits.flatMap { case (_, l, rr) =>
-        for (a <- l; b <- rr)
-          yield b.muPs - a.muPs - (a.sigmaPs + b.sigmaPs) * qinv(1e-12 / rho)
-      }
-      def range(xs: Seq[Double], fmt: String) =
-        if (xs.isEmpty) "none"
-        else s"${fmt.format(xs.min)}..${fmt.format(xs.max)}"
-      report.append(
-        f"  $name: ${sigmas.length} walls fitted, sigma ${range(sigmas, "%.2f")} ps (injected ${j.relPs}%.2f), walls ${range(seps, "%.1f")} ps apart (UI $ui%.2f), eye at 1e-12 ${range(eyes, "%.1f")} ps\n"
-      )
-      println(report.toString)
-      report.clear()
-      assert(
-        sigmas.length == 32,
-        s"$name: only ${sigmas.length} of 32 walls had enough tail points to fit"
-      )
-      assert(
-        sigmas.forall(s => s > 0.75 * j.relPs && s < 1.5 * j.relPs),
-        s"$name: a fitted sigma is outside 0.75..1.5 x the injected ${j.relPs} ps"
-      )
-      assert(
-        seps.forall(s => s > ui - 9.0 && s < ui + 3.0),
-        s"$name: the walls' means are not a UI apart, less the aperture"
-      )
-      assert(
-        centre.nonEmpty && centre.forall(
-          _.bits == centrePackets.toLong * serdesRatio
-        ),
-        s"$name: the centre run was short of its $centrePackets packets"
-      )
-      assert(centreErrs == 0, s"$name: errors at the centre")
     }
   }
 
@@ -2690,7 +2724,7 @@ class BringupMeasurementSpec extends AnyFunSpec {
       (r, j) <- Seq(
         BringupRate(0, 0) -> BathtubJitter(1.8, 1.8),
         BringupRate(2, 0) -> BathtubJitter(1.4, 1.4),
-        BringupRate(1, 0, 104.0) -> BathtubJitter(1.4, 1.4)
+        BringupRate(1, 0) -> BathtubJitter(1.4, 1.4)
       )
     )
       it(
@@ -2710,8 +2744,8 @@ class BringupMeasurementSpec extends AnyFunSpec {
       r <- Seq(
         BringupRate(0, 1),
         BringupRate(0, 2),
-        BringupRate(1, 1, 104.0),
-        BringupRate(1, 2, 104.0)
+        BringupRate(1, 1),
+        BringupRate(1, 2)
       )
     ) {
       val j = BathtubJitter(1.8, 1.8)

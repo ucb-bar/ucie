@@ -773,8 +773,8 @@ begin : gated_align
   dieA.ctrl_full_rate = $fullRate;
   dieB.ctrl_full_rate = $fullRate;
   fork
-    dieA.ctrl_prepare(1'b1);
-    dieB.ctrl_prepare(1'b1);
+    dieA.ctrl_prepare();
+    dieB.ctrl_prepare();
   join
   dieA.ctrl_handover(1'b0);
   dieB.ctrl_handover(1'b0);

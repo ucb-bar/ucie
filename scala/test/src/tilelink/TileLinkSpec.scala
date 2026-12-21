@@ -1145,11 +1145,12 @@ endtask
   /** Clocks off the PLLs, checked against the PLLs themselves.
     *
     * The PLL models are bang-bang loops: each takes microseconds to settle once
-    * enabled (PLL12 25-45 us) and dithers around lock (see `PllSpec`). The tile
-    * ties both lock outputs high, so nothing in the design says when a loop has
-    * settled. So `wait_pll_settle` waits for the loops, and a clock off a PLL
-    * is checked against that PLL's edges counted over the same window, which is
-    * exact whatever rate the PLL settles at.
+    * enabled (PLL12 up to about 55 us, swinging with a period of about 8 us)
+    * and dithers around lock (see `PllSpec`). The tile ties both lock outputs
+    * high, so nothing in the design says when a loop has settled. So
+    * `wait_pll_settle` waits for the loops, and a clock off a PLL is checked
+    * against that PLL's edges counted over the same window, which is exact
+    * whatever rate the PLL settles at.
     */
   lazy val pllRates: String = """
 `ifndef CLOCKING_TILE
@@ -1180,26 +1181,40 @@ task automatic count_rates();
   rate_pll12 = rate_n_pll12;
 endtask
 
-// Waits until each PLL's rate holds within 2 MHz over two 1 us windows. An
-// off PLL counts as settled.
+// Waits until each PLL's rate holds within 2 MHz over ten 1 us windows in a
+// row. Two windows are not enough: settling, PLL12 swings with a period of
+// about 8 us, and two windows near a turn agree. An off PLL counts as
+// settled.
 task automatic wait_pll_settle();
-  integer p8, p12, q8, q12;
-  q8 = -100;
-  q12 = -100;
-  for (int w = 1; w <= 60; w++) begin
+  integer p8, p12, lo8, hi8, lo12, hi12, run;
+  run = 0;
+  for (int w = 1; w <= 150; w++) begin
     rate_n_pll8 = 0;
     rate_n_pll12 = 0;
     #(1.0e6);
     p8 = rate_n_pll8;
     p12 = rate_n_pll12;
-    if (p8 - q8 <= 2 && q8 - p8 <= 2 && p12 - q12 <= 2 && q12 - p12 <= 2) begin
+    if (run > 0) begin
+      if (p8 < lo8) lo8 = p8;
+      if (p8 > hi8) hi8 = p8;
+      if (p12 < lo12) lo12 = p12;
+      if (p12 > hi12) hi12 = p12;
+    end
+    if (run == 0 || hi8 - lo8 > 2 || hi12 - lo12 > 2) begin
+      // A new run starts at this window
+      run = 1;
+      lo8 = p8;
+      hi8 = p8;
+      lo12 = p12;
+      hi12 = p12;
+    end else
+      run = run + 1;
+    if (run >= 10) begin
       $display("PLLs settled within %0d us: PLL8 %0d MHz, PLL12 %0d MHz", w, p8, p12);
       return;
     end
-    q8 = p8;
-    q12 = p12;
   end
-  $fatal(1, "the PLLs were still moving after 60 us: PLL8 %0d MHz, PLL12 %0d MHz", p8, p12);
+  $fatal(1, "the PLLs were still moving after 150 us: PLL8 %0d MHz, PLL12 %0d MHz", p8, p12);
 endtask
 
 // One PLL's mean period over 2000 of its cycles: 0 PLL8, 1 PLL12.
