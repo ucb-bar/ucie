@@ -144,6 +144,28 @@ and a count of legs on, and `VREF` is the reference code. Each tile's
 duty-cycle corrector is the `dcc` model from `scala/resources/vsrc`, which passes the clock unchanged
 and answers the calibration controller on `cmp_q`.
 
+## Checking the SerDes bit order
+
+The permutation test needs only Icarus Verilog (no Chisel build, AMS models,
+or PDK). From the repository root:
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  iverilog -g2012 -s serdes_order_tb -o "$work/serdes_order" \
+    verilog/constants.vams verilog/common/serdes_order_pkg.sv \
+    verif/rtl/serdes_order_tb.sv
+  vvp "$work/serdes_order"
+)
+```
+
+The test checks every position against an explicit 32-UI map and checks a
+dense word. A round-trip test alone would also accept an identity mapping,
+which would not compensate for the tree ordering. This checks the shared
+permutation helper, not the complete TX/RX timing path.
+
 ## Where the sampling point lands
 
 Both ends of the link put a clock distribution network between a lane and its
