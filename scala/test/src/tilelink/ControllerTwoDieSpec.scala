@@ -1714,13 +1714,13 @@ object ControllerTwoDieSpec {
       repairClkPhaseA = Some((0, 59, 1))
     ),
     // The phases `RepairClkSpec`'s host sweep chose for die B 50 ps behind
-    // (A coarse 1, 15 taps; B coarse 0, 15 taps), programmed for the
+    // (A coarse 1, 15 taps; B coarse 0, 18 taps), programmed for the
     // controller's own check.
     TwoDieBringup(
       "train_with_die_B_50_ps_behind_on_the_REPAIRCLK_phases_the_host_sweep_chose",
       dieBPhasePs = 50.0,
       repairClkPhaseA = Some((1, 15, 1)),
-      repairClkPhaseB = Some((0, 15, 1))
+      repairClkPhaseB = Some((0, 18, 1))
     ),
     // A quarter UI puts both dies' P clock samples 7.5 ps from an edge and
     // their track samples 17.5 ps from one. A's track samples move with A's

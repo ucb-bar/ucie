@@ -2237,7 +2237,8 @@ both: arm both before either sends, since the pattern lasts 1.5 µs.
    period in steps finer than a sampler's aperture (0 to 39 taps by 3 on the model's 1.6 ps tap).
    One capture at each point. Then A back on the data phase, and B steps the same way.
 3. A lane is clean at a point with 16 whole iterations in a row. Its failing points mark the
-   partner's edges. Fold each point onto half a UI: (coarse phase mod 2) × half a main clock period,
+   partner's edges: with jitter, a few neighbouring points, some of which can pass by chance, so
+   take their middle. Fold each point onto half a UI: (coarse phase mod 2) × half a main clock period,
    plus taps × the tap, modulo half a UI (62.5 and 125 ps off 8 GHz). A sample's place is known only
    to half a UI, so an edge seen in one half is an edge in both, and the fold also takes out any
    slip. A lane clean at no point is dead, which is what the check is for. One that moves in a sweep
@@ -2267,12 +2268,14 @@ To use the controller's check after all, program each die's chosen point with
 controller in reset. The clock-detect switch moves the TX quadrature clock to the same coarse
 phase, taps and edge select, and the fold covers a slip there. `ControllerTwoDieSpec` trains this
 way on the points `RepairClkSpec` chooses at 50 ps, and REPAIRCLK's samples keep the margins the
-sweep measured (42 to 58 ps).
+sweep measured (41 to 62 ps).
 
 `RepairClkSpec` runs this between two dies, at no offset and with every clock of die B 50 ps behind
-die A's (a channel delay is no substitute: it delays a die's pattern and forwarded clock alike).
-Each lane fails at one to three points of each sweep that moves it. At 50 ps the points chosen (A
-coarse 1, 15 taps; B coarse 0, 15 taps) leave 42 to 58 ps in both halves, within 2 ps of the
+die A's (a channel delay is no substitute: it delays a die's pattern and forwarded clock alike),
+with 1.8 ps rms of random jitter on every lane of both channels during the sweeps. Each lane fails
+at three or four points of each sweep that moves it (without jitter, one or two: the model's 6 ps
+aperture, wider than the step, so no edge falls between points). At 50 ps the points chosen (A
+coarse 1, 15 taps; B coarse 0, 18 taps) leave 41 to 62 ps in both halves, within 2 ps of the
 prediction, and the offset reads 48.9 ps. At no offset the points chosen (coarse 0, 33 taps on both
 dies) leave 55 to 58 ps, and the offset reads 0.8 ps. The test checks that every lane's edge is
 found with clean points around it, the bench's sampling check at the chosen points in both halves,
