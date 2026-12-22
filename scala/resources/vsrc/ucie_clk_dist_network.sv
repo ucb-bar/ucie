@@ -29,12 +29,30 @@ module ucie_clk_dist_network(
     output tileSidebandBypassClk,
     output tileRefClk,
 
+    // The clocking tile's PLL outputs, back into the tile: each PLL's output
+    // to the TX clock generator and both dividers.
+    input pll8Clk,
+    input pll12Clk,
+    output tileTxClkGenPll8Clk,
+    output tileTxClkGenPll12Clk,
+    output tilePhyTestDivPll8Clk,
+    output tilePhyTestDivPll12Clk,
+    output tileSbDivPll8Clk,
+    output tileSbDivPll12Clk,
+    // The clocking tile's own clocks between its macros, sensed only.
+    input txClkGenTxClk,
+    input txClkGenTxClkQ,
+    input txDelayLineVout,
+
     // The tester's observation dividers: the clock into each, and what comes
     // back out of them. `txClkDiv16` and `rxClkDiv16` are the global dividers'
     // outputs, which the TX and RX observation dividers take.
     output txClkQDebugDivClk,
     output txDebugDivClk,
     output rxDebugDivClk,
+    // The TX global divider's output into the digital: the TX word clock, out
+    // of a buffer beside the divider so the divider drives no long wire.
+    output txWordClk,
     input txClkQDiv16,
     input txClkDiv16,
     input txClkDiv256,
@@ -169,8 +187,16 @@ module ucie_clk_dist_network(
     assign tileSidebandBypassClk = sidebandBypassClk;
     assign tileRefClk = refClk;
 
+    assign tileTxClkGenPll8Clk = pll8Clk;
+    assign tileTxClkGenPll12Clk = pll12Clk;
+    assign tilePhyTestDivPll8Clk = pll8Clk;
+    assign tilePhyTestDivPll12Clk = pll12Clk;
+    assign tileSbDivPll8Clk = pll8Clk;
+    assign tileSbDivPll12Clk = pll12Clk;
+
     assign txClkQDebugDivClk = txClkQ;
     assign txDebugDivClk = txClkDiv16;
+    assign txWordClk = txClkDiv16;
     assign rxDebugDivClk = rxClkDiv16;
 
     // The tracker's reference takes the tree's nominal delay, as the

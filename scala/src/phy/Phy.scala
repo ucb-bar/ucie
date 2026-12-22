@@ -596,6 +596,18 @@ class Phy(
   clkTile.io.RefClk := clkDist.io.tileRefClk
   clkDist.io.txClk := clkTile.io.TxClk
   clkDist.io.txClkQ := clkTile.io.TxClkQ
+  // The tile's PLL outputs, through the network and back into the tile.
+  clkDist.io.pll8Clk := clkTile.io.Pll8Clk
+  clkDist.io.pll12Clk := clkTile.io.Pll12Clk
+  clkTile.io.TxClkGenPll8Clk := clkDist.io.tileTxClkGenPll8Clk
+  clkTile.io.TxClkGenPll12Clk := clkDist.io.tileTxClkGenPll12Clk
+  clkTile.io.PhyTestDivPll8Clk := clkDist.io.tilePhyTestDivPll8Clk
+  clkTile.io.PhyTestDivPll12Clk := clkDist.io.tilePhyTestDivPll12Clk
+  clkTile.io.SbDivPll8Clk := clkDist.io.tileSbDivPll8Clk
+  clkTile.io.SbDivPll12Clk := clkDist.io.tileSbDivPll12Clk
+  clkDist.io.txClkGenTxClk := clkTile.io.TxClkGenTxClk
+  clkDist.io.txClkGenTxClkQ := clkTile.io.TxClkGenTxClkQ
+  clkDist.io.txDelayLineVout := clkTile.io.TxDelayLineVout
   // The tester's lanes and observation muxes also take clocks from the
   // network, so nothing else loads its roots.
   io.debug.testTxLaneClk := clkDist.io.testTxLaneClk
@@ -657,7 +669,9 @@ class Phy(
   val txClkDiv = Module(new Divider16Tx)
   txClkDiv.io.CLK_Single := clkDist.io.txClkDivClk
   txClkDiv.io.RESET := rstPin(txDividerRstHi, dividerRaw(0))
-  io.clkRst.txDivClk := (!txClkDiv.io.CLK16.asBool).asClock
+  // Through the network's buffer beside the divider (`txWordClk`), not
+  // straight off the divider's output.
+  io.clkRst.txDivClk := (!clkDist.io.txWordClk.asBool).asClock
   val txRstSync = Module(new RstSync)
   txRstSync.io.rstbAsync := !txDatapathRstReg
   txRstSync.io.clk := io.clkRst.txDivClk

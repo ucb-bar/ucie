@@ -355,12 +355,34 @@ class ClockingTileIO extends Bundle {
   val SbClk = Output(Clock())
   val TxClkQ = Output(Clock())
   val TxClk = Output(Clock())
+
+  /** The tile's clocks between its own macros leave it and come back through
+    * the distribution network, one input per macro pin, so a physical network
+    * can buffer each: each PLL's output to the TX clock generator and both
+    * dividers.
+    */
+  val Pll8Clk = Output(Clock())
+  val Pll12Clk = Output(Clock())
+  val TxClkGenPll8Clk = Input(Clock())
+  val TxClkGenPll12Clk = Input(Clock())
+  val PhyTestDivPll8Clk = Input(Clock())
+  val PhyTestDivPll12Clk = Input(Clock())
+  val SbDivPll8Clk = Input(Clock())
+  val SbDivPll12Clk = Input(Clock())
+
+  /** The tile's own clocks between its macros, out for the network to sense:
+    * the TX clock generator's TxClk and TxClkQ, and the delay line's output.
+    * Nothing in the network drives anything from them.
+    */
+  val TxClkGenTxClk = Output(Clock())
+  val TxClkGenTxClkQ = Output(Clock())
+  val TxDelayLineVout = Output(Clock())
 }
 
 /** The clocking tile behind `ClockingTileIO`. Each PLL feeds the TX clock
-  * generator and both dividers; the analog bypass pin feeds the TX clock
-  * generator only. Controls are translated here into each macro's pins and
-  * codes.
+  * generator and both dividers, through the distribution network; the analog
+  * bypass pin feeds the TX clock generator only. Controls are translated here
+  * into each macro's pins and codes.
   */
 class ClockingTile(implicit includeDefaultModels: Boolean = false)
     extends RawModule {
@@ -408,6 +430,7 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   io.Pll8Lock := true.B
   io.Pll8CodeFull := pll8.io.code_full
   io.Pll8CodeInt := pll8.io.code_int
+  io.Pll8Clk := pll8.io.clk_out
 
   val pll12 = Module(new Pll12g)
   pll12.io.clk_ref := io.RefClk
@@ -415,12 +438,13 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   io.Pll12Lock := true.B
   io.Pll12CodeFull := pll12.io.code_full
   io.Pll12CodeInt := pll12.io.code_int
+  io.Pll12Clk := pll12.io.clk_out
 
   // TX clock generator. The cell's main clock codes run PLL12, PLL8, X2,
   // bypass, so PLL8 and PLL12 trade places.
   val txClkGen = Module(new MainClkSelCore)
-  txClkGen.io.PLLclk_8G := pll8.io.clk_out
-  txClkGen.io.PLLclk_12G := pll12.io.clk_out
+  txClkGen.io.PLLclk_8G := io.TxClkGenPll8Clk
+  txClkGen.io.PLLclk_12G := io.TxClkGenPll12Clk
   txClkGen.io.clk_bypass := io.BypassClk
   val mainDec = Wire(new MainClkSelRawPinsIO)
   mainDec.mainClkSel := Cat(
@@ -460,6 +484,9 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   val txClkGate = Module(new GlobalDelaylineGate)
   txClkGate.io.TxClk := txClkGen.io.TxClk
   txClkGate.io.TxClkQ := txDelayLine.io.Vout
+  io.TxClkGenTxClk := txClkGen.io.TxClk
+  io.TxClkGenTxClkQ := txClkGen.io.TxClkQ
+  io.TxDelayLineVout := txDelayLine.io.Vout
   val gateDec = Wire(new ClkGateRawPinsIO)
   gateDec.clkEn := io.ClkGateEn
   gateDec.clkGateEdgeSel := io.ClkGateEdgeSel
@@ -474,8 +501,8 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
   // PHY test divider. Its ratio codes run /6, /8, /15, /12; the bypass select
   // is the top bit, low for the bypass pin.
   val phyTestDiv = Module(new PhyTestDivCore)
-  phyTestDiv.io.PLLclk_8G := pll8.io.clk_out
-  phyTestDiv.io.PLLclk_12G := pll12.io.clk_out
+  phyTestDiv.io.PLLclk_8G := io.PhyTestDivPll8Clk
+  phyTestDiv.io.PLLclk_12G := io.PhyTestDivPll12Clk
   phyTestDiv.io.clk_bypass := io.DigBypassClk
   val phyTestDec = Wire(new PhyTestDivRawPinsIO)
   // The cells' `PLL_sel` is high for PLL8; the source selects are 0 for PLL8.
@@ -498,8 +525,8 @@ class ClockingTile(implicit includeDefaultModels: Boolean = false)
 
   // TX sideband divider. Its codes run /5, /10, bypass, /15.
   val sbDiv = Module(new SbDivCore)
-  sbDiv.io.PLLclk_8G := pll8.io.clk_out
-  sbDiv.io.PLLclk_12G := pll12.io.clk_out
+  sbDiv.io.PLLclk_8G := io.SbDivPll8Clk
+  sbDiv.io.PLLclk_12G := io.SbDivPll12Clk
   sbDiv.io.clk_bypass := io.SbBypassClk
   val sbDec = Wire(new SbDivRawPinsIO)
   sbDec.PLL_sel := !io.SbClkSrcSel(0)
