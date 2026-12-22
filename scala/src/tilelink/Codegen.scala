@@ -720,13 +720,16 @@ object Codegen {
     * code must hold still for, windows before it gives up, the most a locked
     * loop's integer code may move over those windows, and the code's top rail
     * (its bottom is 0): the loop clamps its integer code to 0..143, though the
-    * register is 8 bits wide. In simulation a window of reads is about 0.6 us;
-    * a loop slewing to lock moves tens of codes a microsecond, and a locked one
-    * dithers over about 5 (PLL8 at 8 GHz), 6 with the model's phase noise on
-    * (PLL12 at 12.48 GHz).
+    * register is 8 bits wide. A locked loop's code dithers over about 5 (PLL8
+    * at 8 GHz; PLL12 at 12 GHz with the model's phase noise on). Settling,
+    * PLL12's code swings 10 to 20 codes with a period of about 8 us, for up to
+    * about 55 us in the model, and passes a short run near each turn. So the
+    * run has to outlast a swing at the quickest reads: 4 ns a read in the
+    * two-die bench, where 48 windows of 32 reads are about 6 us (16 let PLL12
+    * through mid-swing). On a core at about 80 ns a read they are about 120 us.
     */
   val pllLockSamples: Int = 16
-  val pllLockStableWindows: Int = 16
+  val pllLockStableWindows: Int = 48
   val pllLockWindows: Int = 128
   val pllLockDitherCodes: Int = 8
   val pllCodeIntMax: Int = 143
@@ -1463,6 +1466,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("gatePickEndData", BigInt(Codegen.gatePickEndData)),
         ("gatePickEndRace", BigInt(Codegen.gatePickEndRace)),
         ("trainPackets", BigInt(Codegen.trainPackets)),
+        ("alignRxPackets", BigInt(Codegen.alignRxPackets)),
         ("trainSlipRatio", BigInt(Codegen.trainSlipRatio)),
         ("clkUngateSrcPllLock", ClkUngateSrc.pllLock.litValue),
         ("clkUngateSrcMmio", ClkUngateSrc.mmio.litValue),
@@ -4123,19 +4127,57 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
 
   /** Aligns every RX lane's word boundary with the far TX's words (see
     * `PhyRegsIO.rxUiDelay`), for logic that takes the deserializers' words as
-    * they come; the UCIe controller's aligner frames on valid by itself (the
-    * two-die scenario without this passes). PhyTest sends a short LFSR run; its
-    * RX frames on valid and reports where in its word the run started
+    * they come. Neither PhyTest (which frames on valid) nor the UCIe controller
+    * (whose aligner finds the boundary on every burst) needs it, so the
+    * `setup_ucie_digital*` bring-ups don't run it. PhyTest sends a short LFSR
+    * run; its RX frames on valid and reports where in its word the run started
     * (`rxFrameOffset`). Each lane's `rxUiDelay` is set to the rest of that
     * word, which puts the run's start at UI 0 of the next. The far TX must send
-    * the same (in loopback, this die's own TX). Leaves PhyTest owning the
-    * mainband, and every delay at 0 if the RX framed nothing. Remove
-    * lane-to-lane skew after this.
+    * the same at the same time, so this is for loopback, where it is this die's
+    * own TX. Between two dies `run_lfsr` on both races (each resets its RX
+    * whenever it gets there), so measure one direction at a time instead: the
+    * bring-up guide's section 8.4. Leaves PhyTest owning the mainband, and
+    * every delay at 0 if the RX framed nothing. Remove lane-to-lane skew after
+    * this.
     *
     * The boundary holds until the next RX divider reset, or a gated clock gap
     * whose edge count is not a whole word, so call this after both.
     */
   def formatAlignRxWordsFn(): String = {
+    val body = new StringBuilder
+    body.append(f.formatFnCall("align_rx_words_setup"))
+    body.append(
+      f.formatFnCall(
+        "run_lfsr",
+        args = Seq(f.formatConstantRef("alignRxPackets"))
+      )
+    )
+    body.append(f.formatFnCall("align_rx_words_apply"))
+    f.formatFn("align_rx_words", body.toString)
+  }
+
+  /** Every RX lane's `rxUiDelay` write in `align_rx_words_setup` and
+    * `align_rx_words_apply`.
+    */
+  private def formatWriteRxUiDelays(value: String): String = f.formatForLoop(
+    "lane",
+    Phy.numRxDataLanes(params.numLanes),
+    f.formatWriteReg(
+      "regDrv",
+      s"${f.formatConstantRef("rxUiDelay")} + lane * ${f.formatConstantRef("rxUiDelayWidth")}",
+      value
+    )
+  )
+
+  /** `align_rx_words`' first part, on its own for two dies: PhyTest on the
+    * mainband with the default clock and valid waveforms, every `rxUiDelay` at
+    * 0 and the LFSRs seeded. Between two dies, run it on both, then one
+    * direction at a time: `rx_arm_lfsr(alignRxPackets)` on the receiving die,
+    * `tx_send_lfsr` with the same count on the sending one, `rx_wait_packets`
+    * and `align_rx_words_apply` on the receiving one (the bring-up guide's
+    * section 8.4). Each die's RX is then reset only while neither sends.
+    */
+  def formatAlignRxWordsSetupFn(): String = {
     val body = new StringBuilder
     body.append(
       formatWriteNamedReg(
@@ -4160,24 +4202,17 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     body.append(
       formatWriteNamedReg("rxValid", f.formatConstantRef("defaultValid"))
     )
-    def writeDelay(value: String) = f.formatForLoop(
-      "lane",
-      Phy.numRxDataLanes(params.numLanes),
-      f.formatWriteReg(
-        "regDrv",
-        s"${f.formatConstantRef("rxUiDelay")} + lane * ${f.formatConstantRef("rxUiDelayWidth")}",
-        value
-      )
-    )
     // Measured on the deserializers' own boundary.
-    body.append(writeDelay(f.formatLong(0)))
+    body.append(formatWriteRxUiDelays(f.formatLong(0)))
     body.append(f.formatFnCall("seed_lfsrs"))
-    body.append(
-      f.formatFnCall(
-        "run_lfsr",
-        args = Seq(f.formatLong(Codegen.alignRxPackets.toLong))
-      )
-    )
+    f.formatFn("align_rx_words_setup", body.toString)
+  }
+
+  /** `align_rx_words`' last part: once the RX has received the far TX's run,
+    * sets every `rxUiDelay` from where its first packet started
+    * (`rxFrameOffset`). If it received nothing, says so and leaves them at 0.
+    */
+  def formatAlignRxWordsApplyFn(): String = {
     // Both declared up front: SystemVerilog takes no declaration after a
     // statement in a block.
     val apply = new StringBuilder
@@ -4210,11 +4245,12 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     apply.append(
       f.formatIfStmt(
         "received != 0",
-        writeDelay(s"(${Phy.SerdesRatio} - offset) % ${Phy.SerdesRatio}")
+        formatWriteRxUiDelays(
+          s"(${Phy.SerdesRatio} - offset) % ${Phy.SerdesRatio}"
+        )
       )
     )
-    body.append(f.formatBlock(apply.toString))
-    f.formatFn("align_rx_words", body.toString)
+    f.formatFn("align_rx_words_apply", f.formatBlock(apply.toString))
   }
 
   /** Strobe mode in ACTIVE between two dies of this design, an option to call
@@ -4325,6 +4361,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * `ucieDigital` through `controllerSel`. Unlike `setup_ucie`, it skips the
     * PhyTest-only settings (manual clock/valid patterns, debug bumps,
     * `reset_fsms`), which the digital controller neither reads nor is reset by.
+    * It runs no PhyTest exchange with the partner, so the two dies' software
+    * need not be in step: each die can start it at any time.
     *
     * Returns only after DVSEC `LinkStatus` reports link-up, so the caller can
     * use the link at once. `setup_ucie` gives PhyTest callers the same
@@ -4429,10 +4467,12 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       )
     }
 
-    // The controller's aligner finds the word boundary by itself; this lines
-    // the deserializers up with the far TX's words anyway, while PhyTest still
-    // has the lanes.
-    body.append(f.formatFnCall("align_rx_words"))
+    // No `align_rx_words`: the controller's aligner finds the word boundary
+    // on every burst by itself, and the PhyTest exchange it runs needs the
+    // partner sending at the same moment. Two chips' software is never in
+    // step, so a die could reset its RX in the middle of the partner's run.
+    // Every `rxUiDelay` stays as the caller left it (0 out of reset), so
+    // whole-UI deskew set beforehand is kept.
 
     // PhyTest's postamble, for PhyTest runs after the hand-over. The
     // controller makes its own forwarded clock and does not read it. Out of
@@ -5923,6 +5963,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatPllLockUngateFn())
     sb.append(formatSetMainClkLockedFn())
     sb.append(formatAbandonRateChangeFn())
+    sb.append(formatAlignRxWordsSetupFn())
+    sb.append(formatAlignRxWordsApplyFn())
     sb.append(formatAlignRxWordsFn())
     sb.append(formatWriteTxDataChunkFn())
     sb.append(formatManualSimpleLoopbackFn())
@@ -6027,8 +6069,8 @@ object GenUcieHeader {
     sb.append("\n")
     sb.append(cg.formatSetupUcieFn())
     sb.append("\n")
-    // In C a function has to come before its callers: `setup_ucie_digital`
-    // calls `align_rx_words`, which runs PhyTest through the two before it.
+    // In C a function has to come before its callers: `align_rx_words` runs
+    // PhyTest through the two below.
     sb.append(cg.formatSeedLfsrsFn())
     sb.append("\n")
     sb.append(cg.formatRunLfsrFn())
@@ -6067,6 +6109,8 @@ object GenUcieHeader {
     sb.append(cg.formatSetMainClkLockedFn())
     sb.append(cg.formatAbandonRateChangeFn())
     sb.append("\n")
+    sb.append(cg.formatAlignRxWordsSetupFn())
+    sb.append(cg.formatAlignRxWordsApplyFn())
     sb.append(cg.formatAlignRxWordsFn())
     sb.append("\n")
     sb.append(cg.formatSetStrobeInActiveFn())

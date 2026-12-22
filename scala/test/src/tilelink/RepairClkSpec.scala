@@ -1147,17 +1147,19 @@ endtask
   *      steps its TX quadrature clock over a whole UI (`repairclk_phase`:
   *      coarse phases 0 and 2, then 1 and 3, the global delay through a coarse
   *      step at each, finer than a sampler's aperture), die B on the data
-  *      phase. At each point both dies capture: `repairclk_arm`, then
-  *      `repairclk_send`, then `repairclk_report`. Then die B steps, die A on
-  *      the data phase. 3. A lane is clean with 16 whole iterations in a row.
-  *      Its failing points mark its partner's edges. Divided by 4 a sample's
-  *      place is known only to half a UI, so each point's delay is taken modulo
-  *      half a UI. 4. Each die's track samples move with its own phase, and
-  *      both dies' P clock samples with the difference between the two phases.
-  *      The pair of swept points furthest from all four edges is chosen. 5.
-  *      Half the sum of the two P clock edges seen in A's sweep, less B's
-  *      phase, is B's clock offset behind A, modulo half a UI when both edges
-  *      were seen at coarse phases of one parity (a quarter UI otherwise).
+  *      phase, both channels under random jitter (`RepairClkSweep.jitterPs`),
+  *      since silicon has some. At each point both dies capture:
+  *      `repairclk_arm`, then `repairclk_send`, then `repairclk_report`. Then
+  *      die B steps, die A on the data phase. 3. A lane is clean with 16 whole
+  *      iterations in a row. Its failing points mark its partner's edges.
+  *      Divided by 4 a sample's place is known only to half a UI, so each
+  *      point's delay is taken modulo half a UI. 4. Each die's track samples
+  *      move with its own phase, and both dies' P clock samples with the
+  *      difference between the two phases. The pair of swept points furthest
+  *      from all four edges is chosen. 5. Half the sum of the two P clock edges
+  *      seen in A's sweep, less B's phase, is B's clock offset behind A, modulo
+  *      half a UI when both edges were seen at coarse phases of one parity (a
+  *      quarter UI otherwise).
   *
   * The bench checks: every lane's edge found in each sweep that moves it, with
   * clean points around it; both sweeps agree on the P clock edges; at the
@@ -1213,10 +1215,22 @@ object RepairClkSweep {
   def unfoldedPs(c: Int, t: Int): Double =
     (c * coarsePs + t * BringupRate.tapPs) % uiPs
 
-  /** The most a lane's failing points may lie from their middle: half the 6 ps
-    * aperture and a sweep step.
+  /** Random jitter on every lane of both channels during the sweeps, rms in ps:
+    * the bathtubs' figure at 4 GT/s (`BringupRate.sweepJitterPs`), a test
+    * stimulus rather than a prediction for silicon. Without it each edge fails
+    * over the model's 6 ps aperture alone, one or two points of the sweep
+    * (three or four at 1-tap steps); with it, three or four, and a point near
+    * an edge passes or fails by chance, as on silicon. The bench's sampling
+    * check at the chosen phases runs without it.
     */
-  val spreadMaxPs: Double = 8.0
+  val jitterPs: Double = 1.8
+
+  /** The most a lane's failing points may lie from their middle: half the 6 ps
+    * aperture, a sweep step, and three standard deviations of the two dies'
+    * relative jitter.
+    */
+  val spreadMaxPs: Double =
+    3.0 + 3 * BringupRate.tapPs + 3 * math.sqrt(2) * jitterPs
 
   /** How closely the two sweeps must agree on each P clock edge, the sampling
     * check's margins match the ones predicted, and the offset read match the
@@ -1474,10 +1488,18 @@ begin : repairclk_sweep
     dieA.repairclk_setup();
     dieB.repairclk_setup();
   join
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = $jitterPs;
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = $jitterPs;
+  TwoDieSimTop.harness.channelBtoA.data_rj_ps = $jitterPs;
+  TwoDieSimTop.harness.channelBtoA.clk_rj_ps = $jitterPs;
   $$display("== Die A steps its phase");
   sweep(0);
   $$display("== Die B steps its phase");
   sweep(1);
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelBtoA.data_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelBtoA.clk_rj_ps = 0.0;
   analyse(ka, kb);
   err = cdist(offset_read - $offsetPs, offset_period);
   if (err > $offsetTolPs)
