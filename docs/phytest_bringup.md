@@ -1883,8 +1883,9 @@ their pins are checked with the rest.
     models follow the circuit stage by stage, so their word handoff timing and latency match the
     circuit's (item 17). The channels have no jitter unless a bench adds it, and without it a data
     edge at the divided rates fails over under 2 ps of delay, finer than any sweep's step.
-    `BringupMeasurementSpec` sweeps under the bathtubs' random jitter (1.8 ps rms a channel, 1.4 at
-    24 and 32 GT/s), as silicon always has, so each edge fails over a few points.
+    `BringupMeasurementSpec` and `RepairClkSpec`'s host sweeps run under the bathtubs' random jitter
+    (1.8 ps rms a channel, 1.4 at 24 and 32 GT/s; a test stimulus, since silicon always has some,
+    not a prediction of how much), so each edge fails over a few points.
 16. **RX word alignment is measured with PhyTest, one direction at a time.** `align_rx_words`
     needs the partner's TX sending PhyTest's LFSR run while it measures, so between two dies it is
     done a direction at a time from software that reaches both (section 8.4). The UCIe controller
@@ -2272,7 +2273,8 @@ sweep measured (41 to 62 ps).
 
 `RepairClkSpec` runs this between two dies, at no offset and with every clock of die B 50 ps behind
 die A's (a channel delay is no substitute: it delays a die's pattern and forwarded clock alike),
-with 1.8 ps rms of random jitter on every lane of both channels during the sweeps. Each lane fails
+with 1.8 ps rms of random jitter on every lane of both channels during the sweeps (the bathtubs'
+figure, a test stimulus, not a prediction for silicon). Each lane fails
 at three or four points of each sweep that moves it (without jitter, one or two: the model's 6 ps
 aperture, wider than the step, so no edge falls between points). At 50 ps the points chosen (A
 coarse 1, 15 taps; B coarse 0, 18 taps) leave 41 to 62 ps in both halves, within 2 ps of the

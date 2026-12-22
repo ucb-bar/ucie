@@ -1148,18 +1148,18 @@ endtask
   *      coarse phases 0 and 2, then 1 and 3, the global delay through a coarse
   *      step at each, finer than a sampler's aperture), die B on the data
   *      phase, both channels under random jitter (`RepairClkSweep.jitterPs`),
-  *      as silicon's are. At each point both dies capture: `repairclk_arm`,
-  *      then `repairclk_send`, then `repairclk_report`. Then die B steps, die A
-  *      on the data phase. 3. A lane is clean with 16 whole iterations in a
-  *      row. Its failing points mark its partner's edges. Divided by 4 a
-  *      sample's place is known only to half a UI, so each point's delay is
-  *      taken modulo half a UI. 4. Each die's track samples move with its own
-  *      phase, and both dies' P clock samples with the difference between the
-  *      two phases. The pair of swept points furthest from all four edges is
-  *      chosen. 5. Half the sum of the two P clock edges seen in A's sweep,
-  *      less B's phase, is B's clock offset behind A, modulo half a UI when
-  *      both edges were seen at coarse phases of one parity (a quarter UI
-  *      otherwise).
+  *      since silicon has some. At each point both dies capture:
+  *      `repairclk_arm`, then `repairclk_send`, then `repairclk_report`. Then
+  *      die B steps, die A on the data phase. 3. A lane is clean with 16 whole
+  *      iterations in a row. Its failing points mark its partner's edges.
+  *      Divided by 4 a sample's place is known only to half a UI, so each
+  *      point's delay is taken modulo half a UI. 4. Each die's track samples
+  *      move with its own phase, and both dies' P clock samples with the
+  *      difference between the two phases. The pair of swept points furthest
+  *      from all four edges is chosen. 5. Half the sum of the two P clock edges
+  *      seen in A's sweep, less B's phase, is B's clock offset behind A, modulo
+  *      half a UI when both edges were seen at coarse phases of one parity (a
+  *      quarter UI otherwise).
   *
   * The bench checks: every lane's edge found in each sweep that moves it, with
   * clean points around it; both sweeps agree on the P clock edges; at the
@@ -1216,11 +1216,12 @@ object RepairClkSweep {
     (c * coarsePs + t * BringupRate.tapPs) % uiPs
 
   /** Random jitter on every lane of both channels during the sweeps, rms in ps:
-    * the bathtubs' figure at 4 GT/s (`BringupRate.sweepJitterPs`). Without it
-    * each edge fails over the model's 6 ps aperture alone, one or two points of
-    * the sweep (three or four at 1-tap steps); with it, three or four, as on
-    * silicon, where a point near an edge passes or fails by chance. The bench's
-    * sampling check at the chosen phases runs without it.
+    * the bathtubs' figure at 4 GT/s (`BringupRate.sweepJitterPs`), a test
+    * stimulus rather than a prediction for silicon. Without it each edge fails
+    * over the model's 6 ps aperture alone, one or two points of the sweep
+    * (three or four at 1-tap steps); with it, three or four, and a point near
+    * an edge passes or fails by chance, as on silicon. The bench's sampling
+    * check at the chosen phases runs without it.
     */
   val jitterPs: Double = 1.8
 
