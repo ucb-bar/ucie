@@ -118,6 +118,20 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   val refClk = Input(Clock())
   val tileSidebandBypassClk = Output(Clock())
   val tileRefClk = Output(Clock())
+  // The clocking tile's PLL outputs, through the network so it can buffer
+  // each: each PLL's output to the TX clock generator and both dividers.
+  val pll8Clk = Input(Clock())
+  val pll12Clk = Input(Clock())
+  val tileTxClkGenPll8Clk = Output(Clock())
+  val tileTxClkGenPll12Clk = Output(Clock())
+  val tilePhyTestDivPll8Clk = Output(Clock())
+  val tilePhyTestDivPll12Clk = Output(Clock())
+  val tileSbDivPll8Clk = Output(Clock())
+  val tileSbDivPll12Clk = Output(Clock())
+  // The tile's own clocks between its macros, which the network only senses.
+  val txClkGenTxClk = Input(Clock())
+  val txClkGenTxClkQ = Input(Clock())
+  val txDelayLineVout = Input(Clock())
 
   // The tester's observation dividers, which sit outside the network: the
   // quadrature TX clock into the one that divides it by 16, and each global
@@ -126,6 +140,9 @@ class ClkDistNetworkIO(numLanes: Int = 16) extends Bundle {
   val txClkQDebugDivClk = Output(Clock())
   val txDebugDivClk = Output(Clock())
   val rxDebugDivClk = Output(Clock())
+  // The TX global divider's output on into the digital, the TX word clock:
+  // buffered beside the divider, so the divider drives no long wire.
+  val txWordClk = Output(Clock())
   // What comes back out of them.
   val txClkQDiv16 = Input(Clock())
   val txClkDiv16 = Input(Clock())
@@ -196,9 +213,21 @@ class ClkDistNetwork(layout: ClkDistLayout = ClkDistLayout.Behavioral)(implicit
   verilogBlackBox.io.refClk := io.refClk
   io.tileSidebandBypassClk := verilogBlackBox.io.tileSidebandBypassClk
   io.tileRefClk := verilogBlackBox.io.tileRefClk
+  verilogBlackBox.io.pll8Clk := io.pll8Clk
+  verilogBlackBox.io.pll12Clk := io.pll12Clk
+  io.tileTxClkGenPll8Clk := verilogBlackBox.io.tileTxClkGenPll8Clk
+  io.tileTxClkGenPll12Clk := verilogBlackBox.io.tileTxClkGenPll12Clk
+  io.tilePhyTestDivPll8Clk := verilogBlackBox.io.tilePhyTestDivPll8Clk
+  io.tilePhyTestDivPll12Clk := verilogBlackBox.io.tilePhyTestDivPll12Clk
+  io.tileSbDivPll8Clk := verilogBlackBox.io.tileSbDivPll8Clk
+  io.tileSbDivPll12Clk := verilogBlackBox.io.tileSbDivPll12Clk
+  verilogBlackBox.io.txClkGenTxClk := io.txClkGenTxClk
+  verilogBlackBox.io.txClkGenTxClkQ := io.txClkGenTxClkQ
+  verilogBlackBox.io.txDelayLineVout := io.txDelayLineVout
 
   io.txClkQDebugDivClk := verilogBlackBox.io.txClkQDebugDivClk
   io.txDebugDivClk := verilogBlackBox.io.txDebugDivClk
+  io.txWordClk := verilogBlackBox.io.txWordClk
   io.rxDebugDivClk := verilogBlackBox.io.rxDebugDivClk
   verilogBlackBox.io.txClkQDiv16 := io.txClkQDiv16
   verilogBlackBox.io.txClkDiv16 := io.txClkDiv16
@@ -262,10 +291,22 @@ class VerilogClkDistNetwork(layout: ClkDistLayout)(implicit
     val refClk = Input(Clock())
     val tileSidebandBypassClk = Output(Clock())
     val tileRefClk = Output(Clock())
+    val pll8Clk = Input(Clock())
+    val pll12Clk = Input(Clock())
+    val tileTxClkGenPll8Clk = Output(Clock())
+    val tileTxClkGenPll12Clk = Output(Clock())
+    val tilePhyTestDivPll8Clk = Output(Clock())
+    val tilePhyTestDivPll12Clk = Output(Clock())
+    val tileSbDivPll8Clk = Output(Clock())
+    val tileSbDivPll12Clk = Output(Clock())
+    val txClkGenTxClk = Input(Clock())
+    val txClkGenTxClkQ = Input(Clock())
+    val txDelayLineVout = Input(Clock())
 
     val txClkQDebugDivClk = Output(Clock())
     val txDebugDivClk = Output(Clock())
     val rxDebugDivClk = Output(Clock())
+    val txWordClk = Output(Clock())
     val txClkQDiv16 = Input(Clock())
     val txClkDiv16 = Input(Clock())
     val txClkDiv256 = Input(Clock())

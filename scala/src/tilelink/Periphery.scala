@@ -96,7 +96,8 @@ class UcieChipletLink(
   val control_manager_node: Option[TLRegisterNode] = None
   val clock_node: Option[ClockNode] = ucieTL.map(_.digitalClockNode)
   val top_IO: BundleBridgeSource[ChipletIO] = BundleBridgeSource(() =>
-    if (params.phy) new UcieBumpsIO(params.numLanes, params.hasTxDebugLane)
+    if (params.phy)
+      new UcieBumpsIO(params.numLanes, params.hasTxDebugLane, params.hasZqCal)
     else new UciePacketIO(ucieNoPhy.get.protocol.frameBits)
   )
 

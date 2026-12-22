@@ -317,6 +317,13 @@ moves to the negotiated rate's entry. `setup_ucie_digital_at_rate(rate)` does bo
 `setup_ucie_digital` leaves both at reset, so with `freqSelAutoEn` = 0 the link runs at whatever
 rate the clocks were set to by hand while the controller believes it runs at 4 GT/s.
 
+An entry also holds an RX termination code, `rxTermCode` (6 bits at `UCIE_RATE_CFG_RX_TERM_CODE_LSB`,
+above every other field): the legs the UCIe controller gives a lane it terminates at that rate, with
+`UCIE_RX_TERM_FROM_RATE_TABLE` = 1 (section 6.10). It is not clocking: no apply compares or moves
+it, so writing it never starts one, with or without `freqSelAutoEn`. `set_rate_cfg` and
+`set_rate_cfg_with_phase` write the whole entry with a code of 0; `zq_apply` fills the code of every
+entry and keeps the rest.
+
 **Divided by 4, the forwarded clock's phase is known only to half a UI.** The main clock dividers
 that make TxClk and TxClkQ have no reset, so TxClkQ's lead is the requested phase give or take
 whole main clock periods (`set_tx_phase` in `Codegen.scala`). At ÷1 and ÷2 a main clock period is a
@@ -360,6 +367,8 @@ reset, because only they can corrupt state that outlives one word:
 | `UCIE_REPAIR_CLK_BYPASS` | Only with `UCIE_CONTROLLER_RST` = 1. Read by MBINIT.REPAIRCLK. |
 | `UCIE_REPAIR_CLK_PHASE` | Only with `UCIE_CONTROLLER_RST` = 1. The clock-detect switch copies it at each entry. |
 | `UCIE_RX_TERM_FROM_PHY_TEST`, `UCIE_TX_EQ_FROM_PHY_TEST`, `UCIE_RX_TERM_AT_RATE` | Any time. They reach analog pins only. |
+| `UCIE_RX_TERM_FROM_RATE_TABLE`, a rate table entry's `rxTermCode` | Any time. They reach analog pins only, from flops on the chip clock. The code follows the rate only once `freqSel` has held still for 3 chip cycles. |
+| `UCIE_ZQ_*` | Any time. The ZQ calibration controller runs on the chip clock with them, and synchronizes `start` and the macro's comparators itself (section 6.10). |
 | `UCIE_CLK_PHASE_FROM_TABLE` | Any time. Set under the table, the entry's phase is applied under the gate. |
 
 PhyTest's own settings (modes, seeds, thresholds, counts) are on the PHY test clock with PhyTest,
@@ -649,12 +658,30 @@ reaches the clocking tile only at an apply (section 1.4).
 | `UCIE_RX_CLK_DETECT_STATUS` | `0x101C0` | 7 | RO | The controller's REPAIRCLK clock-detect switch: bit 0 its request, bit 1 the RX gate shut for it, bit 2 the RX clock on this die's TX clock for it, bit 3 the acknowledge, bit 4 the RX dividers held for it, bit 5 the TX gate shut for it, bit 6 the TX quadrature clock on REPAIRCLK's phase (section 8.5). | 12 |
 | `UCIE_CLK_PHASE_FROM_TABLE` | `0x101C8` | 1 | 0 | 1: with `freqSelAutoEn`, each rate table entry's phase applies with its rate (section 1.4). 0: the table moves only the rate. | 2 |
 | `UCIE_REPAIR_CLK_PHASE` | `0x101D0` | 12 | 0x080 | MBINIT.REPAIRCLK's own TX quadrature clock phase, for the clock-detect switch: bit 0 gate edge select, bits 7:1 global delay taps (0–64), bits 10:8 coarse phase, bit 11 enable (`set_repair_clk_phase`; section 8.5). The switch copies it at each entry. | 12 |
+| `UCIE_RX_TERM_FROM_RATE_TABLE` | `0x101D8` | 1 | 0 | 1: a lane the UCIe controller terminates takes the rate table entry's `rxTermCode` for the negotiated rate instead of every leg (section 6.10). | 12 |
 
 Leave the rest at reset under PhyTest:
 - `UCIE_CLK_CFG_GATE_PHY_TEST`, `_GATE_SB` = 1: an apply gates that clock across a source change.
 - `UCIE_CLK_MANUAL_EN` = 0. 1 drives each output from its own register, with no sequencing.
 - `UCIE_FREQ_SEL_AUTO_EN` = 0. 1 makes TX clocking follow the `UCIE_RATE_CFG` rate table at each
   rate link training negotiates.
+
+**ZQ calibration registers** (`UcieClkRegs`, chip clock, section 6.10). These always respond. On a
+link built without the ZQ calibration (`hasZqCal`) they read 0 and drop writes.
+
+| Register | Offset | Bits | Reset | What it does | Step |
+|---|---|---|---|---|---|
+| `UCIE_ZQ_CAL_START` | `0x10500` | 1 | 0 | A rising edge starts a calibration. Write 1, then 0 once done (`zq_calibrate`). | 4 |
+| `UCIE_ZQ_CAL_DONE` | `0x10508` | 1 | RO | The calibration finished. Holds until the next start. | 4 |
+| `UCIE_ZQ_CAL_SAT` | `0x10510` | 3 | RO | Per step, bit 0 termination, 1 pull-up, 2 pull-down: the search ended at a code limit. | 4 |
+| `UCIE_ZQ_CAL_RES_ON_CODE` | `0x10518` | 6 | RO | Termination code, as `resOn` takes it. | 4 |
+| `UCIE_ZQ_CAL_ENP_CODE`, `_ENN_CODE` | `0x10520`, `0x10528` | 9 | RO | Pull-up and pull-down segments, as `ENP` and `ENN` take them. | 4 |
+| `UCIE_ZQ_CAL_STEP_EN` | `0x10530` | 3 | RO | The step running, bits as `_SAT`. | 4 |
+| `UCIE_ZQ_MANUAL_EN` | `0x10538` | 1 | 0 | 1: the controller's search held idle, and the macro driven from the fields below. | 4 |
+| `UCIE_ZQ_MANUAL_CLK`, `_SWAP` | `0x10540`, `0x10548` | 1 | 0 | Comparator strobe (they decide as it rises); comparator inputs exchanged. | 4 |
+| `UCIE_ZQ_MANUAL_RES_ON_PAD`, `_RES_ON_INT` | `0x10550`, `0x10558` | 6 | 0 | Termination replica on the ZQ pad; termination copy loading the pull-up replica. | 4 |
+| `UCIE_ZQ_MANUAL_ENP`, `_ENN` | `0x10560`, `0x10568` | 9 | 0 | Pull-up replica; pull-down replica on the ZQ pad. | 4 |
+| `UCIE_ZQ_CMP_OUT` | `0x10570` | 3 | RO | The comparators, bits as `_SAT`, through the controller's synchronizer, not corrected for `_SWAP`. | 4 |
 
 **PhyTest, lane and debug registers** (`UcieTLRegs`, PHY test clock). These respond only with
 `UCIE_RST` = 0 and the PHY test clock running.
@@ -1363,7 +1390,7 @@ rate table. A register each hands them back:
 
 | Setting | The controller's way (register = 0) | PhyTest's way (register = 1) |
 |---|---|---|
-| Rx termination, every lane, the clock lanes too | Every leg on at a rate whose bit is set in `UCIE_RX_TERM_AT_RATE` (and PHY Control's Rx Terminated Control is set), every leg off at the others. It follows the negotiated rate, and Rx Termination Status (PHY Status bit 3) reports it. `VREF` doesn't follow it: `setup_ucie_digital*` leaves `UCIE_RX_VREF_TERMINATED`, right while every rate is terminated, as out of reset. A table that leaves the operating rate unterminated needs `set_rx_vref(l, UCIE_RX_VREF_UNTERMINATED)` to match. | `UCIE_RX_TERM_FROM_PHY_TEST`: each lane's `rxctl_N_resOn` at every rate, legs and all. Rx Termination Status then shows only what the controller would have set. |
+| Rx termination, every lane, the clock lanes too | Every leg on at a rate whose bit is set in `UCIE_RX_TERM_AT_RATE` (and PHY Control's Rx Terminated Control is set), every leg off at the others. With `UCIE_RX_TERM_FROM_RATE_TABLE` = 1, the rate table entry's `rxTermCode` instead of every leg (section 6.10). It follows the negotiated rate, and Rx Termination Status (PHY Status bit 3) reports it. `VREF` doesn't follow it: `setup_ucie_digital*` leaves `UCIE_RX_VREF_TERMINATED`, right while every rate is terminated, as out of reset. A table that leaves the operating rate unterminated needs `set_rx_vref(l, UCIE_RX_VREF_UNTERMINATED)` to match. | `UCIE_RX_TERM_FROM_PHY_TEST`: each lane's `rxctl_N_resOn` at every rate, legs and all. Rx Termination Status then shows only what the controller would have set. |
 | Tx EQ, enabled lanes | EQ segments only with PHY Control's Tx Eq Enable (bit 4), off otherwise. | `UCIE_TX_EQ_FROM_PHY_TEST`: each lane's EQ segments as `txctl_N_tile` has them. |
 | Forwarded clock phase under the rate table | The direct phase registers; the table moves only the rate (section 1.4). | `UCIE_CLK_PHASE_FROM_TABLE` = 1 has the controller's table set it instead: each entry's phase, with its rate. |
 
@@ -1685,6 +1712,9 @@ only the count of ones in `Dctrl` matters (step 9, per-lane trims).
 | `setup_ucie_digital_sw_trained(rate)` | The same, with the basic software trainer (step 12) | Leaves the trained global delay in the direct registers. Services the trainer only until link-up: a retrain afterwards runs with nothing to answer its calibrations. |
 | `train_sw_center_tx(substate)` | One global delay sweep of Transmitter-initiated point tests in `substate` (step 12) | Only inside a Transmitter-initiated sub-state waiting for a job, with `UCIE_CLK_PHASE_AUTO_APPLY` = 1. |
 | `repairclk_setup`, `repairclk_phase`, `repairclk_arm`, `repairclk_send`, `repairclk_report(tag)`, `repairclk_restore` | The clock-lane check under PhyTest, one die's part (section 8.5) | Arm both dies before either sends. `repairclk_report` prints; the host sequences the two dies. |
+| `zq_calibrate(&done, &sat, &res_on, &enp, &enn)` | `UCIE_ZQ_MANUAL_EN` = 0, `UCIE_ZQ_CAL_START` 0 then 1, up to 65536 reads of `_DONE`, the results, `_START` = 0 (section 6.10) | Only on the link with the ZQ calibration. Prints if it never finishes. |
+| `zq_apply(res_on, enp, enn)` | Read-modify-write of every TX tile word's `ENP`/`ENN` (the debug lane's too), every `rxctl_N_resOn`, every rate table entry's `rxTermCode` | Turns on a driver that was off. Run it after `setup_ucie` and `setup_ucie_digital`, which write full strength and every leg. Run it on every link. |
+| `zq_calibrate_manual(&sat, &res_on, &enp, &enn)` | The controller's search in software, through `UCIE_ZQ_MANUAL_*` | Each decision waits `UCIE_ZQ_SETTLE_READS` reads, which assumes a chip clock of 500 MHz or slower. Leaves manual mode. |
 
 ### 6.9 Duty-cycle correctors
 
@@ -1775,6 +1805,71 @@ every switch on. Assert it only with no data running.
 `DccSpec` checks the public model against the corrector's model, `dcc.v`. Its results differ
 from silicon only as far as `dcc.v` differs from the cell: `dcc.v` has one step size and no filter
 settling.
+
+### 6.10 ZQ calibration
+
+A link built with `hasZqCal` has the ZQ calibration: a macro, `ZQ_CAL`, with replicas of the
+lanes' RX termination and TX driver, and its controller, `zq_cal_ctrl`
+(`scala/resources/vsrc/zq_cal_ctrl.v`, whose header describes the search). One external 50 ohm
+resistor on the ZQ bump (`zq_cal_50ohm`), to the supply, is the reference. The controller runs on
+the chip clock, beside the clock registers that drive it, so the clock must be 500 MHz or slower:
+it waits 75 cycles for the macro to settle after each change. The controller only finds the
+codes; software writes them into the lanes. A chip needs one macro: its codes serve every link.
+
+It calibrates in three steps, each a search of one code at a time against its own comparator:
+
+| Step | Replica | Target | Code |
+|---|---|---|---|
+| 0, termination | Termination on the pad, against the external resistor | 50 ohm | `resOn`: 6 bits, binary, legs of 33, 16, 8, 4, 2, 1 units; higher is lower resistance |
+| 1, pull-up | Pull-up, loaded by a copy of the termination at step 0's code | 30 ohm | `ENP`: 9 segments, the low ones on |
+| 2, pull-down | Pull-down on the pad, the pad's termination off | 30 ohm | `ENN`: as `ENP` |
+
+Each step runs two passes: A with the comparator's inputs as they are, then B, from A's code, with
+them exchanged (`SWAP`), which cancels the comparator's offset. A pass ends where the direction
+reverses, keeping the stronger of the two codes around it, or at a code limit, which sets that
+step's bit of `UCIE_ZQ_CAL_SAT`. The step's code is the mean, a half rounded up. No resistor gives
+`sat` = 7: every step ends at a limit.
+
+**Procedure.** On the link with the macro, after `setup_ucie` (or `setup_ucie_digital`), which set
+every lane to full strength and every termination leg:
+
+```c
+uint64_t done, sat, res_on, enp, enn;
+zq_calibrate(base0, &done, &sat, &res_on, &enp, &enn);   // 10-30 us
+if (done && sat == 0) {
+  zq_apply(base0, res_on, enp, enn);   // every link, at its own base
+  zq_apply(base1, res_on, enp, enn);
+}
+```
+
+`zq_calibrate` drops `UCIE_ZQ_CAL_START`, waits for the controller to see it low, raises it, and
+starts polling only after the edge has reached the controller, which clears `_DONE` then.
+`zq_apply` keeps everything else in each word: `Dctrl` and EQ on TX, the clocking in each rate table
+entry. It turns on any driver that was off, the TX data debug lane's too, so write `disableTxCtl`
+back to a lane meant to stay quiet. Recalibrate after a large temperature or supply change.
+
+**Manual mode.** `UCIE_ZQ_MANUAL_EN` = 1 holds the controller's search idle (a start is ignored; the
+results and `_DONE` keep their values) and drives the macro from `UCIE_ZQ_MANUAL_*`. The replica
+codes reach the macro through one flop, and the strobe and swap through the flops that drive them
+in automatic mode. To take a decision: set the replicas and swap, wait at least 150 ns, write
+`_CLK` 1 then 0, wait for the synchronizer (3 chip cycles) and read `UCIE_ZQ_CMP_OUT`: bit `i` is
+step `i`'s comparator, 1 for its node above its reference, inverted while `_SWAP` = 1.
+`zq_calibrate_manual` runs the controller's search this way and finds its codes. C has no timer,
+so it waits `UCIE_ZQ_SETTLE_READS` (100) register reads, each at least a chip cycle. Leaving manual
+mode, the controller clears the strobe and swap and waits for a start.
+
+**Per-rate termination under the UCIe controller.** The controller terminates a lane with every leg
+on, a lower resistance than 50 ohm. With `UCIE_RX_TERM_FROM_RATE_TABLE` = 1 it uses the rate table
+entry's `rxTermCode` for the rate training settled on instead, as `zq_apply` writes it at every rate,
+or as software sets it per rate for its channel. A lane it leaves unterminated has no leg, as
+before. `UCIE_RX_TERM_FROM_PHY_TEST` = 1 overrides both, with PhyTest's `rxctl_N_resOn`. Under
+PhyTest, each lane's `rxctl_N_resOn` is what it gets. The TX drivers have no per-rate code: the
+controller drives an enabled lane at `txctl_N_tile`'s `ENP`/`ENN`, as PhyTest does.
+
+`TileLinkSpec` checks all of this against a model of the macro (`scala/resources/vsrc/ZQ_CAL.v`)
+whose resistances are round numbers, not any part's: the codes must give a termination of 45 to
+55 ohm and a driver of 27 to 33 ohm by the model's formulas, the manual search must find the
+controller's codes, and no decision may come before the macro has settled.
 
 ---
 
