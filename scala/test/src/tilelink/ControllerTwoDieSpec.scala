@@ -164,7 +164,15 @@ case class TwoDieBringup(
     trafficRounds: Int = 2,
     // Time allowed for link-up, in us, and the whole run, in chip clock cycles.
     linkUpUs: Double = 1200.0,
-    timeoutCycles: Int = 2500000
+    timeoutCycles: Int = 2500000,
+    // Both dies' training-state residency timeout (TRAIN_TIMING), in us of
+    // the TX sideband clock, written by software before training starts.
+    // Shortening it is how a bench reaches a die whose SBINIT times out
+    // before its partner starts (with `lateBUs` longer than it), as two
+    // chips started milliseconds apart would at the default 8 ms. The bench
+    // then waits three timeouts after die B starts before it looks at the
+    // link, so the dies have time to recover by themselves.
+    trainTimeoutUs: Option[Double] = None
 )
 
 /** The stimulus for one [[TwoDieBringup]]. Every step is a task on the die
@@ -1310,6 +1318,21 @@ begin : controller_two_die
       TwoDieSimTop.harness.dieA_ucieTL.phy.rxClkP.verilogBlackBox.CLK_OUT !== 1'b0)
     $$fatal(1, "B's undriven P clock bump does not read low at A");
 """)
+      for (us <- cfg.trainTimeoutUs) {
+        // TRAIN_TIMING is the upper word of the 64-bit register at
+        // TRAIN_EDGES_LEFT (bits 31:8 of it), in TX sideband clock cycles; the
+        // edges below it stay at their reset, 0. The controller runs on the TX
+        // sideband clock's bypass pin, 800 MHz in the harness (625 ps half
+        // period).
+        val cycles = BigInt(math.round(us * 800.0))
+        val word = (cycles << 8) << 32
+        sb.append(s"""
+  fork
+    dieA.write_reg(`TRAIN_EDGES_LEFT, 64'h${word.toString(16)});
+    dieB.write_reg(`TRAIN_EDGES_LEFT, 64'h${word.toString(16)});
+  join
+""")
+      }
       sb.append(s"  dieA.ctrl_handover($bypass);\n")
       if (cfg.lateBUs == 0.0) {
         sb.append(s"  dieB.ctrl_handover($bypass);\n")
@@ -1323,6 +1346,10 @@ begin : controller_two_die
   dieB.ctrl_handover($bypass);
 """)
         if (cfg.startBoth) sb.append("  dieB.ctrl_start();\n")
+        for (us <- cfg.trainTimeoutUs)
+          sb.append(s"""  #(${(3 * us * 1e6).toLong});
+  status("three training timeouts after die B started");
+""")
       }
       sb.append(s"  wait_link_up(64'd${linkUpPs}, up_a, up_b);\n")
     }
@@ -1690,6 +1717,23 @@ object ControllerTwoDieSpec {
       dieBStartNs = 300
     ),
     TwoDieBringup("train_with_die_B_handed_over_20_us_late", lateBUs = 20.0),
+    // Two chips started further apart than the training timeout: die A's
+    // SBINIT times out before die B starts. Shortened to 20 us (a software
+    // register), this is a skew of milliseconds at the default 8 ms. With the
+    // retry count at its reset, as the generated bring-ups leave it, die A
+    // ends its only attempt in TRAINERROR, ignores die B's SBINIT pattern
+    // there, and die B times out the same way: both stay in TRAINERROR.
+    TwoDieBringup(
+      "train_with_die_B_started_after_die_A_s_SBINIT_timed_out",
+      startBoth = true,
+      lateBUs = 60.0,
+      trainTimeoutUs = Some(20.0),
+      linkUpUs = 400.0,
+      pendingBecause = Some(
+        "with no training retries a die whose SBINIT timed out never answers a later partner, " +
+          "so both dies end in TRAINERROR; the bring-up needs retries or a software restart"
+      )
+    ),
     TwoDieBringup("retrain_from_LinkControl_while_up", retrain = true),
     TwoDieBringup("recover_from_a_valid_lane_glitch", validGlitch = true),
     TwoDieBringup("come_back_after_die_B_chip_reset", resetB = true),
