@@ -798,12 +798,11 @@ object Codegen {
 
   /** Forwarded clock postamble that `setup_ucie_digital` leaves set for PhyTest
     * runs after the hand-over. The controller makes its own clock and does not
-    * read it (`strobePostambleWords`). Two packets deliver a burst's last word
-    * at any RX word alignment. One packet does so only when the burst ends at
-    * the end of an RX word, as after the clock burst in
-    * `ucie/docs/phytest_bringup.md`, section 8.3.
+    * read it (`strobePostambleWords`). Three packets deliver a burst's last
+    * word at any RX word alignment (`ucie/docs/phytest_bringup.md`, section
+    * 8.2).
     */
-  val controllerClkPostambleUi: Int = 2 * Phy.SerdesRatio
+  val controllerClkPostambleUi: Int = 3 * Phy.SerdesRatio
 
   /** The gated-clock check's bursts (`gate_check_tx_send`): packets per burst
     * and idle packets between, whole packets as UCIe's gaps are. Each burst
@@ -847,10 +846,12 @@ object Codegen {
     * for a partner of this design, in words: what the partner's RX tile and
     * receive pipeline need to hand on a burst's last word, plus margin
     * (`ucie/docs/phytest_bringup.md`, section 8.3). `ControllerTwoDieSpec`
-    * found 3 words enough and 2 too few, at 16 and 4 GT/s on either RX handoff,
-    * after `align_rx_words`, and 2 enough without it.
+    * found 4 words enough and 3 too few, at 16 and 4 GT/s on either RX handoff,
+    * after `align_rx_words`, and 3 enough without it. One word more covers the
+    * RX backup handoff, which in silicon takes each word a word later than RTL
+    * simulation shows.
     */
-  val strobePostambleWords: Int = 8
+  val strobePostambleWords: Int = 9
 
   /** Words `strobePostambleWords` keeps above the least that carried traffic in
     * `ControllerTwoDieSpec`'s sweeps: one for another RX word alignment, two
@@ -3079,7 +3080,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * to finish.
     *
     * `gating` 1 gates the forwarded clock as the UCIe controller does around
-    * its training bursts: no preamble, parked low, and two packets of
+    * its training bursts: no preamble, parked low, and three packets of
     * postamble, which this RX needs (section 8.2). 2 parks high and low in
     * turn, as the controller does in ACTIVE in strobe mode. 0 runs the same
     * bursts with the clock running, which tells a sample on a data edge from a

@@ -220,11 +220,12 @@ class UcieTL(
         // Out of reset this receiver asks its partner for a free-running
         // forwarded clock in ACTIVE (MBINIT.PARAM clock mode). In strobe mode
         // a TX parks the clock 16 UI after each burst, the spec's minimum,
-        // but the RX tile hands a word over only 31 UI after it ends, and
-        // everything after it, the aligner through the adapter, runs on the
-        // same divided clock. A parked clock would leave each burst's tail
-        // in that pipeline until the next burst, so a TileLink request
-        // waiting for its own response never gets it. The spec's high park
+        // but the RX tile hands a word over only 31 UI after it ends, its
+        // handoff registers take it a word later, and everything after them,
+        // the aligner through the adapter, runs on the same divided clock. A
+        // parked clock would leave each burst's tail in that pipeline until the
+        // next burst, so a TileLink request waiting for its own response never
+        // gets it. The spec's high park
         // also adds two edges, which move this RX's words 2 UI. Software
         // that knows its partner sends a longer postamble, which keeps the
         // edges (`remote_rx_postamble_words`), rewrites this field to allow
@@ -293,6 +294,9 @@ class UcieTL(
   // Behind the shrinker the fixer tracks `UcieTL.regsInFlight`
   // IDs. It still sends requests to one block back to back, and holds a
   // request to another block until every response is in.
+  //
+  // The buffer registers the port both ways: the clock registers answer in
+  // the same cycle, a path from the port's A channel back out of its D.
   private val regXbar = TLXbar()
   private val regXing = AsynchronousCrossing(depth = 1)
   regs.crossIn(regs.node)(ValName("phytest_regs"))(regXing) := regXbar
@@ -304,7 +308,8 @@ class UcieTL(
   protocols.foreach(_.regNode.foreach(_ := regXbar))
   val regNode: TLInwardNode =
     regXbar :=* TLFIFOFixer(TLFIFOFixer.all) :=*
-      TLSourceShrinker(UcieTL.regsInFlight) :=* TLNameNode("regs")
+      TLSourceShrinker(UcieTL.regsInFlight) :=* TLBuffer() :=*
+      TLNameNode("regs")
 
   override lazy val module = new UcieTLImpl
   class UcieTLImpl extends LazyRawModuleImp(this) {

@@ -1854,11 +1854,12 @@ begin : phytest_latency
     min_units * `CLK_POSTAMBLE_UI);
   if (min_units != worst[0])
     $fatal(1, "manual mode needs a different postamble from LFSR mode");
-  // What the docs recommend: two whole packets on the default RX
-  // handoff, and three on the backup, which takes each word a word later.
-  // Whole packets keep the RX word boundary where it was.
-  if (worst[0] * `CLK_POSTAMBLE_UI > 2 * 32)
-    $fatal(1, "two packets of postamble no longer cover every alignment");
+  // What the docs recommend: three whole packets on the default RX handoff.
+  // The tile models show the backup handoff needing no more, though in
+  // silicon it takes each word a word later. Whole packets keep the RX word
+  // boundary where it was.
+  if (worst[0] * `CLK_POSTAMBLE_UI > 3 * 32)
+    $fatal(1, "three packets of postamble no longer cover every alignment");
   if (worst[1] * `CLK_POSTAMBLE_UI > 3 * 32)
     $fatal(1, "three packets of postamble no longer cover every alignment on the backup RX handoff");
 
@@ -1877,7 +1878,7 @@ end
     """
 `define LAT_UCIE SimTop.harness.ucieTL
 localparam int N_PKTS = 4;
-localparam int MAX_UNITS = 48;
+localparam int MAX_UNITS = 64;
 // The global delay and gate edge select that centre the forwarded clock on the
 // data at 16 GT/s (`Codegen.digitalGlobalDelayTaps`, `digitalClkGateEdgeSel`).
 localparam int CENTRED_TAPS = 34;
@@ -2176,17 +2177,18 @@ class PhyTestQueueCapEqualRateTestDriver extends SVTestDriver {
 }
 
 /** Gated bursts at UCIe's settings, no preamble, parked low and parking high
-  * and low in turn: one packet of postamble loses the run's last packet, and
-  * two deliver every burst whole and clean.
+  * and low in turn: two packets of postamble lose the run's last packet, and
+  * three deliver every burst whole and clean.
   *
-  * The RX tile hands a word to the RX queue 31 UI after the UI that ends it, so
-  * a burst needs its last RX word finished plus 31 UI of postamble. Dividers
-  * realigned behind a parked clock start every burst 30 UI into an RX word, so
-  * it ends 30 UI into one and needs 33 UI: with one packet, each burst's last
-  * word reaches the RX queue only when the next burst's clock arrives, and the
-  * run's last never does. A gap a multiple of 8 UI long, as UCIe asks, moves
-  * the boundary to where the burst needs more, so no training with such gaps
-  * gets one packet to work. Two packets cover every alignment.
+  * The RX tile hands a word to its handoff registers 31 UI after the UI that
+  * ends it, and they pass it to the RX queue a word later, so a burst needs its
+  * last RX word finished plus 63 UI of postamble. Dividers realigned behind a
+  * parked clock start every burst 30 UI into an RX word, so it ends 30 UI into
+  * one and needs 65 UI: with two packets, each burst's last word reaches the RX
+  * queue only when the next burst's clock arrives, and the run's last never
+  * does. A gap a multiple of 8 UI long, as UCIe asks, moves the boundary to
+  * where the burst needs more, so no training with such gaps gets two packets
+  * to work. Three packets cover every alignment.
   */
 object PhyTestGatedPostambleTestDriver {
   val stimulus = """
@@ -2205,18 +2207,18 @@ begin : phytest_gated_postamble
   set_rx_clk_en(64'h1);
   for (int alternate = 0; alternate < 2; alternate++) begin
     `WRITE_UCIE(regDrv, `TX_CLK_PARK_ALTERNATE, alternate);
-    for (int packets = 1; packets <= 2; packets++) begin
+    for (int packets = 2; packets <= 3; packets++) begin
       gated_bursts(packets, received, bad);
       $display("%s, %0d packet%s of postamble: %0d of %0d packets, %0d bit errors",
         alternate ? "parking high and low in turn" : "parked low",
         packets, packets == 1 ? "" : "s", received, N_PKTS, bad);
-      if (packets == 2 && (received != N_PKTS || bad != 0))
-        $fatal(1, "two packets of postamble did not deliver every burst");
-      if (packets == 1 && (received != N_PKTS - 1 || bad != 0))
-        $fatal(1, "one packet of postamble did not lose just the run's last packet");
+      if (packets == 3 && (received != N_PKTS || bad != 0))
+        $fatal(1, "three packets of postamble did not deliver every burst");
+      if (packets == 2 && (received != N_PKTS - 1 || bad != 0))
+        $fatal(1, "two packets of postamble did not lose just the run's last packet");
     end
   end
-  `WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 32 / `CLK_POSTAMBLE_UI);
+  `WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 96 / `CLK_POSTAMBLE_UI);
 end
 """.trim
 
@@ -2321,25 +2323,26 @@ class PhyTestGatedPostambleEqualRateTestDriver extends SVTestDriver {
   )
 }
 
-/** Gated bursts with no preamble and one packet (32 UI) of postamble, as UCIe
-  * strobe mode has them, delivered whole once the RX deserializers start a
-  * frame where each burst starts.
+/** Gated bursts with no preamble and two packets (64 UI) of postamble,
+  * delivered whole once the RX deserializers start a frame where each burst
+  * starts.
   *
-  * The RX tile hands a frame over 31 UI after its last UI, so one packet covers
-  * a burst only if the burst ends where a frame ends. After an RX divider reset
-  * behind the parked clock, every burst starts 30 UI into a frame, so the run's
-  * last packet is lost. A 34 UI clock burst with valid low (a packet plus 2 UI)
-  * right after the reset moves the frames onto the bursts. Then every burst
-  * arrives whole, parked low or parking high and low in turn.
+  * The RX tile hands a frame to its handoff registers 31 UI after its last UI
+  * and they pass it on a word later, so two packets cover a burst only if the
+  * burst ends where a frame ends. After an RX divider reset behind the parked
+  * clock, every burst starts 30 UI into a frame, so the run's last packet is
+  * lost. A 34 UI clock burst with valid low (a packet plus 2 UI) right after
+  * the reset moves the frames onto the bursts. Then every burst arrives whole,
+  * parked low or parking high and low in turn.
   *
   * `txUiDelay` only lines the data lanes up with the frames. Used instead of
   * the clock burst, it lines them up but moves the data later inside a clock
   * window fixed to the TX packets. That takes away as much postamble as it
   * saves, so the run's last packet is still lost.
   */
-object PhyTestOnePacketPostambleTestDriver {
+object PhyTestTwoPacketPostambleTestDriver {
   val stimulus = """
-begin : phytest_one_packet_postamble
+begin : phytest_two_packet_postamble
   reg [63:0] offset, received, bad;
   int shift;
   setup_ucie();
@@ -2359,7 +2362,7 @@ begin : phytest_one_packet_postamble
     if (how == 1 || how == 2) clock_burst(CLOCK_BURST_UI);
     if (how == 3) set_tx_ui_delays(shift);
     bursts_here(received, bad, offset);
-    $display("%s: first UI %0d UI into an RX frame; 0 preamble, 32 UI postamble: %0d of %0d packets, %0d bit errors",
+    $display("%s: first UI %0d UI into an RX frame; 0 preamble, 64 UI postamble: %0d of %0d packets, %0d bit errors",
       CASES[how], offset, received, N_PKTS, bad);
     if (bad != 0) $fatal(1, "%s: bit errors", CASES[how]);
     if (how == 0 && offset != 32 - shift)
@@ -2369,7 +2372,7 @@ begin : phytest_one_packet_postamble
     if ((how == 0 || how == 3) && received != N_PKTS - 1)
       $fatal(1, "%s: expected just the run's last packet lost", CASES[how]);
     if ((how == 1 || how == 2) && received != N_PKTS)
-      $fatal(1, "%s: one packet of postamble did not deliver every burst", CASES[how]);
+      $fatal(1, "%s: two packets of postamble did not deliver every burst", CASES[how]);
     set_tx_ui_delays(0);
   end
   `WRITE_UCIE(regDrv, `TX_CLK_PARK_ALTERNATE, 64'h0);
@@ -2418,8 +2421,8 @@ task automatic clock_burst(input int ui);
   run_and_drain(1);
 endtask
 
-// `N_PKTS` packets of LFSR data in gated bursts with no preamble and one
-// packet of postamble, from the frames the dividers and any clock burst left:
+// `N_PKTS` packets of LFSR data in gated bursts with no preamble and two
+// packets of postamble, from the frames the dividers and any clock burst left:
 // FSMs reset on a running clock, which moves nothing. Returns where in its
 // frame the run's first UI landed.
 task automatic bursts_here(output reg [63:0] received, output reg [63:0] bad,
@@ -2429,7 +2432,7 @@ task automatic bursts_here(output reg [63:0] received, output reg [63:0] bad,
     `WRITE_UCIE(regDrv, `TX_TEST_MODE, `TX_TEST_MODE_LFSR);
     `WRITE_UCIE(regDrv, `TX_BURST_PACKETS, 64'd2);
     `WRITE_UCIE(regDrv, `TX_IDLE_PACKETS, 64'd4);
-    `WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 32 / `CLK_POSTAMBLE_UI);
+    `WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 64 / `CLK_POSTAMBLE_UI);
     restart_fsms();
     run_and_drain(N_PKTS);
     `READ_UCIE(regDrv, `RX_PACKETS_RECEIVED, received);
@@ -2444,21 +2447,21 @@ endtask
 """.trim
 }
 
-class PhyTestOnePacketPostambleTestDriver extends SVTestDriver {
+class PhyTestTwoPacketPostambleTestDriver extends SVTestDriver {
   override def timeoutCycles = 4000000
   override def dumpWaves = false
 
   setStimulus(
-    "PhyTestOnePacketPostambleTestDriver",
-    PhyTestOnePacketPostambleTestDriver.stimulus,
-    PhyTestOnePacketPostambleTestDriver.moduleItems
+    "PhyTestTwoPacketPostambleTestDriver",
+    PhyTestTwoPacketPostambleTestDriver.stimulus,
+    PhyTestTwoPacketPostambleTestDriver.moduleItems
   )
 }
 
 /** A software gated-burst test, as a C program on the chip would run it: the
   * burst shape, order of writes and waits a program uses, from the forwarded
   * clock delay `setup_ucie` leaves, which is uncentred. It centres the clock,
-  * then sends bursts with two packets of postamble, which cover every RX word
+  * then sends bursts with three packets of postamble, which cover every RX word
   * alignment (see `PhyTestGatedPostambleTestDriver`).
   */
 object PhyTestGatedBurstsProgramTestDriver {
@@ -2477,7 +2480,7 @@ begin : gated_bursts_program
   reset_dividers();
   set_clk_en(64'h1);
   set_rx_clk_en(64'h1);
-  `WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 64 / `CLK_POSTAMBLE_UI);
+  `WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 96 / `CLK_POSTAMBLE_UI);
   for (int alternate = 1; alternate >= 0; alternate--) begin
     `WRITE_UCIE(regDrv, `TX_CLK_PARK_ALTERNATE, alternate);
     `WRITE_UCIE(regDrv, `TX_BURST_PACKETS, 64'd6);
@@ -2503,7 +2506,6 @@ begin : gated_bursts_program
     `WRITE_UCIE(regDrv, `TX_BURST_PACKETS, 64'h0);
     `WRITE_UCIE(regDrv, `TX_IDLE_PACKETS, 64'h0);
   end
-  `WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 32 / `CLK_POSTAMBLE_UI);
   set_clk_en(64'h0);
   set_rx_clk_en(64'h0);
   `WRITE_UCIE(regDrv, `CLK_GATE_EDGE_SEL, edge_sel);
@@ -2572,8 +2574,8 @@ class PhyTestGatedBurstsProgramEqualRateTestDriver extends SVTestDriver {
 object TlSimpleTestDriver {
 
   /** `gate` parks the forwarded clock between frames once the link is up, with
-    * two packets of postamble so a frame's last word reaches the far RX at any
-    * alignment. The clock is centred first, as training leaves it: with no
+    * three packets of postamble so a frame's last word reaches the far RX at
+    * any alignment. The clock is centred first, as training leaves it: with no
     * preamble, the first edge after a park must sample a frame's first UI, and
     * at the global delay's reset value it does not.
     */
@@ -2586,7 +2588,7 @@ set_global_delay(${Codegen.digitalGlobalDelayTaps});
 reset_dividers();
 set_clk_en(64'h1);
 set_rx_clk_en(64'h1);
-`WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 64 / `CLK_POSTAMBLE_UI);
+`WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, 96 / `CLK_POSTAMBLE_UI);
 `WRITE_UCIE(regDrv, `TX_CLK_GATE, 64'h1);
 repeat (64) @(posedge digitalClock);""" else ""}
 begin : round_trip
@@ -5333,24 +5335,24 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
     }
 
     it(
-      "should keep gated bursts whole with two packets of postamble using Verilator"
+      "should keep gated bursts whole with three packets of postamble using Verilator"
     ) {
       implicit val p = Parameters.empty
       Utils.simulate(
         new SimTop(new PhyTestGatedPostambleTestDriver),
         Utils.writeVerilatorSimScript,
-        Utils.buildRoot / "UcieTL_should_keep_gated_bursts_whole_with_two_packets_of_postamble_using_Verilator"
+        Utils.buildRoot / "UcieTL_should_keep_gated_bursts_whole_with_three_packets_of_postamble_using_Verilator"
       )
     }
 
     it(
-      "should keep gated bursts whole with one packet of postamble after a 34 UI clock burst using Verilator"
+      "should keep gated bursts whole with two packets of postamble after a 34 UI clock burst using Verilator"
     ) {
       implicit val p = Parameters.empty
       Utils.simulate(
-        new SimTop(new PhyTestOnePacketPostambleTestDriver),
+        new SimTop(new PhyTestTwoPacketPostambleTestDriver),
         Utils.writeVerilatorSimScript,
-        Utils.buildRoot / "UcieTL_should_keep_gated_bursts_whole_with_one_packet_of_postamble_after_a_clock_burst_using_Verilator"
+        Utils.buildRoot / "UcieTL_should_keep_gated_bursts_whole_with_two_packets_of_postamble_after_a_clock_burst_using_Verilator"
       )
     }
 
