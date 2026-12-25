@@ -1,6 +1,10 @@
 // General
 // Supply voltage (V)
 `define VDD 0.75
+// The TX tile's output driver supply (VDDQ), below the core supply: its
+// pull-up stack runs from it, so a driven one reaches at most this. A round
+// fraction of the core supply.
+`define VDDQ (0.6 * `VDD)
 // Min period (ps)
 `define MIN_PERIOD 125
 // Rise/fall time (ps)
@@ -68,19 +72,22 @@
 `define CLK_DIST_DELAY_SIGMA 0.5e-12
 
 // TX
-// TX nominal output impedance (Ohms)
+// TX nominal output impedance (Ohms): what ZQ calibration aims for
 `define TX_R_OUT 30.0
 // Number of segments in a TX tile's output driver (`ENP`/`ENN`)
 `define TX_DRIVER_SEGMENTS 9
-// Resistance of a single output driver segment (Ohms). Sized so that nominal
-// `TX_R_OUT` lands one code short of the strongest setting, which leaves the
-// impedance calibration codes on both sides of nominal.
-`define TX_DRIVER_R_SEGMENT ((`TX_DRIVER_SEGMENTS - 1) * `TX_R_OUT)
+// A driver rail with n segments on is `TX_DRIVER_R_SERIES` +
+// `TX_DRIVER_R_SEGMENT` / n (Ohms): about 22 ohm with all nine on, and about
+// nominal `TX_R_OUT` with six, near where calibration typically lands, which
+// leaves codes on both sides of nominal. The same round numbers as the
+// replica in `scala/resources/vsrc/ZQ_CAL.v`.
+`define TX_DRIVER_R_SEGMENT 150.0
+`define TX_DRIVER_R_SERIES 5.5
 // Number of segments in the capacitive-peaking equalizer branch
 // (`ENP_EQ`/`ENN_EQ`)
 `define TX_DRIVER_EQ_SEGMENTS 4
 // The equalizer branch is assumed to be built from the same unit segment as
-// the main driver, so at full code it reaches half of nominal drive.
+// the main driver.
 `define TX_DRIVER_EQ_R_SEGMENT `TX_DRIVER_R_SEGMENT
 // Series capacitor between the equalizer branch and the bump (F). A round
 // placeholder value, not taken from any process models.
@@ -90,20 +97,37 @@
 `define TX_DCDL_TAPS 32
 
 // RX
-// RX nominal input impedance (Ohms)
-`define RX_R_IN 50.0
-// RX voltage transfer function
-`define RX_VTF (`RX_R_IN / (`RX_R_IN + `TX_R_OUT))
-// High voltage for received data (V)
-`define RX_V_HIGH (`VDD * `RX_VTF)
-// Number of termination control bits
-`define TERMINATION_CTL_BITS 5
-// Number of termination segments
-`define TERMINATION_SEGMENTS 32
-// Resistance of single termination segment (Ohms)
-`define TERMINATION_R_SEGMENT 1599
+// Number of termination control bits (`RES_ON`). They are binary weighted, as
+// on the tile: bit k switches in 2**k legs, except the top bit, which switches
+// in one more (33), so every bit on is `TERMINATION_SEGMENTS` legs.
+`define TERMINATION_CTL_BITS 6
+// Number of termination legs, every bit on
+`define TERMINATION_SEGMENTS 64
+// Resistance of a single termination leg (Ohms). Every leg on is about 42 ohm,
+// and about 55 legs make 50 ohm. The same round number as the replica in
+// `scala/resources/vsrc/ZQ_CAL.v`.
+`define TERMINATION_R_SEGMENT 2720.0
 // Off resistance of termination (Ohms)
 `define TERMINATION_R_OFF_SEGMENT 1000000
+// RX input impedance with every termination leg on, as `setup_ucie` leaves a
+// lane (Ohms)
+`define RX_R_IN (`TERMINATION_R_SEGMENT / `TERMINATION_SEGMENTS)
+// RX voltage transfer function
+`define RX_VTF (`RX_R_IN / (`RX_R_IN + `TX_R_OUT))
+// High voltage for received data (V): the driver's supply, divided down by the
+// nominal driver against every termination leg
+`define RX_V_HIGH (`VDDQ * `RX_VTF)
+// The reference code (`VREF`) for a terminated lane: what `set_rx_termination`
+// leaves (`Codegen.rxVrefTerminated`), the middle of the terminated eye. A
+// higher code is a lower threshold.
+`define RX_VREF_TERMINATED 192
+// The reference code for an unterminated lane, and every lane's out of reset
+// (`Codegen.rxVrefUnterminated`): the middle of a swing from VSS to `VDDQ`.
+`define RX_VREF_UNTERMINATED 168
+// How far below the reference ladder's output the front end slices (V). The
+// tile's offset loop settles its threshold a little under the ladder, by about
+// this much over the codes a swing uses. Rounded.
+`define RDAC_FRONT_END_OFS (0.05 * `VDD)
 
 // EYE MODELS
 // Knobs of the models in `verilog/models/eye`, the highest abstraction level.

@@ -183,7 +183,7 @@ module rx_replica_tb;
 
     initial begin
         // Termination off, so the bumps swing rail to rail, and both lanes
-        // sliced at the middle of that.
+        // sliced at mid-scale, near the middle of that and the same on both.
         rxclk_intf.zen = 1'b0;
         rxclk_intf.zctl = 0;
         rxclk_intf.vref_sel = 2 ** (`RDAC_SEL_BITS - 1);

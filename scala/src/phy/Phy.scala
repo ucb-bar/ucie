@@ -721,17 +721,22 @@ class Phy(
   // So that the lane works whether or not the tracker does, the tracker starts
   // out of the loop: with `autoEn` low, the lane's own delay register goes to
   // the lane, as a tap count, from the tracker's next update. Updates follow
-  // the tracker's reference, which runs whenever the RX clock and the RX
-  // dividers do. With `rst` set the lane stays at 16 taps.
+  // the tracker's reference, which runs whenever the RX clock does and its
+  // divider is out of reset. With `rst` set the lane stays at 16 taps.
   //
-  // The reference is the RX clock from the tree's root, divided by 16 on the
-  // debug supply. The lane loop below wires the rest of the tracker's pins.
+  // The reference is the RX clock from the tree's root, divided by 16 with a
+  // phase select (`PsijRefDiv`). Its reset is its own register's and the UCIe
+  // reset, not the RX dividers': the replica's divider in the tracker has no
+  // reset, and both count the same RX clock edges from behind the RX clock
+  // gate, so their phase, and the lock, holds through an RX divider reset.
+  // The lane loop below wires the rest of the tracker's pins.
   if (psijTrackerLane.nonEmpty) {
-    val refDiv = Module(new Divider16Rx)
+    val refDiv = Module(new PsijRefDiv)
     refDiv.suggestName("psijTrackerRefDiv")
-    refDiv.io.CLK_Single := clkDist.io.psijTrackerRefDivClk
-    refDiv.io.RESET := rstPin(rxDividerRstHi, dividerRaw(5))
-    clkDist.io.psijTrackerRefDiv16 := refDiv.io.CLK16
+    refDiv.io.Vin := clkDist.io.psijTrackerRefDivClk
+    refDiv.io.rst := rstPin(io.clkRst.psij.trackerRefDiv.rst, dividerRaw(5))
+    refDiv.io.sel := io.clkRst.psij.trackerRefDiv.sel
+    clkDist.io.psijTrackerRefDiv16 := refDiv.io.clk_divided
   } else {
     clkDist.io.psijTrackerRefDiv16 := false.B.asClock
     io.clkRst.psij.trackerStatus := 0.U.asTypeOf(io.clkRst.psij.trackerStatus)

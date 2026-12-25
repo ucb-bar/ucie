@@ -43,11 +43,16 @@ endmodule
 // So the output is high impedance with `ENP`, `ENN` and `ENN_EQ` all zeros and
 // `ENP_EQ` all ones.
 //
+// Each rail of the main stack is its enabled segments in parallel, in series
+// with `TX_DRIVER_R_SERIES`: about 22 ohm with all nine on. The pull-up runs
+// from `vddq`, the driver's own supply, which the tile model makes at `VDDQ`.
+//
 // The equalizer branch is an inverter of switched segments, in phase with the
 // main stack, that reaches the bump only through `TX_DRIVER_EQ_C`. It adds
 // nothing at DC: what it adds is a kick on each edge, decaying through that
 // capacitor into whatever loads the bump. In the tile it runs off VDD rather
-// than VDDQ; `vddq` stands in for both, as every bench ties them together.
+// than VDDQ; here it runs off `vddq` too, so its kick is smaller than the
+// tile's by their ratio.
 module tx_tile_driver (
     input din,
     input [`TX_DRIVER_SEGMENTS-1:0] ENP, ENN,
@@ -60,6 +65,7 @@ module tx_tile_driver (
     electrical eq;
 
     integer i, pu_on, pd_on, pu_eq_on, pd_eq_on;
+    real gpu, gpd;
     analog begin
         // Count the enabled segments on each rail.
         pu_on = 0;
@@ -84,11 +90,14 @@ module tx_tile_driver (
         end
 
         // A segment only conducts while the pre-driver selects its rail, so
-        // both stacks are scaled by `din`.
-        I(vddq, dout) <+ V(vddq, dout) * V(din, vss)/`VDD
+        // both stacks are scaled by `din`; then the series resistance each
+        // rail's segments share.
+        gpu = V(din, vss)/`VDD
             * transition(pu_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_R_SEGMENT;
-        I(dout, vss) <+ V(dout, vss) * (1 - V(din, vss)/`VDD)
+        gpd = (1 - V(din, vss)/`VDD)
             * transition(pd_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_R_SEGMENT;
+        I(vddq, dout) <+ V(vddq, dout) * gpu / (1 + `TX_DRIVER_R_SERIES * gpu);
+        I(dout, vss) <+ V(dout, vss) * gpd / (1 + `TX_DRIVER_R_SERIES * gpd);
 
         // The equalizer's segments switch on the same `din`, onto `eq`.
         I(vddq, eq) <+ V(vddq, eq) * V(din, vss)/`VDD

@@ -8,18 +8,17 @@
 // VDD and VSS are pins on the tiles; these shims tie them off so the
 // digital-only flow does not have to route supplies.
 
-// The termination code the tile models take for `RES_ON`'s six legs to VSS:
-// enabled with any leg on, and `zctl` thermometer coded from how many are on,
-// so all six on is the nominal impedance. Which legs are on doesn't matter.
+// The termination code the tile models take for `RES_ON`, the tile's six
+// groups of legs to VSS: enabled with any group on, and `zctl` the bits
+// themselves, which the termination weighs as the tile does, binary with 33
+// legs on the top bit.
 module rx_res_on (
   input [5:0] RES_ON,
   output zen,
   output [`TERMINATION_CTL_BITS-1:0] zctl
 );
   assign zen = |RES_ON;
-  for (genvar i = 0; i < `TERMINATION_CTL_BITS; i++) begin : leg
-    assign zctl[i] = $countones(RES_ON) >= i + 2;
-  end
+  assign zctl = RES_ON;
 endmodule
 
 // The front end's own sampler handover, which the real tiles run
@@ -66,7 +65,8 @@ endmodule
 // order with `shuffle`. `CLK16` is the tree's divided clock; the word changes
 // on its falling edge, as the tile's does.
 //
-// `VREF` sets the reference the front end slices against, mid-scale at 128.
+// `VREF` sets the reference the front end slices against: a higher code is a
+// lower threshold, as on the tile.
 // The duty-cycle corrector is the `dcc` model, on the clock ahead of the
 // tile as in the tile model. It passes the clock unchanged and gives
 // `cmp_q` for the calibration controller.

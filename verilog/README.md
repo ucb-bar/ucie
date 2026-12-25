@@ -42,7 +42,8 @@ modelled and everything else is dropped:
   lane is sampled decides whether it reads the bit or the edge.
 - **A receiver compares the level on its bump against `vref`.** So the
   reference ladder code decides where in that eye the threshold sits, and a code
-  outside the swing slices every UI the same way.
+  outside the swing slices every UI the same way. As on the tile, whose ladder
+  is driven through inverters, a higher code is a lower `vref`.
 
 Those two are what `verilog/common/training_tb.sv` sweeps, and what the MMIO
 training sequence in `scala/src/tilelink/Codegen.scala` sweeps over the same
@@ -53,10 +54,14 @@ offset it carries, the segment mismatch in the drivers, the phase noise of the
 clocking, and any channel beyond a wire.
 
 So the two axes of the eye do not come out the same shape. The **height** is
-real and both its edges are: `verilog/common/training_tb.sv` measures 0.516 V of
-it at the default codes, which is the supply divided by the driver's on
-resistance against the far termination, and a reference code outside that range
-kills the lane. The **width** comes out close to one UI, because little at
+real and both its edges are: the driver's own supply, `VDDQ`, below the core
+supply the reference ladder spans, divided by the driver's on resistance
+against the far termination, both with the tile's values, and a reference code
+outside that range kills the lane. `verilog/common/training_tb.sv` checks the
+terminated and unterminated eyes against where the tile's sit on its ladder,
+the defaults software leaves (`RX_VREF_TERMINATED`, `RX_VREF_UNTERMINATED`)
+against their middles, and that codes above the tile's terminated swing fail.
+The **width** comes out close to one UI, because little at
 this level closes it: a sample taken part way up an edge mostly still resolves
 to the old bit or the new one, so only a band a few ps wide around the boundary
 between two UI fails outright, besides the UI slip at each end of the run.
@@ -125,22 +130,21 @@ by assigning one interface member to another.
 The blackbox shims (`TX_EDIT4_DCC`, `RX_EDIT_DCC`, `RX_CKP`,
 `SIDEBAND_TX`, `High_Speed_Driver`) are
 the exception and cannot be fixed: their ports are `Bool()` on the Chisel side,
-so a design emitted from Chisel digitizes its bumps at the tile boundary no
-matter what. A full-stack AMS simulation therefore has an eye whose edge rate
-comes from the connect modules configured in `xcelium/amscf.scs` (`tr`/`tf`) and
-a rail-to-rail swing. Both training axes still work there -- which is what
-`TrainMainbandTestDriver` in `scala/test/src/tilelink/TileLinkSpec.scala`
-exercises -- but the level a lane slices against is the supply rather than the
-divider, so `rxctl_<lane>_vref` centres near the middle of the ladder rather
-than near the bottom of it.
+but the net between two shims carries nothing digital, so a full-stack AMS
+simulation resolves it as an electrical net, as a bench's plain `wire` is: the
+driver, the wire and the far termination are one analog node there too. Both
+training axes work there -- which is what `TrainMainbandTestDriver` in
+`scala/test/src/tilelink/TileLinkSpec.scala` exercises -- and its reference
+sweep closes where `training_tb`'s does.
 
 The shims also stand in for what the real tiles do that the tile models
 leave to their benches. The tiles send and receive bit 0 first, so the shims
 cancel the models' bit-reversing serdes trees with `shuffle`
 (`common/serdes_order_pkg.sv`). The RX tile runs its own front-end handover, so
 the RX shims drive the models' `a_en`/`a_pc`/`b_en`/`b_pc`/`sel_a` from
-`rx_afe_sequencer`. `RES_ON` (six legs to VSS) becomes the termination's enable
-and a count of legs on, and `VREF` is the reference code. Each tile's
+`rx_afe_sequencer`. `RES_ON` (six binary weighted groups of legs to VSS, 33 on
+the top bit) becomes the termination's enable and its `zctl` bits, which the
+termination weighs as the tile does, and `VREF` is the reference code. Each tile's
 duty-cycle corrector is the `dcc` model from `scala/resources/vsrc`, which passes the clock unchanged
 and answers the calibration controller on `cmp_q`.
 

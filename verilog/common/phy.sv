@@ -290,14 +290,17 @@ module phy_tb;
             assign intf.rxdata[i].vss = vss;
             assign intf.rxdata[i].rstb = ~reset;
             assign intf.rxdata[i].Dctrl = '0;
+            // Every termination leg on and the reference at the terminated
+            // code, as `setup_ucie` leaves a lane; the same on every RX tile
+            // below.
             assign intf.rxdata[i].zen = 1;
-            assign intf.rxdata[i].zctl = 0;
+            assign intf.rxdata[i].zctl = '1;
             assign intf.rxdata[i].a_pc = a_pc;
             assign intf.rxdata[i].a_en = a_en;
             assign intf.rxdata[i].b_pc = b_pc;
             assign intf.rxdata[i].b_en = b_en;
             assign intf.rxdata[i].sel_a = sel_a;
-            assign intf.rxdata[i].vref_sel = 80;
+            assign intf.rxdata[i].vref_sel = `RX_VREF_TERMINATED;
         end
     endgenerate
 
@@ -356,24 +359,24 @@ module phy_tb;
     assign intf.rxclkp.vdd = vdd;
     assign intf.rxclkp.vss = vss;
     assign intf.rxclkp.zen = 1;
-    assign intf.rxclkp.zctl = 0;
+    assign intf.rxclkp.zctl = '1;
     assign intf.rxclkp.a_pc = a_pc;
     assign intf.rxclkp.a_en = a_en;
     assign intf.rxclkp.b_pc = b_pc;
     assign intf.rxclkp.b_en = b_en;
     assign intf.rxclkp.sel_a = sel_a;
-    assign intf.rxclkp.vref_sel = 80;
+    assign intf.rxclkp.vref_sel = `RX_VREF_TERMINATED;
 
     assign intf.rxclkn.vdd = vdd;
     assign intf.rxclkn.vss = vss;
     assign intf.rxclkn.zen = 1;
-    assign intf.rxclkn.zctl = 0;
+    assign intf.rxclkn.zctl = '1;
     assign intf.rxclkn.a_pc = a_pc;
     assign intf.rxclkn.a_en = a_en;
     assign intf.rxclkn.b_pc = b_pc;
     assign intf.rxclkn.b_en = b_en;
     assign intf.rxclkn.sel_a = sel_a;
-    assign intf.rxclkn.vref_sel = 80;
+    assign intf.rxclkn.vref_sel = `RX_VREF_TERMINATED;
 
     assign intf.rxval.vdd = vdd;
     assign intf.rxval.vss = vss;
@@ -383,26 +386,26 @@ module phy_tb;
     assign intf.rxval.clk = intf.rxdata[0].clk;
     assign intf.rxval.rstb = ~reset;
     assign intf.rxval.zen = 1;
-    assign intf.rxval.zctl = 0;
+    assign intf.rxval.zctl = '1;
     assign intf.rxval.a_pc = a_pc;
     assign intf.rxval.a_en = a_en;
     assign intf.rxval.b_pc = b_pc;
     assign intf.rxval.b_en = b_en;
     assign intf.rxval.sel_a = sel_a;
-    assign intf.rxval.vref_sel = 80;
+    assign intf.rxval.vref_sel = `RX_VREF_TERMINATED;
 
     assign intf.rxtrk.vdd = vdd;
     assign intf.rxtrk.vss = vss;
     assign intf.rxtrk.clk = intf.rxdata[0].clk;
     assign intf.rxtrk.rstb = ~reset;
     assign intf.rxtrk.zen = 1;
-    assign intf.rxtrk.zctl = 0;
+    assign intf.rxtrk.zctl = '1;
     assign intf.rxtrk.a_pc = a_pc;
     assign intf.rxtrk.a_en = a_en;
     assign intf.rxtrk.b_pc = b_pc;
     assign intf.rxtrk.b_en = b_en;
     assign intf.rxtrk.sel_a = sel_a;
-    assign intf.rxtrk.vref_sel = 80;
+    assign intf.rxtrk.vref_sel = `RX_VREF_TERMINATED;
 
     // Raw tile output, and the same word past the lane's shuffler -- which is
     // what the digital PHY would hand on, in wire order, bit 0 first received.

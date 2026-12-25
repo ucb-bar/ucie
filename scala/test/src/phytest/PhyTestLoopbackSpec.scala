@@ -171,7 +171,7 @@ class PhyTestLoopbackHarness(numLanes: Int = 2, bufferDepthPerLane: Int = 10)
   dut.io.regs.loopbackRxctl.sample_negedge := io.rxSampleNegedge
   dut.io.regs.loopbackRxctl.tile.Dctrl := 0.U
   dut.io.regs.loopbackRxctl.tile.RES_ON := 0.U
-  dut.io.regs.loopbackRxctl.tile.VREF := RxDataLane.VrefMid.U
+  dut.io.regs.loopbackRxctl.tile.VREF := RxDataLane.VrefReset.U
   // Every corrector at its reset value: bypass at code 0.
   dut.io.regs.loopbackTxctl.dcc := DccCtlIO.bypass
   dut.io.regs.loopbackRxctl.dcc := DccCtlIO.bypass

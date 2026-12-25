@@ -34,12 +34,19 @@ object PsijSupplyModel {
     */
   val treeDelayPs = 125
 
+  /** The tracker's reference line per tap: the bench's 2 ps, or the 1.6 ps of
+    * the line's own model, which leaves part of a 16 GT/s period out of reach.
+    */
+  val refTapPs = 2.0
+  val lineModelRefTapPs = 1.6
+
   /** `replicaDivInit` is the replica divider's state at power-up. */
-  def defines(replicaDivInit: Int): Seq[String] = Seq(
+  def defines(replicaDivInit: Int, refTap: Double): Seq[String] = Seq(
     "UCIE_CLK_SKEW",
     s"CLK_DIST_DELAY_MU=${treeDelayPs}e-12",
     "CLK_DIST_DELAY_SIGMA=0.0",
-    s"PSIJ_REPLICA_DIV_INIT=$replicaDivInit"
+    s"PSIJ_REPLICA_DIV_INIT=$replicaDivInit",
+    s"PSIJ_REF_TAP_PS=$refTap"
   )
 
   /** Simulates `dut` under Xcelium on these models, for `runPs`, with no
@@ -49,7 +56,8 @@ object PsijSupplyModel {
       dut: => T,
       workDir: os.Path,
       runPs: Long,
-      replicaDivInit: Int
+      replicaDivInit: Int,
+      refTap: Double = refTapPs
   )(implicit p: Parameters) = {
     extraModels.foreach(m => require(os.exists(m), s"$m is missing"))
     os.makeDir.all(workDir)
@@ -57,7 +65,7 @@ object PsijSupplyModel {
     os.write.over(probe, s"run $runPs\n")
     Utils.simulate(
       dut,
-      Utils.writeXrunSimScriptWith(probe, defines(replicaDivInit)),
+      Utils.writeXrunSimScriptWith(probe, defines(replicaDivInit, refTap)),
       workDir,
       swapModels = swapModels,
       extraModels = extraModels
@@ -223,6 +231,248 @@ end
     """.trim,
     moduleItems = PsijTrackingTestDriver.items
   )
+}
+
+/** `psij_bring_up` from every replica-to-reference offset, at the bench's
+  * reference tap (`PsijTrackingSpec` runs it at 1.6 ps, where whole RX clock
+  * periods leave part of a 16 GT/s period out of reach).
+  *
+  * The replica's divider has no reset, so on silicon it meets the reference
+  * divider at any of 16 RX clock periods, plus a fixed part under a period that
+  * the two paths' delays set. The bench sets both: before each bring-up the
+  * reference line's fixed delay, and, on the RX clock edge on which the
+  * reference divider starts after `psij_bring_up` resets it, the replica's
+  * divider's state `k`, as it could have come up. It measures `x`, how far past
+  * the reference at the detector (no taps) the replica's next divided edge
+  * comes at phase 0, and from it the phase the search must stop at: the first
+  * whose `x`, less the phase's delay, falls inside the line. The passes put `x`
+  * 1 ps into an RX clock period, within a tap of the line's start, then at its
+  * odd sixteenths: 13/16 (102 ps at 16 GT/s) sits within a picosecond of a 1.6
+  * ps line's end, and 15/16 past it, where whole periods alone never reach.
+  * Each pass runs `k` from 0 to 15, every divide-by-16 offset. Every bring-up
+  * must:
+  *
+  *   - close the loop, on the predicted phase, within 15 steps;
+  *   - hold the code within 16 +- 4 and 2 codes, and the replica's edges within
+  *     3 ps of the reference's at the detector.
+  *
+  * Then an RX divider reset (`reset_dividers`) from the last lock: the
+  * reference divider is not on that reset, so the lock must hold with no new
+  * search.
+  */
+class PsijLockSweepTestDriver extends PsijTrackingTestDriverBase {
+  override def timeoutCycles: Int = PsijLockSweepTestDriver.timeoutCycles
+  setStimulus(
+    "PsijLockSweepTestDriver",
+    """
+begin : psij_lock_sweep
+  // An edge 1 ps past the reference at no taps, then the odd sixteenths of a
+  // period
+  real fracs[9] = '{1.0 / 125.2, 0.0625, 0.1875, 0.3125, 0.4375, 0.5625, 0.6875, 0.8125, 0.9375};
+  real x0, x, t0, xm;
+  int n, taps, sign, points = 0, worst = 0;
+  int hist[32] = '{default: 0};
+  psij_sweep_setup();
+  // The fixed part of the offset at the bench's own delays
+  psij_sweep_one(-1, 0, `PSIJ_TRK.REF_T0, n, x0, taps, sign);
+  foreach (fracs[f]) begin
+    // The line's fixed delay that puts x at fracs[f] of a period
+    xm = x0 - fracs[f] * psij_period;
+    while (xm < 0) xm += psij_period;
+    while (xm >= psij_period) xm -= psij_period;
+    t0 = `PSIJ_TRK.REF_T0 + xm;
+    for (int k = 0; k < 16; k++) begin
+      psij_sweep_one(f, k, t0, n, x, taps, sign);
+      hist[n]++;
+      if (n > worst) worst = n;
+      points++;
+    end
+  end
+  $display("psij sweep: %0d bring-ups, all locked; steps to lock at most %0d", points, worst);
+  for (int i = 0; i < 32; i++)
+    if (hist[i] != 0) $display("psij sweep: %0d steps: %0d bring-ups", i, hist[i]);
+  psij_sweep_div_reset();
+end
+    """.trim,
+    moduleItems =
+      PsijTrackingTestDriver.items + "\n" + PsijLockSweepTestDriver.items
+  )
+}
+
+object PsijLockSweepTestDriver {
+  val timeoutCycles = 800000
+
+  private val phy = "SimTop.harness.ucieTL.phy"
+  private val tile4 = s"$phy.rxdata4.verilogBlackBox"
+
+  def items: String =
+    """
+// LOCK SWEEP. The tracker's timed model and the reference divider.
+`define PSIJ_TRK @TILE4@.tracker
+`define PSIJ_REFDIV @PHY@.psijTrackerRefDiv
+
+// The replica's divider's state to start at the next reset of the reference
+// divider (-1: none), and x, measured three reference periods after it.
+int psij_sw_k = -1;
+real psij_sw_x = -1.0;
+bit psij_sw_meas = 1'b0;
+realtime psij_sw_ref0 = -1.0;
+int psij_sw_refdiv_resets = 0;
+always @(negedge `PSIJ_REFDIV.rst) begin
+  psij_sw_refdiv_resets++;
+  if (psij_sw_k >= 0) begin
+    @(posedge `PSIJ_ROOT);
+    `PSIJ_TRK.replica_div = 4'(psij_sw_k);
+    psij_sw_k = -1;
+    repeat (3) @(posedge `PSIJ_TRK.clk_clean_divided);
+    psij_sw_ref0 = $realtime + `PSIJ_TRK.ref_t0;
+    psij_sw_x = -1.0;
+    psij_sw_meas = 1'b1;
+  end
+end
+always @(`PSIJ_TRK.replica_div16)
+  if (psij_sw_meas && $realtime >= psij_sw_ref0) begin
+    psij_sw_x = $realtime - psij_sw_ref0;
+    psij_sw_meas = 1'b0;
+  end
+
+// The root's low time: what an odd phase adds to the even one below it.
+realtime psij_sw_rise = -1.0, psij_sw_fall = -1.0;
+real psij_sw_low = 0.0;
+always @(posedge `PSIJ_ROOT) begin
+  if (psij_sw_fall >= 0) psij_sw_low = $realtime - psij_sw_fall;
+  psij_sw_rise = $realtime;
+end
+always @(negedge `PSIJ_ROOT) psij_sw_fall = $realtime;
+
+// The lock: each replica divided edge against the reference's rising edge at
+// the detector, when within 50 ps of each other; positive is the replica late.
+realtime psij_sw_last_r = -1.0, psij_sw_last_e = -1.0;
+real psij_sw_skew_lo, psij_sw_skew_hi;
+int psij_sw_pairs;
+bit psij_sw_lockwin = 1'b0;
+task automatic psij_sw_skew(input real d);
+  if (d < psij_sw_skew_lo) psij_sw_skew_lo = d;
+  if (d > psij_sw_skew_hi) psij_sw_skew_hi = d;
+  psij_sw_pairs++;
+endtask
+always @(posedge `PSIJ_TRK.ref_clk) begin
+  psij_sw_last_r = $realtime;
+  if (psij_sw_lockwin && psij_sw_last_e >= 0 && $realtime - psij_sw_last_e < 50.0)
+    psij_sw_skew(-($realtime - psij_sw_last_e));
+end
+always @(`PSIJ_TRK.replica_div16) begin
+  psij_sw_last_e = $realtime;
+  if (psij_sw_lockwin && psij_sw_last_r >= 0 && $realtime - psij_sw_last_r < 50.0)
+    psij_sw_skew($realtime - psij_sw_last_r);
+end
+
+// The first phase whose x, less its delay, falls inside a line of `w` ps:
+// phase n is n / 2 periods plus, when odd, the root's low time. `near` is 1 if
+// a phase up to it sits within 2 ps of either end, where a step either way is
+// right.
+function automatic int psij_sw_predict(input real x, input real w, output bit near);
+  near = 1'b0;
+  for (int n = 0; n < 32; n++) begin
+    real xn;
+    xn = x - (n / 2) * psij_period - (n % 2) * psij_sw_low;
+    while (xn < 0) xn += 8 * psij_period;
+    while (xn >= 8 * psij_period) xn -= 8 * psij_period;
+    if (xn < 2.0 || (xn > w - 2.0 && xn < w + 2.0) || xn > 8 * psij_period - 2.0) near = 1'b1;
+    if (xn > 0 && xn <= w) return n;
+  end
+  return -1;
+endfunction
+
+// Every RX lane's line on 16 taps, as the tracker's lane is at mid-range, and
+// the global line on 28, as `psij_link_setup`, with no traffic.
+task automatic psij_sweep_setup();
+  setup_ucie();
+  for (int lane = 0; lane < `TRAIN_DATA_LANES + 2; lane++) set_rx_delay(lane, 16);
+  set_global_delay(28);
+  #200000;
+endtask
+
+// The loop's code over eight reads and the lock at the detector over 200 ns,
+// after 500 ns; fails unless both hold.
+task automatic psij_sweep_check_lock(input string what, output int lo, output int hi);
+  reg [63:0] v;
+  #500000;
+  lo = 31;
+  hi = 0;
+  for (int i = 0; i < 8; i++) begin
+    `READ_UCIE(regDrv, `PSIJ_TRACKER_CODE, v);
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  end
+  psij_sw_skew_lo = 1.0e9;
+  psij_sw_skew_hi = -1.0e9;
+  psij_sw_pairs = 0;
+  psij_sw_lockwin = 1'b1;
+  #200000;
+  psij_sw_lockwin = 1'b0;
+  if (lo < 12 || hi > 20 || hi - lo > 2)
+    $fatal(1, "psij sweep: %s: the code reads %0d..%0d, want within 16 +- 4 and 2 codes", what, lo, hi);
+  if (psij_sw_pairs < 50 || psij_sw_skew_lo < -3.0 || psij_sw_skew_hi > 3.0)
+    $fatal(1, "psij sweep: %s: %0d edge pairs at the detector, replica %+0.2f..%+0.2f ps off the reference",
+           what, psij_sw_pairs, psij_sw_skew_lo, psij_sw_skew_hi);
+endtask
+
+// One bring-up with the replica's divider started in state `k` and the
+// reference line's fixed delay at `t0` ps; `n` is the phase it stopped at.
+task automatic psij_sweep_one(input int pass, input int k, input real t0, output int n,
+                              output real x, output int taps, output int sign);
+  reg [63:0] v, sel;
+  int lo, hi, want;
+  real w, xm;
+  bit near;
+  string what;
+  `PSIJ_TRK.ref_t0 = t0;
+  if (k >= 0) psij_sw_k = k;
+  psij_sw_x = -1.0;
+  psij_bring_up(4, 16);
+  `READ_UCIE(regDrv, `PSIJ_TRACKER_AUTO_EN, v);
+  what = $sformatf("pass %0d, k %0d", pass, k);
+  if (v != 1) $fatal(1, "psij sweep: %s: psij_bring_up left the loop open", what);
+  `READ_UCIE(regDrv, `PSIJ_TRACKER_REF_DIV_SEL, sel);
+  n = 0;
+  for (int i = 4; i >= 0; i--) n = (n << 1) | ((n & 1) ^ sel[i]);
+  `READ_UCIE(regDrv, `PSIJ_TRACKER_DELAY, v);
+  taps = $countones(v);
+  `READ_UCIE(regDrv, `PSIJ_TRACKER_EARLY_INVERT, v);
+  sign = v;
+  x = psij_sw_x;
+  if (x < 0) $fatal(1, "psij sweep: %s: no offset measured", what);
+  w = 64 * `PSIJ_TRK.REF_TAP;
+  want = psij_sw_predict(x, w, near);
+  xm = x;
+  while (xm >= psij_period) xm -= psij_period;
+  psij_sweep_check_lock(what, lo, hi);
+  $display("psij sweep: pass %0d k %2d: line %5.1f ps, x %6.1f ps (%5.1f into a %5.1f ps period, %s on whole periods), phase %2d (predicted %2d%s), tap %2d, sign %0d, code %0d..%0d, replica %+0.2f..%+0.2f ps off",
+           pass, k, t0, x, xm, psij_period, (xm > 0 && xm <= w) ? "in reach" : "out of reach",
+           n, want, near ? ", near an end" : "", taps, sign, lo, hi, psij_sw_skew_lo,
+           psij_sw_skew_hi);
+  if (n > 15) $fatal(1, "psij sweep: %s: %0d steps, more than 15", what, n);
+  if (n != want && !(near && (n == want + 1 || n == want - 1)))
+    $fatal(1, "psij sweep: %s: stopped at phase %0d, the edge comes in reach at %0d", what, n, want);
+endtask
+
+// From the last lock, an RX divider reset with the clocks stopped, as
+// `reset_dividers` does it: the reference divider must not restart, and the
+// lock must hold.
+task automatic psij_sweep_div_reset();
+  int resets, lo, hi;
+  reg [63:0] code0, v;
+  `READ_UCIE(regDrv, `PSIJ_TRACKER_CODE, code0);
+  resets = psij_sw_refdiv_resets;
+  reset_dividers();
+  if (psij_sw_refdiv_resets != resets)
+    $fatal(1, "psij sweep: reset_dividers reset the reference divider");
+  psij_sweep_check_lock("after reset_dividers", lo, hi);
+  $display("psij sweep: after reset_dividers: code %0d before, %0d..%0d after, replica %+0.2f..%+0.2f ps off, no new search",
+           code0, lo, hi, psij_sw_skew_lo, psij_sw_skew_hi);
+endtask
+""".replace("@PHY@", phy).replace("@TILE4@", tile4)
 }
 
 object PsijTrackingTestDriver {
@@ -499,8 +749,9 @@ class PsijTrackingSpec extends AnyFunSpec {
       "should lock mid-range from the registers and hold lane 4 still through a droop, a sine and noise, where the untracked lanes drift, using Xcelium"
     ) {
       implicit val p = Parameters.empty
-      // The replica divider starts out of the reference's reach, so the
-      // bring-up has to restart the reference divider.
+      // The replica's divider powers up in state 4. Whatever it is, the
+      // bring-up resets the reference divider and steps its phase until a
+      // replica edge comes in reach (the lock sweep below runs every state).
       PsijSupplyModel.simulate(
         new SimTop(new PsijTrackingTestDriver, psij = true),
         Utils.buildRoot / "PsijTracking_should_hold_lane_4_still_using_Xcelium",
@@ -513,14 +764,26 @@ class PsijTrackingSpec extends AnyFunSpec {
       "should follow a supply step faster and dither more as its gain rises, with no limit cycle beyond a step, using Xcelium"
     ) {
       implicit val p = Parameters.empty
-      // A start with the replica's falling edge in reach, so no restarts and
-      // sign 1. The other test starts out of reach and restarts the reference
-      // divider until an edge comes in reach.
+      // A power-up state of the replica's divider other than the first
+      // test's, so the bring-up stops on another phase.
       PsijSupplyModel.simulate(
         new SimTop(new PsijTrackerGainTestDriver, psij = true),
         Utils.buildRoot / "PsijTracking_gain_sweep_using_Xcelium",
         runPs,
         replicaDivInit = 0
+      )
+    }
+
+    it(
+      "should lock on the predicted reference phase from every replica-to-reference offset at 1.6 ps a reference tap, in at most 15 steps, and hold the lock through an RX divider reset, using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      PsijSupplyModel.simulate(
+        new SimTop(new PsijLockSweepTestDriver, psij = true),
+        Utils.buildRoot / "PsijTracking_lock_sweep_using_Xcelium",
+        PsijLockSweepTestDriver.timeoutCycles.toLong * 2000 + 1000000,
+        replicaDivInit = 0,
+        refTap = PsijSupplyModel.lineModelRefTapPs
       )
     }
   }

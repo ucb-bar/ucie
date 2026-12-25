@@ -56,19 +56,38 @@ module training_tb;
     // spread of the clock tree.
     localparam int PHASE_POINTS = 32;
     localparam int PHASE_STEP = 2;
-    // Reference codes to sweep, as `VREF_POINTS` steps of `VREF_STEP` up the
-    // ladder. The ladder spans the whole supply and the receiver only ever sees
-    // `RX_V_HIGH` of it, so the swing is in the bottom half and the sweep runs
-    // past the top of it to find that edge.
+    // Reference codes to sweep, as `VREF_POINTS` steps of `VREF_STEP` down the
+    // ladder from its top code. A higher code is a lower reference, so point i
+    // slices i steps above VSS, the first at VSS itself. The ladder spans the
+    // whole supply and the receiver only ever sees `RX_V_HIGH` of it, so the
+    // swing is in the bottom half and the sweep runs past the top of it to
+    // find that edge.
     localparam int VREF_POINTS = 16;
     localparam int VREF_STEP = 16;
+    localparam int VREF_TOP = (2 ** `RDAC_SEL_BITS) - 1;
     // Reference code to hold the lane at while the sampling point is swept:
-    // `RX_V_HIGH`/2, the middle of the swing the nominal driver and termination
-    // impedances divide down to. The weakest termination code the sweep uses
-    // puts the real swing a little above that, so this sits just below its
-    // middle -- which is the point, since a code that only works dead centre
-    // would say nothing about the eye around it.
-    localparam int VREF_CENTER = (2 ** `RDAC_SEL_BITS) * `RX_VTF / 2;
+    // the one that slices at `RX_V_HIGH`/2, the middle of the swing the
+    // nominal driver and termination impedances divide down to. The bench's
+    // driver is stronger than nominal, which puts the real swing a little
+    // above that, so this sits just below its middle -- which is the point,
+    // since a code that only works dead centre would say nothing about the eye
+    // around it.
+    localparam int VREF_CENTER = VREF_TOP -
+        int'((`RX_V_HIGH / 2 + `RDAC_FRONT_END_OFS) * (2 ** `RDAC_SEL_BITS) / `VDD);
+
+    // Where the tile's eyes sit on its ladder, from the tile's own front end,
+    // rounded: terminated with every leg on and the driver at full strength,
+    // the middle near 0xC0 and the highest threshold the swing still crosses
+    // near 0x90; unterminated, the middle near 0xA8. These are literals, not
+    // derived from the models' constants, so a model whose driver supply,
+    // drive or ladder drifts off the tile's fails here, and so does a default
+    // that does not suit the tile.
+    localparam int TILE_TERM_MID = 'hc0;
+    localparam int TILE_TERM_EDGE = 'h90;
+    localparam int TILE_UNTERM_MID = 'ha8;
+    // Codes that slice above the terminated swing on the tile, so must here: a
+    // terminated default these models once took, and mid-scale.
+    localparam int ABOVE_SWING[2] = '{80, 128};
 
     // Word periods to let a code settle before the word is read.
     localparam int SETTLE_WORDS = 6;
@@ -251,6 +270,12 @@ module training_tb;
         rot = (first === second) ? rotation_of(first) : -1;
     endtask
 
+    // The level reference code `code` slices at: the ladder's, counted down
+    // from the top, less `RDAC_FRONT_END_OFS`.
+    function automatic real volts_at(input int code);
+        volts_at = `VDD * (VREF_TOP - code) / (2.0 ** `RDAC_SEL_BITS) - `RDAC_FRONT_END_OFS;
+    endfunction
+
     // Longest run of equal, non-failing scores, as a start index and a length.
     task automatic longest_run(
         input int score[],
@@ -280,9 +305,56 @@ module training_tb;
         end
     endtask
 
+    // One sweep of the reference ladder at `phase`, as `VREF_POINTS` codes down
+    // from the top. Hands back the longest run of clean codes as a start index
+    // and length, the code in its middle, and its lowest code: the highest
+    // threshold the swing still crosses.
+    task automatic ref_sweep(
+        input int phase,
+        input string what,
+        output int start,
+        output int len,
+        output int mid,
+        output int last
+    );
+        int score[VREF_POINTS];
+        int r;
+        string line;
+        $display("");
+        $display("Reference sweep, %s, at phase %0d", what, phase);
+        for (int i = 0; i < VREF_POINTS; i++) begin
+            measure(phase, VREF_TOP - i * VREF_STEP, r);
+            score[i] = r;
+            $display("  vref_sel %3d (%0.3f V): %s",
+                     VREF_TOP - i * VREF_STEP, volts_at(VREF_TOP - i * VREF_STEP),
+                     r < 0 ? "no clean word" : $sformatf("word boundary %0d", r));
+        end
+        longest_run(score, VREF_POINTS, start, len);
+        mid = VREF_TOP - (start + len / 2) * VREF_STEP;
+        last = VREF_TOP - (start + len - 1) * VREF_STEP;
+        line = "";
+        for (int i = 0; i < VREF_POINTS; i++)
+            line = {line, (i >= start && i < start + len) ? "#" : "."};
+        $display("  eye: %s  (%0d codes, %0.3f V tall, middle at code %0d, highest threshold crossed at code %0d)",
+                 line, len, len * VREF_STEP * `VDD / (2.0 ** `RDAC_SEL_BITS), mid, last);
+    endtask
+
+    // Checks that code `code` receives cleanly at `phase`, or with `clean`
+    // low that it does not.
+    task automatic expect_code(input int phase, input int code, input bit clean, input string what);
+        int r;
+        measure(phase, code, r);
+        $display("  %s, vref_sel %3d (%0.3f V): %s", what, code, volts_at(code),
+                 r < 0 ? "no clean word" : $sformatf("word boundary %0d", r));
+        if (clean && r < 0)
+            $error("Error: %s, vref_sel %0d, does not receive", what, code);
+        if (!clean && r >= 0)
+            $error("Error: %s, vref_sel %0d, receives, but slices above the tile's swing", what, code);
+    endtask
+
     int phase_score[PHASE_POINTS];
-    int vref_score[VREF_POINTS];
     int phase_start, phase_len, vref_start, vref_len;
+    int term_edge, unterm_start, unterm_len, unterm_mid, unterm_edge;
     int trained_phase, trained_vref;
     int rot;
     string row;
@@ -312,13 +384,14 @@ module training_tb;
         txclk_intf.DataIN = shuffle(CLK_PATTERN);
         txdata_intf.DataIN = shuffle(PATTERN);
 
-        // Termination on at its weakest code, and the clock lane sliced at the
-        // middle of its swing. Only the data lane's reference is swept.
+        // Every termination leg on, as `setup_ucie` leaves a lane, and the
+        // clock lane sliced at the middle of its swing. Only the data lane's
+        // reference is swept.
         rxclk_intf.zen = 1'b1;
-        rxclk_intf.zctl = 0;
+        rxclk_intf.zctl = '1;
         rxclk_intf.vref_sel = VREF_CENTER[`RDAC_SEL_BITS-1:0];
         rxdata_intf.zen = 1'b1;
-        rxdata_intf.zctl = 0;
+        rxdata_intf.zctl = '1;
         rxdata_intf.vref_sel = VREF_CENTER[`RDAC_SEL_BITS-1:0];
 
         #50000;
@@ -356,26 +429,8 @@ module training_tb;
 
         // SWEEP 2: what level the lane is sliced against, at the sampling point
         // the first sweep found.
-        $display("");
-        $display("Reference sweep at phase %0d", trained_phase);
-        for (int i = 0; i < VREF_POINTS; i++) begin
-            measure(trained_phase, i * VREF_STEP, rot);
-            vref_score[i] = rot;
-            $display("  vref_sel %3d (%0.3f V): %s",
-                     i * VREF_STEP,
-                     `VDD * (i * VREF_STEP) / (2.0 ** `RDAC_SEL_BITS),
-                     rot < 0 ? "no clean word" : $sformatf("word boundary %0d", rot));
-        end
-        longest_run(vref_score, VREF_POINTS, vref_start, vref_len);
-        trained_vref = (vref_start + vref_len / 2) * VREF_STEP;
-        row = "";
-        for (int i = 0; i < VREF_POINTS; i++) begin
-            row = {row, (i >= vref_start && i < vref_start + vref_len)
-                        ? "#" : "."};
-        end
-        $display("  eye: %s  (%0d codes, %0.3f V tall)",
-                 row, vref_len,
-                 vref_len * VREF_STEP * `VDD / (2.0 ** `RDAC_SEL_BITS));
+        ref_sweep(trained_phase, "terminated, every leg on", vref_start, vref_len,
+                  trained_vref, term_edge);
 
         // The link at the codes the two sweeps picked.
         $display("");
@@ -403,6 +458,59 @@ module training_tb;
                    MIN_EYE_SWING * `RX_V_HIGH);
         if (vref_len == VREF_POINTS)
             $error("Error: every reference code receives, so the slicer is not comparing against it");
+
+        // THE DEFAULTS. The terminated eye has to sit where the tile's does,
+        // and the code software leaves on a terminated lane has to be in its
+        // middle; the codes that slice above the tile's swing must not
+        // receive. A model with too tall a swing passes a wrong default; this
+        // is what catches it.
+        $display("");
+        $display("Defaults against the terminated eye (the tile's: middle near %0d, highest threshold near %0d)",
+                 TILE_TERM_MID, TILE_TERM_EDGE);
+        if (trained_vref > TILE_TERM_MID + VREF_STEP || trained_vref < TILE_TERM_MID - VREF_STEP)
+            $error("Error: the terminated eye's middle is code %0d, more than a sweep step from the tile's %0d",
+                   trained_vref, TILE_TERM_MID);
+        if (term_edge > TILE_TERM_EDGE + VREF_STEP || term_edge < TILE_TERM_EDGE - VREF_STEP)
+            $error("Error: the terminated swing is last crossed at code %0d, more than a sweep step from the tile's %0d",
+                   term_edge, TILE_TERM_EDGE);
+        if (`RX_VREF_TERMINATED > trained_vref + VREF_STEP ||
+                `RX_VREF_TERMINATED < trained_vref - VREF_STEP)
+            $error("Error: the terminated default %0d is more than a sweep step from the eye's middle %0d",
+                   `RX_VREF_TERMINATED, trained_vref);
+        expect_code(trained_phase, `RX_VREF_TERMINATED, 1, "the terminated default");
+        expect_code(trained_phase, `RX_VREF_TERMINATED - VREF_STEP, 1,
+                    "a sweep step above the terminated default's threshold");
+        expect_code(trained_phase, `RX_VREF_TERMINATED + VREF_STEP, 1,
+                    "a sweep step below the terminated default's threshold");
+        // A lane the controller terminates while its `VREF` is still at the
+        // reset code
+        expect_code(trained_phase, `RX_VREF_UNTERMINATED, 1, "the reset code, terminated");
+        foreach (ABOVE_SWING[k])
+            expect_code(trained_phase, ABOVE_SWING[k], 0, "a code above the tile's terminated swing");
+
+        // SWEEP 3: the same, with the data lane's termination off. The bump
+        // then swings from VSS to the driver's supply.
+        rxdata_intf.zen = 1'b0;
+        rxdata_intf.zctl = '0;
+        ref_sweep(trained_phase, "unterminated", unterm_start, unterm_len, unterm_mid, unterm_edge);
+        if (unterm_len == VREF_POINTS || unterm_len == 0)
+            $error("Error: the unterminated reference eye is not bounded (%0d codes)", unterm_len);
+        if (unterm_mid > TILE_UNTERM_MID + VREF_STEP || unterm_mid < TILE_UNTERM_MID - VREF_STEP)
+            $error("Error: the unterminated eye's middle is code %0d, more than a sweep step from the tile's %0d",
+                   unterm_mid, TILE_UNTERM_MID);
+        if (`RX_VREF_UNTERMINATED > unterm_mid + VREF_STEP ||
+                `RX_VREF_UNTERMINATED < unterm_mid - VREF_STEP)
+            $error("Error: the unterminated default %0d is more than a sweep step from the eye's middle %0d",
+                   `RX_VREF_UNTERMINATED, unterm_mid);
+        expect_code(trained_phase, `RX_VREF_UNTERMINATED, 1, "the unterminated default");
+        expect_code(trained_phase, `RX_VREF_UNTERMINATED - VREF_STEP, 1,
+                    "a sweep step above the unterminated default's threshold");
+        expect_code(trained_phase, `RX_VREF_UNTERMINATED + VREF_STEP, 1,
+                    "a sweep step below the unterminated default's threshold");
+        // A rate the controller leaves unterminated keeps the terminated code
+        expect_code(trained_phase, `RX_VREF_TERMINATED, 1, "the terminated default, unterminated");
+        rxdata_intf.zen = 1'b1;
+        rxdata_intf.zctl = '1;
 
         $display("Training complete.");
         $finish;

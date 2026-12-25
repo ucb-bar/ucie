@@ -52,6 +52,10 @@ endmodule
 // it gates the equalizer's PMOS headers directly: a zero turns its segment on.
 // So the output is high impedance with `ENP`, `ENN` and `ENN_EQ` all zeros and
 // `ENP_EQ` all ones.
+//
+// Each rail is its enabled segments in parallel, in series with
+// `TX_DRIVER_R_SERIES`: about 22 ohm with all nine on. The pull-up runs from
+// `vddq`, the driver's own supply, which the tile model makes at `VDDQ`.
 module tx_tile_driver (
     input din,
     input [`TX_DRIVER_SEGMENTS-1:0] ENP, ENN,
@@ -62,7 +66,7 @@ module tx_tile_driver (
     electrical dout, vddq, vss;
 
     integer i, pu_on, pd_on, pu_eq_on, pd_eq_on;
-    real d;
+    real d, gpu, gpd;
     analog begin
         // Count the enabled segments on each rail.
         pu_on = 0;
@@ -88,13 +92,17 @@ module tx_tile_driver (
 
         d = transition(din, 0, `EYE_TX_SLEW * 1p);
 
-        I(vddq, dout) <+ V(vddq, dout) * d * (
-            transition(pu_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_R_SEGMENT
-            + transition(pu_eq_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_EQ_R_SEGMENT
+        // Each rail's segments, as far on as the ramp has them, then the
+        // series resistance they share.
+        gpu = d * transition(pu_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_R_SEGMENT;
+        gpd = (1 - d) * transition(pd_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_R_SEGMENT;
+        I(vddq, dout) <+ V(vddq, dout) * (
+            gpu / (1 + `TX_DRIVER_R_SERIES * gpu)
+            + d * transition(pu_eq_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_EQ_R_SEGMENT
         );
-        I(dout, vss) <+ V(dout, vss) * (1 - d) * (
-            transition(pd_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_R_SEGMENT
-            + transition(pd_eq_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_EQ_R_SEGMENT
+        I(dout, vss) <+ V(dout, vss) * (
+            gpd / (1 + `TX_DRIVER_R_SERIES * gpd)
+            + (1 - d) * transition(pd_eq_on, 0, `T_RISE_FALL_DEFAULT * 1p) / `TX_DRIVER_EQ_R_SEGMENT
         );
 
         // Leakage through the segments that are off or not selected.

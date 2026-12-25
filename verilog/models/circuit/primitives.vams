@@ -5,6 +5,10 @@
 // circuit. `models/eye` has no counterpart for them, because nothing at that
 // level is built out of anything.
 
+// Reference ladder feeding a lane's slicer, as at the eye level: a higher
+// `sel` is a lower reference, as the tile's ladder, driven through inverters,
+// gives, and `RDAC_FRONT_END_OFS` below the ladder, where the tile's offset
+// loop puts the threshold.
 module rdac(out, sel, vdd, vss);
     output out;
     input [`RDAC_SEL_BITS-1:0] sel;
@@ -13,7 +17,10 @@ module rdac(out, sel, vdd, vss);
     electrical out, vdd, vss;
 
     analog begin
-        V(out, vss) <+ V(vdd, vss) * transition(sel, 0, `T_RISE_FALL_DEFAULT * 1p) / (2 ** `RDAC_SEL_BITS);
+        V(out, vss) <+ V(vdd, vss)
+            * transition((2 ** `RDAC_SEL_BITS) - 1 - sel, 0, `T_RISE_FALL_DEFAULT * 1p)
+            / (2 ** `RDAC_SEL_BITS)
+            - `RDAC_FRONT_END_OFS;
     end
 endmodule
 
