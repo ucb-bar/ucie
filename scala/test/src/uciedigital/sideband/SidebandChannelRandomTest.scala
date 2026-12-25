@@ -467,6 +467,9 @@ class SidebandChannelRandomTest
         val out = new Bundle {
           val bits = Output(UInt(sbLinkW.W))
           val fwClock = Output(UInt(1.W))
+          // The bumps as a receiver reads them, see [[SbBumpProbe]]
+          val rxPulse = Output(Bool())
+          val rxBit = Output(Bool())
         }
         val ctrl = new Bundle {
           val txMode = Input(SBRxTxMode())
@@ -503,22 +506,27 @@ class SidebandChannelRandomTest
     // emits passes through a pair of bump drivers first: `link.out` here is the
     // serialized stream a receiver on the bumps would see, which is what the
     // checks below reassemble.
-    io.link.out.bits := SbDriver
-      .bump(
-        dut.io.link.out.clk,
-        dut.io.link.out.d0.asBool,
-        dut.io.link.out.d1.asBool,
-        includeDefaultModels = true
-      )
-      .asUInt
-    io.link.out.fwClock := SbDriver
-      .bump(
-        dut.io.link.out.clk,
-        dut.io.link.out.fwClockD0.asBool,
-        dut.io.link.out.fwClockD1.asBool,
-        includeDefaultModels = true
-      )
-      .asUInt
+    val linkData = SbDriver.bump(
+      dut.io.link.out.clk,
+      dut.io.link.out.d0.asBool,
+      dut.io.link.out.d1.asBool,
+      includeDefaultModels = true
+    )
+    val linkClock = SbDriver.bump(
+      dut.io.link.out.clk,
+      dut.io.link.out.fwClockD0.asBool,
+      dut.io.link.out.fwClockD1.asBool,
+      includeDefaultModels = true
+    )
+    io.link.out.bits := linkData.asUInt
+    io.link.out.fwClock := linkClock.asUInt
+    val linkProbe = Module(new SbBumpProbe)
+    linkProbe.io.clock := dut.io.link.out.clk
+    linkProbe.io.reset := reset.asAsyncReset
+    linkProbe.io.data := linkData
+    linkProbe.io.fwClock := linkClock
+    io.link.out.rxPulse := linkProbe.io.pulse
+    io.link.out.rxBit := linkProbe.io.bit
 
     block(Verification) {
       block(Verification.Cover) {
@@ -2020,8 +2028,8 @@ class SidebandChannelRandomTest
               rdiCreditReturn = consumesCredit(packet)
             }
           linkOut.observe(
-            c.io.link.out.fwClock.peek().litValue != 0,
-            c.io.link.out.bits.peek().litValue
+            c.io.link.out.rxPulse.peek().litToBoolean,
+            c.io.link.out.rxBit.peek().litValue
           )
         }
         def tick(): Unit = {
@@ -2499,7 +2507,7 @@ class SidebandChannelRandomTest
           c.clock.step(20)
           linkOut.clear()
           for (_ <- 0 until 4) {
-            c.io.link.out.fwClock.expect(0.U)
+            c.io.link.out.rxPulse.expect(false.B)
             tick()
           }
           assert(
@@ -2696,7 +2704,7 @@ class SidebandChannelRandomTest
         expectRoute(RdiPort, freezeBlockMsg)
         sendRdi(freezeBlockMsg)
         for (_ <- 0 until 64) {
-          c.io.link.out.fwClock.expect(0.U)
+          c.io.link.out.rxPulse.expect(false.B)
           c.io.link.ctrl.allPacketsSent.expect(true.B)
           tick()
         }

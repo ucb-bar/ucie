@@ -847,12 +847,36 @@ module MBTrainSM_checker (
                                 req_tx_data[21:14] == REQ ||
                                 !in_ls || !in_mbtrain));
 
-  // The remote's exit to phy retrain req abandons ours, so we send no more
-  // and leave for PHYRETRAIN
+  // The remote's exit to phy retrain req leaves our first req to go out, as
+  // the remote's responder waits for it, and nothing after that. Then we
+  // leave for PHYRETRAIN.
   assert_mbt_ls_quiet: assert property (
-    ls_on && tx_req_bits != '0 |-> !r_got_e[RT]);
+    ls_on && tx_req_bits != '0 && r_got_e[RT] |->
+    (tx_req_bits & 5'b11001) != '0);
   assert_mbt_ls_rt_exit: assert property (
     moved && state_q == LINKSPEED && r_got[RT] |-> state == TO_PHYRETRAIN);
+  // Our first req, error, done or exit to phy retrain, went out in this
+  // LINKSPEED. A stall's resend counts too.
+  logic ls_first_out;
+  always_ff @(posedge clk or posedge rst)
+    if (rst) ls_first_out <= 1'b0;
+    else if (!in_ls) ls_first_out <= 1'b0;
+    else if (ls_on && (tx_req_bits & 5'b11001) != '0) ls_first_out <= 1'b1;
+  // So LINKSPEED never ends with it unsent, whatever the remote asked
+  assert_mbt_ls_first_out: assert property (
+    moved && state_q == LINKSPEED |-> ls_first_out);
+  // Our first req goes out after the remote's exit to phy retrain req
+  cover_mbt_ls_first_after_rt: cover property (
+    ls_on && (tx_req_bits & 5'b11001) != '0 && r_got_e[RT]);
+  // Likewise once the remote answered our error req its responder waits for
+  // our exit req, so LINKSPEED never ends with it unsent, even when the
+  // remote's speed degrade comes first
+  assert_mbt_ls_exit_out: assert property (
+    moved && state_q == LINKSPEED && l_got[E] |-> (l_sent & 5'b00110) != '0);
+  // Our exit to repair req goes out after we answered the remote's speed
+  // degrade req
+  cover_mbt_ls_repair_after_spd: cover property (
+    ls_on && tx_req_bits[RP] && r_ans_e[SD]);
 
   // Where LINKSPEED goes
   assert_mbt_ls_to_linkinit: assert property (

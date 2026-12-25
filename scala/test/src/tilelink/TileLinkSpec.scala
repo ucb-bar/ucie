@@ -234,6 +234,11 @@ abstract class SVTestDriver extends TestDriver {
     */
   def dumpWaves: Boolean = true
 
+  /** Whether the PLLs' 100 MHz reference runs. Without it the pin is held low,
+    * as on a board whose reference is missing.
+    */
+  def refClockRunning: Boolean = true
+
   val tltReg = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltMb = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
 
@@ -312,8 +317,11 @@ ${Codegen.indent(moduleItems)}
   always #${digitalBypassHalfPeriodPs} ucieDigitalBypassClock = ~ucieDigitalBypassClock;
   // 800 MHz sideband bypass.
   always #625 ucieSidebandBypassClock = ~ucieSidebandBypassClock;
-  // 100 MHz: the PLL multiplies this by 80 to reach 8 GHz.
-  always #5000 ucieRefClock = ~ucieRefClock;
+${
+          if (refClockRunning)
+            "  // 100 MHz: the PLL multiplies this by 80 to reach 8 GHz.\n  always #5000 ucieRefClock = ~ucieRefClock;"
+          else "  // No reference clock: the pin stays low."
+        }
 
   initial begin
     repeat(${timeoutCycles}) @(posedge digitalClock);
@@ -4817,6 +4825,11 @@ begin : zq
     $$display("FAIL: a step saturated (sat %b) with the resistor fitted", sat[2:0]);
     fails = fails + 1;
   end
+  if (zq_bad_steps(sat, res_on, enp, enn) != 0) begin
+    $$display("FAIL: software rejects the codes (steps %b) with the resistor fitted",
+              zq_bad_steps(sat, res_on, enp, enn));
+    fails = fails + 1;
+  end
   check_zq_codes("controller", res_on, enp, enn, fails);
   check_zq_rest("after done", fails);
 ${if (manual) manualRun else ""}
@@ -4832,28 +4845,62 @@ end
   )
 }
 
-/** No resistor on the ZQ bump: every step of both searches saturates. */
-class ZqCalOpenTestDriver extends SVTestDriver {
+/** No resistor on the ZQ bump, and software must reject every step's result
+  * (`zq_bad_steps`), from the controller and from the search in software.
+  *
+  * With `float` the bare pad, and the pull-up's node with nothing on it, sit at
+  * that fraction of VDDQ (the model's `+ZQ_FLOAT`, which the run takes from
+  * `ZqCalOpenTestDriver.plusargs`). Without it the model holds them at VSS and
+  * VDDQ, and every step saturates. Floating high, every search ends one code
+  * above 0 with no step saturated, so only the codes show the resistor is
+  * missing.
+  */
+class ZqCalOpenTestDriver(float: Option[String] = None) extends SVTestDriver {
   override def zqResistorFitted: Boolean = false
+  override def desiredName = float match {
+    case None    => "ZqCalOpenTestDriver"
+    case Some(v) => s"ZqCalOpenFloat${v.replace(".", "p")}TestDriver"
+  }
+
+  private val satChecks = if (float.isEmpty) s"""
+  if (done != 1 || sat != 3'b111) begin
+    $$display("FAIL: with no resistor every step should saturate");
+    fails = fails + 1;
+  end""" else s"""
+  if (done != 1) begin
+    $$display("FAIL: the calibration never finished");
+    fails = fails + 1;
+  end"""
 
   setStimulus(
-    "ZqCalOpenTestDriver",
+    desiredName,
     s"""
 begin : zq_open
-  reg [63:0] done, sat, res_on, enp, enn;
+  reg [63:0] done, sat, res_on, enp, enn, bad;
   integer fails;
   fails = 0;
 
   zq_calibrate(done, sat, res_on, enp, enn);
-  $$display("Open: done %0d, sat %b, codes %0d/%h/%h", done, sat[2:0], res_on, enp, enn);
-  if (done != 1 || sat != 3'b111) begin
-    $$display("FAIL: with no resistor every step should saturate");
+  bad = zq_bad_steps(sat, res_on, enp, enn);
+  $$display("Open: done %0d, sat %b, codes %0d/%h/%h, rejected steps %b", done, sat[2:0],
+            res_on, enp[8:0], enn[8:0], bad[2:0]);$satChecks
+  if (bad != 3'b111) begin
+    $$display("FAIL: with no resistor software should reject every step");
     fails = fails + 1;
   end
   zq_calibrate_manual(sat, res_on, enp, enn);
-  $$display("Open, manual: sat %b, codes %0d/%h/%h", sat[2:0], res_on, enp, enn);
+  bad = zq_bad_steps(sat, res_on, enp, enn);
+  $$display("Open, manual: sat %b, codes %0d/%h/%h, rejected steps %b", sat[2:0], res_on,
+            enp[8:0], enn[8:0], bad[2:0]);${
+        if (float.isEmpty) s"""
   if (sat != 3'b111) begin
     $$display("FAIL: with no resistor every step of the manual search should saturate");
+    fails = fails + 1;
+  end"""
+        else ""
+      }
+  if (bad != 3'b111) begin
+    $$display("FAIL: with no resistor software should reject every step of the manual search");
     fails = fails + 1;
   end
   check_zq_rest("at the end", fails);
@@ -4863,6 +4910,13 @@ end
           """.trim,
     moduleItems = ZqCalTestDriver.items
   )
+}
+
+object ZqCalOpenTestDriver {
+
+  /** What the model needs on the run's command line for `float`. */
+  def plusargs(float: Option[String]): Seq[String] =
+    float.map(v => s"+ZQ_FLOAT=$v").toSeq
 }
 
 /** The UCIe controller's RX termination with `rxTermFromRateTable`: a lane it
@@ -5860,6 +5914,22 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
         Utils.buildRoot / "UcieTL_should_report_every_ZQ_step_saturated_with_no_resistor_using_Xcelium"
       )
     }
+
+    // A bare pad floats, and which way is not known: try both
+    for ((float, how) <- Seq("1.0" -> "high", "0.0" -> "low"))
+      it(
+        s"should reject every ZQ step with no resistor and the pad floating $how using Xcelium"
+      ) {
+        implicit val p = Parameters.empty
+        Utils.simulate(
+          new SimTop(new ZqCalOpenTestDriver(Some(float))),
+          Utils.writeXrunSimScriptWith(
+            Utils.probeFile,
+            plusargs = ZqCalOpenTestDriver.plusargs(Some(float))
+          ),
+          Utils.buildRoot / s"UcieTL_should_reject_every_ZQ_step_with_the_pad_floating_${how}_using_Xcelium"
+        )
+      }
 
     it(
       "should terminate the controller's lanes at the rate table's code using Xcelium"

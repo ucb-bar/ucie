@@ -810,8 +810,9 @@ begin : gated_align
   // The shipped setting on these lines: the first edge after a park trails
   // each MBINIT burst, and the link must not come up.
   if (up_a || up_b) $fatal(1, "the link came up on the shipped setting");
-  if (`LTSM_A.io_currentState != 5'h18 && `LTSM_B.io_currentState != 5'h18)
-    $fatal(1, "neither die ended in TRAINERROR");
+  $display("ga_trainerrors A %0d B %0d", trainerrors_a, trainerrors_b);
+  if (trainerrors_a == 0 && trainerrors_b == 0)
+    $fatal(1, "neither die reached TRAINERROR");
   if (bs_A_late == 0 && bs_B_late == 0)
     $fatal(1, "the link failed, but every burst's first UI was sampled");
 """)

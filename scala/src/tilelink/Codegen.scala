@@ -42,6 +42,7 @@ import edu.berkeley.cs.uciedigital.phy.macros.{
 import edu.berkeley.cs.uciedigital.phy.Phy
 import edu.berkeley.cs.uciedigital.phy.macros.clocking.ClockingTile
 import edu.berkeley.cs.uciedigital.common.LTSMState
+import edu.berkeley.cs.uciedigital.top.UcieDigitalTopParams
 import edu.berkeley.cs.uciedigital.logphy.{
   LogPhyTrainerParams,
   MainbandClockWaveform,
@@ -590,6 +591,30 @@ object Codegen {
   val rateCfgRxTermCodeMask: BigInt =
     ((BigInt(1) << RxDataLane.TerminationBits) - 1) << rateCfgRxTermCodeLsb
 
+  /** Where an entry's PLL8 and PLL12 enables sit (`pll_lock_ungate` reads
+    * them).
+    */
+  val rateCfgPll8EnLsb: Int = 1
+  val rateCfgPll12EnLsb: Int = 0
+  require(
+    Seq(rateCfgPll8EnLsb -> true, rateCfgPll12EnLsb -> false).forall {
+      case (lsb, pll8) =>
+        (new ClkRateCfgIO)
+          .Lit(
+            _.rxTermCode -> 0.U,
+            _.txClkPhase -> 0.U,
+            _.delayTaps -> 0.U,
+            _.clkGateEdgeSel -> false.B,
+            _.mainClkSel -> 0.U,
+            _.txClkDiv -> 0.U,
+            _.pll8En -> pll8.B,
+            _.pll12En -> (!pll8).B
+          )
+          .litValue == (BigInt(1) << lsb)
+    },
+    "the rate table's PLL enables have moved"
+  )
+
   /** Where each field sits in `repairClkPhase` (`RepairClkPhaseIO`, packed most
     * significant first): the edge select in bit 0, then the delay taps, the
     * coarse phase and the enable.
@@ -690,6 +715,16 @@ object Codegen {
   /** Reads `setup_ucie_digital` waits for the link to come up. */
   val linkUpPollTries: Int = 1 << 24
 
+  /** Training retries `setup_ucie_digital*` allow (`ucieRetryTrainingAmt`), the
+    * register's most. Out of reset it allows none, so a die whose SBINIT times
+    * out before its partner starts ends in a fatal TRAINERROR, where it ignores
+    * the partner's SBINIT pattern, and the partner then fails the same way.
+    * Each retry is the 4 ms RESET and an 8 ms SBINIT, so this lets the two dies
+    * start some 12 s apart.
+    */
+  val trainingRetries: Long =
+    (1L << UcieDigitalTopParams.default().logPhy.retryW) - 1
+
   /** Reads of `zqCalDone` `zq_calibrate` makes before giving up. A calibration
     * is at most about 170 decisions of 79 controller cycles, some 13,500 chip
     * clock cycles, and each read takes at least one, so this covers it however
@@ -716,6 +751,16 @@ object Codegen {
     */
   val zqMaxDecisions: Int = (1 << ZqCal.TermBits) + 1
 
+  /** `zq_bad_steps`: the least termination code and the fewest driver segments
+    * a calibration with the resistor fitted can give. A pad with nothing on it
+    * floats, and if it floats above the references every search can end one
+    * code above 0 with no step saturated. A fitted resistor puts each code near
+    * the top of its range: in the model (`ZQ_CAL.v`) these edges pass units
+    * down to about 60% (termination) and 40% (driver) of its resistance.
+    */
+  val zqMinTermCode: Int = 1 << (ZqCal.TermBits - 1)
+  val zqMinSegments: Int = 3
+
   /** `pll_lock_ungate`: reads of each PLL's loop code per window, windows a
     * code must hold still for, windows before it gives up, the most a locked
     * loop's integer code may move over those windows, and the code's top rail
@@ -725,8 +770,10 @@ object Codegen {
     * PLL12's code swings 10 to 20 codes with a period of about 8 us, for up to
     * about 55 us in the model, and passes a short run near each turn. So the
     * run has to outlast a swing at the quickest reads: 4 ns a read in the
-    * two-die bench, where 48 windows of 32 reads are about 6 us (16 let PLL12
-    * through mid-swing). On a core at about 80 ns a read they are about 120 us.
+    * two-die bench, where 48 windows of 32 reads were about 6 us (16 let PLL12
+    * through mid-swing). Each sample takes at least two reads (`pllCodeReads`),
+    * so the run is at least twice that. On a core at about 80 ns a read it is
+    * at least 250 us.
     */
   val pllLockSamples: Int = 16
   val pllLockStableWindows: Int = 48
@@ -734,14 +781,28 @@ object Codegen {
   val pllLockDitherCodes: Int = 8
   val pllCodeIntMax: Int = 143
 
-  /** `pll_code_state` results: a loop code that held still off both rails, one
-    * still moving, and one held at its bottom or top rail (a PLL whose target
-    * is out of its range).
+  /** Reads `pll_lock_ungate` makes of a PLL's loop code for two in a row to
+    * agree; a sample with no two in a row the same is dropped. The code's bits
+    * cross to the register clock one by one, and the code changes every
+    * reference cycle as the loop's phase detector flips, so a single read can
+    * mix the bits of two codes into a third, far off. Two reads agree on a torn
+    * value only if both tear the same way.
+    */
+  val pllCodeReads: Int = 16
+
+  /** `pll_code_state` results: a loop code that held within the dither and
+    * moved, one still moving, one held at its bottom or top rail (a PLL whose
+    * target is out of its range), and one that held a single code off both
+    * rails. A loop that runs always moves: each flip of its phase detector
+    * steps the code by twice the proportional gain (`pll*Kp`, a code is 4096),
+    * at least one code at the reset gains. One that holds a single code is not
+    * running: no reference clock, or the PLL is off or open loop.
     */
   val pllStateLocked: Int = 0
   val pllStateMoving: Int = 1
   val pllStateRailedLow: Int = 2
   val pllStateRailedHigh: Int = 3
+  val pllStateStill: Int = 4
 
   /** Reads of `clkCfgBusy` after `pll_lock_ungate` within which an apply it
     * released ends (its divider reset and gate dwells are a few tens of chip
@@ -1379,6 +1440,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("pllStateMoving", BigInt(Codegen.pllStateMoving)),
         ("pllStateRailedLow", BigInt(Codegen.pllStateRailedLow)),
         ("pllStateRailedHigh", BigInt(Codegen.pllStateRailedHigh)),
+        ("pllStateStill", BigInt(Codegen.pllStateStill)),
+        ("pllCodeReads", BigInt(Codegen.pllCodeReads)),
         ("pllLockRetries", BigInt(Codegen.pllLockRetries)),
         ("psijRestarts", BigInt(Codegen.psijRestarts)),
         ("psijCodeReads", BigInt(Codegen.psijCodeReads)),
@@ -1499,6 +1562,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("zqStepPullDown", BigInt(ZqCal.PullDownStep)),
         ("zqTermMaxCode", (BigInt(1) << ZqCal.TermBits) - 1),
         ("zqSegments", BigInt(ZqCal.Segments)),
+        ("zqMinTermCode", BigInt(Codegen.zqMinTermCode)),
+        ("zqMinSegments", BigInt(Codegen.zqMinSegments)),
         ("zqSettleReads", BigInt(Codegen.zqSettleReads)),
         ("zqSyncReads", BigInt(Codegen.zqSyncReads))
       ) ++ PhyTest.DebugMuxInputs.zipWithIndex.map { case (input, i) =>
@@ -3715,8 +3780,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * read over a run of windows: `pllStateRailedLow` or `pllStateRailedHigh` if
     * it held within `Codegen.pllLockDitherCodes` at 0 or at
     * `Codegen.pllCodeIntMax` (its target is out of its range), else
-    * `pllStateLocked` if it held within that many codes, else `pllStateMoving`.
-    * A PLL that is off holds its initial code and reads as locked.
+    * `pllStateStill` if it held a single code (a loop that is not running: no
+    * reference clock, or the PLL is off or open loop), else `pllStateLocked` if
+    * it held within that many codes, else `pllStateMoving`.
     */
   def formatPllCodeStateFn(): String = {
     val body = new StringBuilder
@@ -3724,6 +3790,12 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     body.append(f.formatAssign("st", f.formatConstantRef("pllStateMoving")))
     val still = new StringBuilder
     still.append(f.formatAssign("st", f.formatConstantRef("pllStateLocked")))
+    still.append(
+      f.formatIfStmt(
+        "hi == lo",
+        f.formatAssign("st", f.formatConstantRef("pllStateStill"))
+      )
+    )
     still.append(
       f.formatIfStmt(
         s"lo == ${f.formatLong(0)}",
@@ -3750,21 +3822,145 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     )
   }
 
+  /** Which PLLs the clocking tile runs, into `en8` and `en12`, and which of
+    * those run their loop closed (`pll*AutoEn`), into `loop8` and `loop12` (all
+    * declared by the caller, with `c` and `ok`): the rate table's entry for the
+    * rate training settled on with the table in charge (`freqSelAutoEn`, out of
+    * manual mode), else the direct registers. An apply has copied them to the
+    * tile by the time it waits on software.
+    */
+  private def formatPllEnables(): String = {
+    val sb = new StringBuilder
+    for (
+      (v, reg) <- Seq(
+        "en8" -> "pll8En",
+        "en12" -> "pll12En",
+        "loop8" -> "pll8AutoEn",
+        "loop12" -> "pll12AutoEn"
+      )
+    )
+      sb.append(
+        f.formatReadReg(
+          "regDrv",
+          v,
+          f.formatConstantRef(reg),
+          declareVar = false
+        )
+      )
+    val table = new StringBuilder
+    table.append(
+      f.formatReadReg(
+        "regDrv",
+        "c",
+        f.formatConstantRef("freqSelObserved"),
+        declareVar = false
+      )
+    )
+    table.append(
+      f.formatReadReg(
+        "regDrv",
+        "c",
+        s"${f.formatConstantRef("rateCfg")} + (c & ${f.formatLong(UcieClkRegs.rateCfgs - 1)}) * " +
+          f.formatConstantRef("rateCfgWidth"),
+        declareVar = false
+      )
+    )
+    table.append(
+      f.formatAssign(
+        "en8",
+        s"(c >> ${f.formatLong(Codegen.rateCfgPll8EnLsb)}) & ${f.formatLong(1)}"
+      )
+    )
+    table.append(
+      f.formatAssign(
+        "en12",
+        s"(c >> ${f.formatLong(Codegen.rateCfgPll12EnLsb)}) & ${f.formatLong(1)}"
+      )
+    )
+    sb.append(
+      f.formatReadReg(
+        "regDrv",
+        "c",
+        f.formatConstantRef("clkManualEn"),
+        declareVar = false
+      )
+    )
+    sb.append(f.formatAssign("ok", "c"))
+    sb.append(
+      f.formatReadReg(
+        "regDrv",
+        "c",
+        f.formatConstantRef("freqSelAutoEn"),
+        declareVar = false
+      )
+    )
+    sb.append(
+      f.formatIfStmt(
+        s"ok == ${f.formatLong(0)} && c != ${f.formatLong(0)}",
+        table.toString
+      )
+    )
+    sb.toString
+  }
+
+  /** One sample of the loop code in `reg` into `lo`/`hi` (and the call's own
+    * range `alo`/`ahi`): read until two reads in a row agree, up to
+    * `Codegen.pllCodeReads` reads. A sample with no two in a row the same is
+    * dropped. Uses `prev` and `c`, declared by the caller.
+    */
+  private def formatPllCodeSample(
+      reg: String,
+      lo: String,
+      hi: String,
+      alo: String,
+      ahi: String
+  ): String = {
+    val sb = new StringBuilder
+    val addr = f.formatConstantRef(reg)
+    sb.append(f.formatReadReg("regDrv", "prev", addr, declareVar = false))
+    sb.append(f.formatAssign("got", f.formatLong(0)))
+    val read = new StringBuilder
+    read.append(f.formatReadReg("regDrv", "c", addr, declareVar = false))
+    read.append(
+      f.formatIfStmt(
+        "c == prev",
+        f.formatAssign("got", f.formatLong(1)) + f.breakStmt()
+      )
+    )
+    read.append(f.formatAssign("prev", "c"))
+    sb.append(f.formatForLoop("t", Codegen.pllCodeReads - 1, read.toString))
+    val keep = new StringBuilder
+    for ((l, h) <- Seq(lo -> hi, alo -> ahi)) {
+      keep.append(f.formatIfStmt(s"c < $l", f.formatAssign(l, "c")))
+      keep.append(f.formatIfStmt(s"c > $h", f.formatAssign(h, "c")))
+    }
+    sb.append(f.formatIfStmt("got", keep.toString))
+    sb.toString
+  }
+
   /** Software lock detection for the PLLs, which report no lock of their own.
     * Reads both PLLs' loop codes (`pll8CodeInt`, `pll12CodeInt`) in windows of
-    * `Codegen.pllLockSamples` reads each. A PLL is taken as locked once its
-    * code has stayed within `Codegen.pllLockDitherCodes` of one value, off both
-    * rails, for `Codegen.pllLockStableWindows` windows running: long enough
-    * that a loop still slewing from its initial code moves more than that. A
-    * loop that cannot reach its target sits on a rail, still, so stillness
-    * alone proves nothing; a PLL that is off holds its initial code and passes.
-    * Once both pass, writes `clkCfgUngateReq`, ending an apply that waits on
-    * software (`set_ungate_src` with `clkUngateSrcMmio`), and prints `pll_lock
-    * locked <window> <PLL8 low> <high> <PLL12 low> <high>`. If they never pass
-    * within `Codegen.pllLockWindows` windows the gate stays shut, and it prints
+    * `Codegen.pllLockSamples` samples each, a sample being two reads in a row
+    * that agree (`Codegen.pllCodeReads`), as a single read can tear. A PLL is
+    * taken as locked once its code has stayed within
+    * `Codegen.pllLockDitherCodes` of one value, off both rails, and moved, for
+    * `Codegen.pllLockStableWindows` windows running: long enough that a loop
+    * still slewing from its initial code moves more than that. A loop that
+    * cannot reach its target sits on a rail, still, so stillness alone proves
+    * nothing; and a loop with no reference clock never leaves its initial code,
+    * so a locked loop must also be seen to move. A code that holds one value
+    * off both rails (`pllStateStill`) passes only for a PLL the tile does not
+    * run, or runs open loop (`pll*AutoEn` 0, holding its bypass code), as the
+    * rate table or the direct registers enable them. Once both pass, writes
+    * `clkCfgUngateReq`, ending an apply that waits on software
+    * (`set_ungate_src` with `clkUngateSrcMmio`), and prints `pll_lock locked
+    * <window> <PLL8 low> <high> <PLL12 low> <high>`. If they never pass within
+    * `Codegen.pllLockWindows` windows the gate stays shut, and it prints
     * `pll_lock unlocked` with the last window's codes, then a line for each PLL
-    * whose code sat on a rail through that window (`pll_code_state`), so
-    * software can tell a railed PLL from one still slewing.
+    * whose code sat on a rail through that window (`pll_code_state`), and for
+    * each one the tile runs closed loop whose code held one value through the
+    * whole call, so software can tell a railed PLL or one with no reference
+    * from one still slewing.
     */
   def formatPllLockUngateFn(): String = {
     val body = new StringBuilder
@@ -3778,7 +3974,17 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         "rhi8",
         "rlo12",
         "rhi12",
+        "alo8",
+        "ahi8",
+        "alo12",
+        "ahi12",
+        "en8",
+        "en12",
+        "loop8",
+        "loop12",
         "c",
+        "prev",
+        "got",
         "ok",
         "run",
         "done"
@@ -3786,29 +3992,22 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     ) body.append(f.formatDeclare(v))
     body.append(f.formatAssign("run", f.formatLong(0)))
     body.append(f.formatAssign("done", f.formatLong(0)))
+    body.append(formatPllEnables())
     val rail = f.formatLong(Codegen.pllCodeIntMax.toLong)
+    for (pll <- Seq("8", "12")) {
+      body.append(f.formatAssign(s"alo$pll", rail))
+      body.append(f.formatAssign(s"ahi$pll", f.formatLong(0)))
+    }
     val window = new StringBuilder
     window.append(f.formatAssign("lo8", rail))
     window.append(f.formatAssign("hi8", f.formatLong(0)))
     window.append(f.formatAssign("lo12", rail))
     window.append(f.formatAssign("hi12", f.formatLong(0)))
     val sample = new StringBuilder
-    for ((pll, reg) <- Seq("8" -> "pll8CodeInt", "12" -> "pll12CodeInt")) {
+    for ((pll, reg) <- Seq("8" -> "pll8CodeInt", "12" -> "pll12CodeInt"))
       sample.append(
-        f.formatReadReg(
-          "regDrv",
-          "c",
-          f.formatConstantRef(reg),
-          declareVar = false
-        )
+        formatPllCodeSample(reg, s"lo$pll", s"hi$pll", s"alo$pll", s"ahi$pll")
       )
-      sample.append(
-        f.formatIfStmt(s"c < lo$pll", f.formatAssign(s"lo$pll", "c"))
-      )
-      sample.append(
-        f.formatIfStmt(s"c > hi$pll", f.formatAssign(s"hi$pll", "c"))
-      )
-    }
     window.append(
       f.formatForLoop("s", Codegen.pllLockSamples, sample.toString)
     )
@@ -3833,10 +4032,17 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     }
     window.append(f.formatIfStmt(s"run == ${f.formatLong(0)}", first.toString))
     window.append(f.formatIfStmt(s"run != ${f.formatLong(0)}", more.toString))
-    def still(pll: String) =
-      s"pll_code_state(rlo$pll, rhi$pll) == ${f.formatConstantRef("pllStateLocked")}"
+    // Locked, or holding one code while off or open loop. A railed or moving
+    // code fails whatever the enables read, as they are read once a call and
+    // the rate can move while the apply waits.
+    def judged(pll: String) = {
+      def state(s: String) =
+        s"pll_code_state(rlo$pll, rhi$pll) == ${f.formatConstantRef(s)}"
+      s"${state("pllStateLocked")} || (${state("pllStateStill")} && " +
+        s"(en$pll == ${f.formatLong(0)} || loop$pll == ${f.formatLong(0)}))"
+    }
     window.append(
-      f.formatAssign("ok", s"(${still("8")}) && (${still("12")})")
+      f.formatAssign("ok", s"(${judged("8")}) && (${judged("12")})")
     )
     window.append(
       f.formatIfStmt("ok", f.formatAssign("run", s"run + ${f.formatLong(1)}"))
@@ -3871,22 +4077,33 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         Seq("lo8", "hi8", "lo12", "hi12")
       )
     )
-    for (
-      (pll, name) <- Seq("8" -> "PLL8", "12" -> "PLL12");
-      (state, where) <- Seq(
-        "pllStateRailedLow" -> "bottom",
-        "pllStateRailedHigh" -> "top"
+    for ((pll, name) <- Seq("8" -> "PLL8", "12" -> "PLL12")) {
+      for (
+        (state, where) <- Seq(
+          "pllStateRailedLow" -> "bottom",
+          "pllStateRailedHigh" -> "top"
+        )
       )
-    )
+        unlocked.append(
+          f.formatIfStmt(
+            s"pll_code_state(lo$pll, hi$pll) == ${f.formatConstantRef(state)}",
+            f.formatPrintValues(
+              s"pll_lock unlocked: $name on its $where rail, code",
+              Seq(s"lo$pll", s"hi$pll")
+            )
+          )
+        )
       unlocked.append(
         f.formatIfStmt(
-          s"pll_code_state(lo$pll, hi$pll) == ${f.formatConstantRef(state)}",
+          s"en$pll != ${f.formatLong(0)} && loop$pll != ${f.formatLong(0)} && " +
+            s"pll_code_state(alo$pll, ahi$pll) == ${f.formatConstantRef("pllStateStill")}",
           f.formatPrintValues(
-            s"pll_lock unlocked: $name on its $where rail, code",
-            Seq(s"lo$pll", s"hi$pll")
+            s"pll_lock unlocked: $name code never moved (no reference clock?), code",
+            Seq(s"alo$pll")
           )
         )
       )
+    }
     body.append(
       f.formatIfStmt(s"done == ${f.formatLong(0)}", unlocked.toString)
     )
@@ -4362,7 +4579,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * PhyTest-only settings (manual clock/valid patterns, debug bumps,
     * `reset_fsms`), which the digital controller neither reads nor is reset by.
     * It runs no PhyTest exchange with the partner, so the two dies' software
-    * need not be in step: each die can start it at any time.
+    * need not be in step: each die can start it at any time, up to some 12 s
+    * after the other (`Codegen.trainingRetries`), though the first one's wait
+    * may end sooner (`Codegen.linkUpPollTries`).
     *
     * Returns only after DVSEC `LinkStatus` reports link-up, so the caller can
     * use the link at once. `setup_ucie` gives PhyTest callers the same
@@ -4512,6 +4731,15 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     // MBINIT.REPAIRCLK bypassed: see the doc comment. Read only with the
     // controller in reset.
     body.append(formatWriteNamedReg("ucieRepairClkBypass", f.formatLong(1)))
+    //
+    // Training retries, read as training starts: a die whose partner starts
+    // after its SBINIT timed out tries again (`Codegen.trainingRetries`).
+    body.append(
+      formatWriteNamedReg(
+        "ucieRetryTrainingAmt",
+        f.formatLong(Codegen.trainingRetries)
+      )
+    )
     //
     // TRAIN_MODE is the lower half of its pair. The upper half, RECAL_CTRL,
     // goes back as zeros: its reset value, and nothing for its write-1-to-set
@@ -5489,11 +5717,82 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     )
   }
 
+  /** The steps of a ZQ calibration whose result can't be used, one bit each
+    * (bit `zqStepTerm` first): those that saturated (`sat`, as the calibration
+    * returns it), and those whose code is below what a fitted resistor gives:
+    * fewer than `Codegen.zqMinTermCode` for the termination, fewer than
+    * `Codegen.zqMinSegments` segments for the pull-up or pull-down. With no
+    * resistor the pad floats; floating low, the searches saturate, but floating
+    * high they can end one code above 0 with none saturated. 0: apply the codes
+    * (`zq_apply`).
+    */
+  def formatZqBadStepsFn(): String = {
+    val body = new StringBuilder
+    val one = f.formatLong(1)
+    body.append(f.formatDeclare("bad"))
+    body.append(f.formatAssign("bad", "sat"))
+    def flag(cond: String, step: String) =
+      f.formatIfStmt(
+        cond,
+        f.formatAssign(
+          "bad",
+          s"bad | ($one << ${f.formatConstantRef(step)})"
+        )
+      )
+    body.append(
+      flag(s"res_on < ${f.formatConstantRef("zqMinTermCode")}", "zqStepTerm")
+    )
+    // Thermometer codes: n segments or more is segment n - 1 on
+    for (
+      (code, step) <- Seq("enp" -> "zqStepPullUp", "enn" -> "zqStepPullDown")
+    )
+      body.append(
+        flag(
+          s"(($code >> (${f.formatConstantRef("zqMinSegments")} - $one)) & $one) == ${f
+              .formatLong(0)}",
+          step
+        )
+      )
+    f.formatPureFn(
+      "zq_bad_steps",
+      body.toString,
+      Seq("sat", "res_on", "enp", "enn").map(Arg(_, Datatype.Long)),
+      "bad"
+    )
+  }
+
+  /** Prints `what` with the steps and codes if `zq_bad_steps` finds a code
+    * below what a fitted resistor gives in a step that did not saturate.
+    */
+  private def formatZqWindowWarning(
+      what: String,
+      sat: String,
+      resOn: String,
+      enp: String,
+      enn: String
+  ): String = {
+    val sb = new StringBuilder
+    sb.append(f.formatAssign("x", s"zq_bad_steps($sat, $resOn, $enp, $enn)"))
+    sb.append(
+      f.formatIfStmt(
+        s"(x & ~$sat) != ${f.formatLong(0)}",
+        f.formatPrintValues(
+          s"$what: codes too low for a fitted ZQ resistor (is one fitted?), " +
+            "bad steps and codes",
+          Seq("x", resOn, enp, enn)
+        )
+      )
+    )
+    sb.toString
+  }
+
   /** Runs a ZQ calibration on the controller and returns its results: `done` (0
     * if it never finished), `sat` (per step, bit `zqStepTerm` first: the search
     * ended at a code limit, so that step's target is out of range, as with no
     * resistor on the ZQ bump), and the codes as the lanes take them: `res_on`
-    * for `RES_ON`, `enp` and `enn` one bit per driver segment.
+    * for `RES_ON`, `enp` and `enn` one bit per driver segment. Apply the codes
+    * only if `done` and `zq_bad_steps` gives 0: a floating pad can give codes
+    * with no step saturated. Prints if a code is too low for a fitted resistor.
     *
     * Leaves manual mode, raises `zqCalStart` with it low long enough for the
     * controller to see the edge, polls `zqCalDone` up to `Codegen.zqPollTries`
@@ -5507,8 +5806,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     */
   def formatZqCalibrateFn(): String = {
     val body = new StringBuilder
-    body.append(f.formatDeclare("d"))
-    body.append(f.formatDeclare("v"))
+    for (v <- Seq("d", "s", "r", "p", "n", "x")) body.append(f.formatDeclare(v))
     body.append(formatWriteNamedReg("zqManualEn", f.formatLong(0)))
     body.append(formatWriteNamedReg("zqCalStart", f.formatLong(0)))
     body.append(
@@ -5541,24 +5839,30 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     )
     body.append(f.formatAssignOut("done", "d"))
     for (
-      (out, reg) <- Seq(
-        "sat" -> "zqCalSat",
-        "res_on" -> "zqCalResOnCode",
-        "enp" -> "zqCalEnpCode",
-        "enn" -> "zqCalEnnCode"
+      (out, v, reg) <- Seq(
+        ("sat", "s", "zqCalSat"),
+        ("res_on", "r", "zqCalResOnCode"),
+        ("enp", "p", "zqCalEnpCode"),
+        ("enn", "n", "zqCalEnnCode")
       )
     ) {
       body.append(
         f.formatReadReg(
           "regDrv",
-          "v",
+          v,
           f.formatConstantRef(reg),
           declareVar = false
         )
       )
-      body.append(f.formatAssignOut(out, "v"))
+      body.append(f.formatAssignOut(out, v))
     }
     body.append(formatWriteNamedReg("zqCalStart", f.formatLong(0)))
+    body.append(
+      f.formatIfStmt(
+        s"d != ${f.formatLong(0)}",
+        formatZqWindowWarning("zq_calibrate", "s", "r", "p", "n")
+      )
+    )
     f.formatFn(
       "zq_calibrate",
       body.toString,
@@ -5802,8 +6106,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
 
   /** Runs the controller's calibration in software, through the manual
     * registers, and returns what `zq_calibrate` would: `sat` and the three
-    * codes. For bring-up, to watch or vary each decision; on the same macro it
-    * finds the controller's codes.
+    * codes, with the same check (`zq_bad_steps`). For bring-up, to watch or
+    * vary each decision; on the same macro it finds the controller's codes.
     *
     * The macro's inputs go to rest (all 0) and the controller to manual mode.
     * Then each step, termination, pull-up, pull-down, runs two passes of
@@ -5819,7 +6123,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
   def formatZqCalibrateManualFn(): String = {
     val body = new StringBuilder
     val (zero, one) = (f.formatLong(0), f.formatLong(1))
-    for (v <- Seq("a", "sa", "b", "sb", "s", "term", "pu", "pd"))
+    for (v <- Seq("a", "sa", "b", "sb", "s", "term", "pu", "pd", "x"))
       body.append(f.formatDeclare(v))
     val rest = Seq(
       "zqManualClk",
@@ -5873,6 +6177,15 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     body.append(f.formatAssignOut("res_on", "term"))
     body.append(f.formatAssignOut("enp", s"($one << pu) - $one"))
     body.append(f.formatAssignOut("enn", s"($one << pd) - $one"))
+    body.append(
+      formatZqWindowWarning(
+        "zq_calibrate_manual",
+        "s",
+        "term",
+        s"(($one << pu) - $one)",
+        s"(($one << pd) - $one)"
+      )
+    )
     f.formatFn(
       "zq_calibrate_manual",
       body.toString,
@@ -5889,6 +6202,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
   def formatZqFns(): String =
     Seq(
       formatZqWaitFn(),
+      formatZqBadStepsFn(),
       formatZqCalibrateFn(),
       formatZqApplyFn(),
       formatZqManualDecideFn(),

@@ -6,6 +6,8 @@ import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.logphy.MainbandClockWaveform
 import edu.berkeley.cs.uciedigital.phy.Phy
 import edu.berkeley.cs.uciedigital.phy.macros.{TxLane, TxLaneCtlIO}
+import edu.berkeley.cs.uciedigital.sideband.SidebandParams
+import edu.berkeley.cs.uciedigital.common.UcieTiming
 
 /** One two-die bring-up of the UCIe controller over the real PHY, as the lab
   * runs it: both dies prepared under PhyTest, handed to their controllers,
@@ -33,6 +35,11 @@ case class TwoDieBringup(
     lateBUs: Double = 0.0,
     // With the link up, software on die A asks for a retrain.
     retrain: Boolean = false,
+    // With `retrain`: once die A has left PHYRETRAIN, software on these dies
+    // writes Runtime Link Test Control (a Lane repair id, nothing applied).
+    // Each die's LINKSPEED then sees a change from the value PHYRETRAIN found
+    // and asks for PHYRETRAIN again before the link comes up.
+    rltChangeDies: Seq[String] = Nil,
     // With the link up and idle, die A's valid bump is inverted at die B for
     // one UI.
     validGlitch: Boolean = false,
@@ -165,14 +172,31 @@ case class TwoDieBringup(
     // Time allowed for link-up, in us, and the whole run, in chip clock cycles.
     linkUpUs: Double = 1200.0,
     timeoutCycles: Int = 2500000,
-    // Both dies' training-state residency timeout (TRAIN_TIMING), in us of
-    // the TX sideband clock, written by software before training starts.
-    // Shortening it is how a bench reaches a die whose SBINIT times out
-    // before its partner starts (with `lateBUs` longer than it), as two
-    // chips started milliseconds apart would at the default 8 ms. The bench
-    // then waits three timeouts after die B starts before it looks at the
-    // link, so the dies have time to recover by themselves.
-    trainTimeoutUs: Option[Double] = None
+    // Both controllers built with every millisecond timer of their sideband
+    // stack scaled so the 8 ms ones take this many us, the rest in
+    // proportion (`scaledSidebandParams`): the training residency
+    // (TRAIN_TIMING's reset), SBINIT's 1 ms pattern bursts, the TRAINERROR
+    // handshake, the 4 ms RESET and the 16 ms LinkError holds. On silicon
+    // software can shorten only the residency, so this is how a bench runs
+    // two chips started milliseconds apart, retries included, in silicon's
+    // proportions. A build parameter, as `UcieTLParams.sim` is.
+    scaledTimeoutUs: Option[Double] = None,
+    // Die B's chip clock, in MHz, when it is not die A's 500 MHz. Each chip
+    // takes its chip clock from its own pin, so a board can run the two at
+    // different rates.
+    dieBChipMhz: Option[Double] = None,
+    // With the link up and the traffic rounds done, die A streams this many
+    // one-beat writes into die B's RAM, up to 128 outstanding, and reads them
+    // back ([[TwoDieWriteBurst]]): a load the credits allow, as a DMA engine
+    // would put on the link.
+    writeBurst: Option[Int] = None,
+    // With `writeBurst`: die A's frames reach die B faster than B's chip clock
+    // takes them out of its RX crossing (`rxAQ`), so frames are lost. Die B
+    // must report it (Uncorrectable Error Status bit 2) and leave ACTIVE, and
+    // the link must come back once both controllers restart. The bench lets
+    // the simulation run past that assertion, and no other, from the start
+    // of the stream to the restart.
+    expectRxOverflowB: Boolean = false
 )
 
 /** The stimulus for one [[TwoDieBringup]]. Every step is a task on the die
@@ -184,6 +208,10 @@ class ControllerTwoDieTestDriver(cfg: TwoDieBringup) extends TwoDieTestDriver {
   override def timeoutCycles: Int = cfg.timeoutCycles
   override def dieBPhasePs: Double = cfg.dieBPhasePs
   override def refHalfPeriodPs: Double = 5.0e5 / cfg.refMhz
+  override def chipBHalfPeriodPs: Option[Double] =
+    cfg.dieBChipMhz.map(5.0e5 / _)
+  override def writeBurstA: Option[TwoDieWriteBurst] =
+    cfg.writeBurst.map(n => TwoDieWriteBurst(writes = n))
 
   val numLanes = UcieTLParams().numLanes
   val uiPs = bypassHalfPeriodPs
@@ -243,13 +271,15 @@ task automatic align_take(input string die);
 endtask
 
 // The hand-over: two packets of postamble for the controller's gated clock,
-// both bands to the controller, the queues emptied, the controller released
-// and configured. `bypass` makes its REPAIRCLK pass without a clock check.
+// both bands to the controller, the queues emptied, the training retries
+// set, the controller released and configured. `bypass` makes its REPAIRCLK
+// pass without a clock check.
 task automatic ctrl_handover(input bit bypass);
   `WRITE_UCIE(regDrv, `TX_CLK_POSTAMBLE, ${Codegen.controllerClkPostambleUi / 2});
   `WRITE_UCIE(regDrv, `CONTROLLER_SEL, `CONTROLLER_SEL_UCIE);
   reset_datapath();
   `WRITE_UCIE(regDrv, `UCIE_REPAIR_CLK_BYPASS, bypass);
+  `WRITE_UCIE(regDrv, `UCIE_RETRY_TRAINING_AMT, ${Codegen.trainingRetries});
   `WRITE_UCIE(regDrv, `UCIE_CONTROLLER_RST, 64'h0);
   ctrl_config();
 endtask
@@ -332,6 +362,12 @@ task automatic ctrl_recal_track(input int rounds, input int probe);
       if (!st[0]) break;
     end
   end
+endtask
+
+// Into reset only, held there until `ctrl_restart`: this die's side of a
+// partner's chip reset, as both sides of a link are in reset together.
+task automatic ctrl_hold_reset();
+  `WRITE_UCIE(regDrv, `UCIE_CONTROLLER_RST, 64'h1);
 endtask
 
 // Back into reset and out again, for a controller whose partner went away.
@@ -629,6 +665,60 @@ task automatic wait_plls();
   $fatal(1, "the PLL8s were still moving after 60 us: A %0d MHz, B %0d MHz", a, b);
 endtask
 
+// PHYRETRAIN entries on each die. And the LINKSPEEDs in which a die's
+// partner asked to exit to PHYRETRAIN before this die's first req (error,
+// done or its own exit to PHY retrain) went out: the partner's responder
+// waits for that req.
+integer phyretrain_a = 0, phyretrain_b = 0, ls_late_a = 0, ls_late_b = 0;
+always @(`LTSM_A.io_currentState)
+  if (`LTSM_A.io_currentState == 5'h15) phyretrain_a = phyretrain_a + 1;
+always @(`LTSM_B.io_currentState)
+  if (`LTSM_B.io_currentState == 5'h15) phyretrain_b = phyretrain_b + 1;
+`define MBT_REQ_A `LTSM_A.mbTrainSM.requester
+`define MBT_REQ_B `LTSM_B.mbTrainSM.requester
+bit ls_owed_a = 1'b0, ls_owed_b = 1'b0;
+always @(posedge `MBT_REQ_A.clock)
+  if (`MBT_REQ_A.currentState != 4'd11) ls_owed_a = 1'b0;
+  else if (!ls_owed_a && (`MBT_REQ_A.io_remoteExitingToPhyretrain || `MBT_REQ_A.io_remotePhyRetrainReq) &&
+           (`MBT_REQ_A.substateReg == 4'd1 ||
+            (`MBT_REQ_A.substateReg == 4'd2 || `MBT_REQ_A.substateReg == 4'd5 ||
+             `MBT_REQ_A.substateReg == 4'd6) && !`MBT_REQ_A.sbMsgExchanger.io_msgSent)) begin
+    ls_owed_a = 1'b1;
+    ls_late_a = ls_late_a + 1;
+    $display("  [%0t] B asked to exit to PHYRETRAIN before A's first LINKSPEED req went out (A in s%0d)",
+             $time, `MBT_REQ_A.substateReg);
+  end
+always @(posedge `MBT_REQ_B.clock)
+  if (`MBT_REQ_B.currentState != 4'd11) ls_owed_b = 1'b0;
+  else if (!ls_owed_b && (`MBT_REQ_B.io_remoteExitingToPhyretrain || `MBT_REQ_B.io_remotePhyRetrainReq) &&
+           (`MBT_REQ_B.substateReg == 4'd1 ||
+            (`MBT_REQ_B.substateReg == 4'd2 || `MBT_REQ_B.substateReg == 4'd5 ||
+             `MBT_REQ_B.substateReg == 4'd6) && !`MBT_REQ_B.sbMsgExchanger.io_msgSent)) begin
+    ls_owed_b = 1'b1;
+    ls_late_b = ls_late_b + 1;
+    $display("  [%0t] A asked to exit to PHYRETRAIN before B's first LINKSPEED req went out (B in s%0d)",
+             $time, `MBT_REQ_B.substateReg);
+  end
+// With this set, when each die's LINKSPEED point test ends and when its
+// responder takes the partner's exit to PHY retrain req
+bit ls_trace = 1'b0;
+always @(posedge `MBT_REQ_A.clock)
+  if (ls_trace && `MBT_REQ_A.currentState == 4'd11 && `MBT_REQ_A.substateReg == 4'd1 &&
+      `MBT_REQ_A.io_txPtTestReqIntfIo_done)
+    $display("  [%0t] A's LINKSPEED point test ended", $time);
+always @(posedge `MBT_REQ_B.clock)
+  if (ls_trace && `MBT_REQ_B.currentState == 4'd11 && `MBT_REQ_B.substateReg == 4'd1 &&
+      `MBT_REQ_B.io_txPtTestReqIntfIo_done)
+    $display("  [%0t] B's LINKSPEED point test ended", $time);
+always @(`LTSM_A.mbTrainSM.responder.substateReg)
+  if (ls_trace && `LTSM_A.mbTrainSM.responder.currentState == 4'd11 &&
+      `LTSM_A.mbTrainSM.responder.substateReg == 4'd6)
+    $display("  [%0t] A took B's exit to PHY retrain req", $time);
+always @(`LTSM_B.mbTrainSM.responder.substateReg)
+  if (ls_trace && `LTSM_B.mbTrainSM.responder.currentState == 4'd11 &&
+      `LTSM_B.mbTrainSM.responder.substateReg == 4'd6)
+    $display("  [%0t] B took A's exit to PHY retrain req", $time);
+
 // The software trainer sweeps its forwarded clock through bad phases in
 // DATATRAINCENTER1 on purpose, so with this set the data check holds while
 // either die is there and checks the phase the trainer settles on.
@@ -694,6 +784,11 @@ endtask
 // link_status's bit in LinkStatus: `Codegen.linkStatusLinkUpBit`.
 localparam int LINK_UP_BIT = 15;
 
+// Set while die B's RX crossing may overflow (`expectRxOverflowB`). Such a
+// scenario gates the simulation's assertion stops on it (`STOP_COND`), and
+// its log may then hold that assertion and no other.
+bit rx_overflow_allowed = 0;
+
 function automatic bit link_up(input [31:0] s);
   return s[LINK_UP_BIT];
 endfunction
@@ -705,6 +800,25 @@ always @(`LTSM_A.io_currentState)
 always @(`LTSM_B.io_currentState)
   $display("  %0.3f us: LTSM B -> 0x%0h (timed out %0d, fatal %0d)", $realtime / 1e6,
            `LTSM_B.io_currentState, `LTSM_B.trainingTimedout, `LTSM_B.fatalTrainingError);
+
+// Each die's exits from ACTIVE. A PHY retrain keeps LinkStatus up, so only
+// the LTSM shows one.
+int active_exits_a = 0, active_exits_b = 0;
+bit in_active_a = 0, in_active_b = 0;
+always @(`LTSM_A.io_currentState) begin
+  if (in_active_a && `LTSM_A.io_currentState != 5'h17) active_exits_a++;
+  in_active_a = `LTSM_A.io_currentState == 5'h17;
+end
+always @(`LTSM_B.io_currentState) begin
+  if (in_active_b && `LTSM_B.io_currentState != 5'h17) active_exits_b++;
+  in_active_b = `LTSM_B.io_currentState == 5'h17;
+end
+
+// Each die's entries into TRAINERROR. With training retries the LTSM passes
+// through it on every failed attempt, so its state at the end shows little.
+int trainerrors_a = 0, trainerrors_b = 0;
+always @(`LTSM_A.io_currentState) if (`LTSM_A.io_currentState == 5'h18) trainerrors_a++;
+always @(`LTSM_B.io_currentState) if (`LTSM_B.io_currentState == 5'h18) trainerrors_b++;
 
 // The first sideband words each LTSM takes, and the forwarded sideband clock
 // edges that reach each die's bump.
@@ -889,7 +1003,8 @@ task automatic wait_link_up(input longint limit_ps, output bit up_a, output bit 
     up_b = link_up(sb);
     polls++;
     // A die in TRAINERROR is not coming up by itself: give its partner a
-    // little while to follow, then stop waiting.
+    // little while to follow, then stop waiting at the next one. A die with
+    // retries passes through it on every failed attempt.
     if (`LTSM_A.io_currentState == 5'h18 || `LTSM_B.io_currentState == 5'h18) begin
       if (!err_seen) begin
         err_seen = 1;
@@ -928,21 +1043,23 @@ task automatic wait_retrain(input longint limit_ps, output bit retrained);
            ($realtime - t0) / 1e6, stayed_up, saw_training);
 endtask
 
-// Waits for die A to report the link down, then up again.
-task automatic wait_link_cycle(input longint limit_ps, output bit cycled);
-  reg [31:0] s;
+// Waits for both dies to leave ACTIVE after the exit counts given and come
+// back, LinkStatus up and Link Training/Retraining clear on both.
+task automatic wait_both_retrained(input longint limit_ps, input int exits_a0, input int exits_b0,
+                                   output bit retrained);
+  reg [31:0] sa, sb;
   realtime t0;
-  bit went_down;
   t0 = $realtime;
-  went_down = 0;
-  cycled = 0;
-  while (!cycled && $realtime - t0 < limit_ps) begin
-    dieA.read_link_status(s);
-    if (!link_up(s)) went_down = 1;
-    else if (went_down) cycled = 1;
+  retrained = 0;
+  while (!retrained && $realtime - t0 < limit_ps) begin
+    dieA.read_link_status(sa);
+    dieB.read_link_status(sb);
+    retrained = active_exits_a > exits_a0 && active_exits_b > exits_b0 &&
+                `LTSM_A.io_currentState == 5'h17 && `LTSM_B.io_currentState == 5'h17 &&
+                link_up(sa) && link_up(sb) && !sa[16] && !sb[16];
   end
-  $display("  link %0s after %0.1f us", cycled ? "down and up" : (went_down ? "down, not back" : "never down"),
-           ($realtime - t0) / 1e6);
+  $display("  left ACTIVE A %0d B %0d times, %0s after %0.1f us", active_exits_a - exits_a0,
+           active_exits_b - exits_b0, retrained ? "both back" : "not both back", ($realtime - t0) / 1e6);
 endtask
 
 task automatic status(input string tag);
@@ -1120,6 +1237,79 @@ task automatic traffic(input int n, input [63:0] tag_a, input [63:0] tag_b);
   $display("  traffic clean: %0d words each way", n);
 endtask
 """
+
+  /** Die A's write stream into die B ([[TwoDieBringup.writeBurst]]), then the
+    * checks on die B: clean, or with `expectRxOverflowB` the loss reported and
+    * the link back after both controllers restart.
+    */
+  def writeBurstBody(cfg: TwoDieBringup, n: Int, linkUpPs: Long): String = {
+    val sb = new StringBuilder
+    sb.append(s"""
+  // Die A streams $n writes into die B's RAM, up to 128 outstanding, then
+  // reads them back; the stream's own scoreboard checks every response.
+  begin
+    realtime t0;
+    reg [63:0] u;
+    reg [31:0] s;
+    rx_overflow_allowed = ${if (cfg.expectRxOverflowB) 1 else 0};
+    t0 = $$realtime;
+    burstStartA = 1'b1;
+    while (!burstDoneA && !burstErrorA && $$realtime - t0 < 20e6) #(10000);
+    $$display("  %0.3f us: die A's stream: %0d of ${2 * n} responses after %0.1f us%s", $$realtime / 1e6,
+              burstResponsesA, ($$realtime - t0) / 1e6, burstDoneA ? "" : ", stopped waiting");
+    if (burstErrorA)
+      $$display("  die A's stream got a wrong response, first to request %0d of ${2 * n}",
+                burstErrorReqA);
+    dieB.read_reg(`UNCORR_ERR_STATUS, u);
+    dieB.read_link_status(s);
+    $$display("  B uncorrectable errors %h, LinkStatus %h, LTSM B 0x%0h", u[31:0], s, `LTSM_B.io_currentState);
+""")
+    if (!cfg.expectRxOverflowB)
+      sb.append(s"""
+    if (burstErrorA) $$fatal(1, "die A's stream got a wrong response");
+    if (!burstDoneA) $$fatal(1, "die A's stream stalled at %0d of ${2 * n} responses", burstResponsesA);
+    if (u[2]) $$fatal(1, "die B reports an uncorrectable error after a clean stream");
+    if (!link_up(s)) $$fatal(1, "die B left ACTIVE during a clean stream");
+  end
+""")
+    else
+      sb.append(s"""
+    // Frames were lost, so some requests never reached B or their responses
+    // never came back, and a read may find a write that was lost.
+    if (burstDoneA) $$fatal(1, "die A's stream completed: die B's RX crossing did not overflow");
+    if (!u[2]) $$fatal(1, "die B lost frames and reports nothing (Uncorrectable Error Status %h)", u[31:0]);
+    if (link_up(s)) $$fatal(1, "die B stayed up after losing frames");
+    // Die A's software stops its stream. Both controllers restart, which
+    // clears the flag. The frames lost took credits with them, so both dies
+    // restart their credits too (`creditFlowEnable` off and on), as after any
+    // loss. Then they train again. Requests whose frames were lost stay
+    // pending.
+    burstStartA = 1'b0;
+    rx_overflow_allowed = 0;
+    fork
+      begin
+        dieA.ctrl_restart();
+        dieA.write_reg(`CREDIT_FLOW_ENABLE, 64'h0);
+        dieA.write_reg(`CREDIT_FLOW_ENABLE, 64'h1);
+      end
+      begin
+        dieB.ctrl_restart();
+        dieB.write_reg(`CREDIT_FLOW_ENABLE, 64'h0);
+        dieB.write_reg(`CREDIT_FLOW_ENABLE, 64'h1);
+      end
+    join
+    dieA.ctrl_start();
+    wait_link_up(64'd$linkUpPs, up_a, up_b);
+    if (!(up_a && up_b)) $$fatal(1, "the link did not come back after both controllers restarted");
+    dieB.write_reg(`UNCORR_ERR_STATUS, 64'h3f);
+    dieB.read_reg(`UNCORR_ERR_STATUS, u);
+    $$display("  %0.3f us: link back; B uncorrectable errors %h after a clear", $$realtime / 1e6, u[31:0]);
+    if (u[2]) $$fatal(1, "die B's overflow flag outlived its controller's reset");
+    traffic(${cfg.trafficWords}, 64'hc000_0000_0000_0000, 64'hd000_0000_0000_0000);
+  end
+""")
+    sb.toString
+  }
 
   /** The scenario. */
   def body(cfg: TwoDieBringup, uiPs: Double): String = {
@@ -1318,21 +1508,6 @@ begin : controller_two_die
       TwoDieSimTop.harness.dieA_ucieTL.phy.rxClkP.verilogBlackBox.CLK_OUT !== 1'b0)
     $$fatal(1, "B's undriven P clock bump does not read low at A");
 """)
-      for (us <- cfg.trainTimeoutUs) {
-        // TRAIN_TIMING is the upper word of the 64-bit register at
-        // TRAIN_EDGES_LEFT (bits 31:8 of it), in TX sideband clock cycles; the
-        // edges below it stay at their reset, 0. The controller runs on the TX
-        // sideband clock's bypass pin, 800 MHz in the harness (625 ps half
-        // period).
-        val cycles = BigInt(math.round(us * 800.0))
-        val word = (cycles << 8) << 32
-        sb.append(s"""
-  fork
-    dieA.write_reg(`TRAIN_EDGES_LEFT, 64'h${word.toString(16)});
-    dieB.write_reg(`TRAIN_EDGES_LEFT, 64'h${word.toString(16)});
-  join
-""")
-      }
       sb.append(s"  dieA.ctrl_handover($bypass);\n")
       if (cfg.lateBUs == 0.0) {
         sb.append(s"  dieB.ctrl_handover($bypass);\n")
@@ -1346,10 +1521,6 @@ begin : controller_two_die
   dieB.ctrl_handover($bypass);
 """)
         if (cfg.startBoth) sb.append("  dieB.ctrl_start();\n")
-        for (us <- cfg.trainTimeoutUs)
-          sb.append(s"""  #(${(3 * us * 1e6).toLong});
-  status("three training timeouts after die B started");
-""")
       }
       sb.append(s"  wait_link_up(64'd${linkUpPs}, up_a, up_b);\n")
     }
@@ -1495,6 +1666,7 @@ begin : controller_two_die
     check_fwd_clock(1);
   end
 """)
+      for (n <- cfg.writeBurst) sb.append(writeBurstBody(cfg, n, linkUpPs))
     }
     for (drift <- cfg.recalDriftPs) {
       val probe = 8
@@ -1604,69 +1776,125 @@ begin : controller_two_die
     if (cfg.retrain) {
       sb.append(s"""
   $$display("== retrain requested from die A");
+  phyretrain_a = 0;
+  phyretrain_b = 0;
+  ls_trace = ${if (cfg.rltChangeDies.nonEmpty) 1 else 0};
   dieA.ctrl_retrain();
+""")
+      if (cfg.rltChangeDies.nonEmpty) {
+        val writes = cfg.rltChangeDies
+          .map(d => s"    die$d.write_reg(`RLT_CTRL, 64'h100);\n")
+          .mkString
+        val who = cfg.rltChangeDies.mkString(" and ")
+        sb.append(s"""
+  // PHYRETRAIN keeps Runtime Link Test Control as it found it. Module 0's
+  // Lane repair id goes to 1 once die A has left it, with no repair or
+  // stuck-at applied.
+  wait (`LTSM_A.io_currentState == 5'h15);
+  wait (`LTSM_A.io_currentState != 5'h15);
+  fork
+$writes  join
+  $$display("  Runtime Link Test Control written on $who: LTSM A 0x%0h B 0x%0h",
+            `LTSM_A.io_currentState, `LTSM_B.io_currentState);
+""")
+      }
+      sb.append(s"""
   wait_retrain(${linkUpPs}, cycled);
   if (!cycled) $$fatal(1, "the link did not retrain");
   wait_link_up(64'd${linkUpPs}, up_a, up_b);
   status("retrained");
   if (!(up_a && up_b)) $$fatal(1, "the link did not come back from the retrain");
   traffic(${cfg.trafficWords}, 64'hc000_0000_0000_0000, 64'hd000_0000_0000_0000);
+  $$display("  PHYRETRAIN entries A %0d B %0d; LINKSPEEDs whose first req the partner's exit to PHY retrain req overtook: A %0d B %0d",
+            phyretrain_a, phyretrain_b, ls_late_a, ls_late_b);
+""")
+      if (cfg.rltChangeDies.nonEmpty)
+        sb.append(s"""
+  // The change sends each die that saw it back to PHYRETRAIN from LINKSPEED
+  if (phyretrain_a < 2 || phyretrain_b < 2)
+    $$fatal(1, "LINKSPEED did not go back to PHYRETRAIN for the Runtime Link Test Control change");
 """)
     }
     if (cfg.validGlitch) {
       sb.append(s"""
-  $$display("== die A's valid bump inverted at die B for one UI, link idle");
-  // The fault's edges are off die A's UI grid, so the margin checks look
-  // away from them
-  data_sampling_hold = 1'b1;
-  repair_sampling_hold = 1'b1;
-  #(${uiPs});
-  faultValidAtoB = 1'b1;
-  #(${uiPs});
-  faultValidAtoB = 1'b0;
-  #(${2 * uiPs});
-  data_sampling_hold = 1'b0;
-  repair_sampling_hold = 1'b0;
-  wait_link_cycle(${linkUpPs}, cycled);
-  wait_link_up(64'd${linkUpPs}, up_a, up_b);
-  status("after the glitch");
-  if (!(up_a && up_b)) $$fatal(1, "the link did not recover from the glitch");
+  $$display("== die A's valid bump inverted at die B for one UI, link idle, at %0.3f us", $$realtime / 1e6);
+  begin
+    int exits_a0, exits_b0;
+    reg [63:0] ca, cb;
+    reg [31:0] sa, sb;
+    // Correctable Error Status is the upper half, bit 1 the Adapter's move
+    // to Retrain
+    dieA.read_reg(`UNCORR_ERR_SEVERITY, ca);
+    dieB.read_reg(`UNCORR_ERR_SEVERITY, cb);
+    if (ca[33] || cb[33]) $$fatal(1, "a retrain was logged before the glitch");
+    exits_a0 = active_exits_a;
+    exits_b0 = active_exits_b;
+    // The fault's edges are off die A's UI grid, so the margin checks look
+    // away from them
+    data_sampling_hold = 1'b1;
+    repair_sampling_hold = 1'b1;
+    #(${uiPs});
+    faultValidAtoB = 1'b1;
+    #(${uiPs});
+    faultValidAtoB = 1'b0;
+    #(${2 * uiPs});
+    data_sampling_hold = 1'b0;
+    repair_sampling_hold = 1'b0;
+    // Die B must take it as a valid framing error and retrain the PHY, and
+    // die A with it. LinkStatus stays up through a retrain, so the LTSMs and
+    // the error registers show it.
+    wait_both_retrained(${linkUpPs}, exits_a0, exits_b0, cycled);
+    status("after the glitch");
+    if (!cycled) $$fatal(1, "the glitch did not take both dies through a retrain and back");
+    dieA.read_reg(`UNCORR_ERR_SEVERITY, ca);
+    dieB.read_reg(`UNCORR_ERR_SEVERITY, cb);
+    dieA.read_link_status(sa);
+    dieB.read_link_status(sb);
+    if (!ca[33] || !cb[33] || !sa[19] || !sb[19])
+      $$fatal(1, "the retrain after the glitch was not logged as a correctable error on both dies");
+  end
   traffic(${cfg.trafficWords}, 64'he000_0000_0000_0000, 64'hf000_0000_0000_0000);
 """)
     }
     if (cfg.resetB) {
       sb.append(s"""
   $$display("== die B chip reset while the link is up");
-  resetB = 1'b1;
-  #2000000;
-  resetB = 1'b0;
-  #2000000;
-  // Die B's controller and PhyTest registers are held in reset by ucieRst
-  // until its software releases it, and a TileLink access to them waits
-  // until then, so die B is read only after ctrl_prepare.
   begin
+    int exits_a0;
     reg [31:0] s;
+    exits_a0 = active_exits_a;
+    // UCIe has both sides of a link in reset at once, and die A has no way to
+    // see die B's reset: it stays in ACTIVE with the link up. So whatever
+    // resets die B's chip also puts die A's controller in reset first, and
+    // brings both up again (the guide's limitation 21).
+    dieA.ctrl_hold_reset();
+    resetB = 1'b1;
+    #2000000;
+    resetB = 1'b0;
+    #2000000;
+    // Die B's controller and PhyTest registers are held in reset by ucieRst
+    // until its software releases it, and a TileLink access to them waits
+    // until then, so die B is read only after ctrl_prepare.
     dieA.read_link_status(s);
     $$display("== die B reset at %0.1f us: LTSM A 0x%0h B 0x%0h, A LinkStatus %h",
               $$realtime / 1e6, `LTSM_A.io_currentState, `LTSM_B.io_currentState, s);
-  end
-  // Die B comes up from nothing, its clock registers at their reset values,
-  // so its software sets its clocking again first. Its partner is under the
-  // controller, so no PhyTest run is there to align against.
-  dieB.ctrl_clocking($manual);
-  dieB.ctrl_prepare();
-  status("die B prepared");
-  dieB.ctrl_handover($bypass);
-  dieB.ctrl_start();
-  wait_link_up(64'd${linkUpPs}, up_a, up_b);
-  status("die B back");
-  if (!(up_a && up_b)) begin
-    $$display("  die A did not follow by itself; restarting its controller");
+    // Die B comes up from nothing, its clock registers at their reset values,
+    // so its software sets its clocking again first. Its partner is under the
+    // controller, so no PhyTest run is there to align against.
+    dieB.ctrl_clocking($manual);
+    dieB.ctrl_prepare();
+    status("die B prepared");
+    dieB.ctrl_handover($bypass);
+    if (active_exits_a == exits_a0)
+      $$fatal(1, "die A's controller reset did not take it out of ACTIVE");
+    if (link_up(s))
+      $$fatal(1, "die A reports the link up with its controller in reset");
+    dieB.ctrl_start();
     dieA.ctrl_restart();
     dieA.ctrl_start();
-    wait_link_up(64'd${linkUpPs}, up_a, up_b);
-    status("die A restarted");
   end
+  wait_link_up(64'd${linkUpPs}, up_a, up_b);
+  status("die B back");
   if (!(up_a && up_b)) $$fatal(1, "the link did not come back after die B's reset");
   traffic(${cfg.trafficWords}, 64'h1000_0000_0000_0000, 64'h2000_0000_0000_0000);
 """)
@@ -1696,6 +1924,9 @@ class ControllerTwoDieSpec extends AnyFunSpec {
 
 object ControllerTwoDieSpec {
 
+  /** `rxAQ`'s overflow assertion in `UcieTL`. */
+  val rxAqOverflowMessage = "chipFacing RX queue overflowed"
+
   val scenarios: Seq[TwoDieBringup] = Seq(
     TwoDieBringup("train_from_die_A_and_carry_traffic_both_ways"),
     TwoDieBringup(
@@ -1717,26 +1948,63 @@ object ControllerTwoDieSpec {
       dieBStartNs = 300
     ),
     TwoDieBringup("train_with_die_B_handed_over_20_us_late", lateBUs = 20.0),
-    // Two chips started further apart than the training timeout: die A's
-    // SBINIT times out before die B starts. Shortened to 20 us (a software
-    // register), this is a skew of milliseconds at the default 8 ms. With the
-    // retry count at its reset, as the generated bring-ups leave it, die A
-    // ends its only attempt in TRAINERROR, ignores die B's SBINIT pattern
-    // there, and die B times out the same way: both stay in TRAINERROR.
+    // Two chips' software started further apart than the training timeout:
+    // die A's SBINIT has timed out three times when die B's software starts.
+    // With the timers scaled to 20 us, 100 us is a skew of some 40 ms. Die A
+    // retries (`Codegen.trainingRetries`), RESET then SBINIT again, until its
+    // SBINIT meets B's. With no retries, as the register resets, A would end
+    // its first attempt in a fatal TRAINERROR, ignore B's SBINIT pattern
+    // there, and B would time out the same way.
     TwoDieBringup(
       "train_with_die_B_started_after_die_A_s_SBINIT_timed_out",
-      startBoth = true,
-      lateBUs = 60.0,
-      trainTimeoutUs = Some(20.0),
-      linkUpUs = 400.0,
-      pendingBecause = Some(
-        "with no training retries a die whose SBINIT timed out never answers a later partner, " +
-          "so both dies end in TRAINERROR; the bring-up needs retries or a software restart"
-      )
+      generated = true,
+      dieBStartNs = 100000,
+      scaledTimeoutUs = Some(20.0),
+      timeoutCycles = 500000
     ),
     TwoDieBringup("retrain_from_LinkControl_while_up", retrain = true),
+    // Software changes Runtime Link Test Control during the retrain, so
+    // LINKSPEED asks for PHYRETRAIN again before the link comes up. The bench
+    // reports any LINKSPEED in which the partner's exit to PHY retrain req
+    // came in before a die's own first req went out. Here the two dies' point
+    // tests end too close together for that; the mbtrain formal target
+    // checks that case.
+    TwoDieBringup(
+      "retrain_with_Runtime_Link_Test_Control_changed_on_die_A",
+      retrain = true,
+      rltChangeDies = Seq("A")
+    ),
+    TwoDieBringup(
+      "retrain_with_Runtime_Link_Test_Control_changed_on_die_B",
+      retrain = true,
+      rltChangeDies = Seq("B")
+    ),
+    TwoDieBringup(
+      "retrain_with_Runtime_Link_Test_Control_changed_on_both_dies",
+      retrain = true,
+      rltChangeDies = Seq("A", "B")
+    ),
     TwoDieBringup("recover_from_a_valid_lane_glitch", validGlitch = true),
+    // UCIe resets both sides of a link together, so die A's controller goes
+    // into reset with die B's chip, and both come up again.
     TwoDieBringup("come_back_after_die_B_chip_reset", resetB = true),
+    // A stream of writes from die A into die B at 16 GT/s, both chip clocks
+    // at 500 MHz: frames reach B no faster than its chip clock takes them out
+    // of its RX crossing, so none is lost however long the stream.
+    TwoDieBringup(
+      "carry_a_write_stream_with_both_chip_clocks_at_500_MHz",
+      writeBurst = Some(512)
+    ),
+    // The same stream with die B's chip clock at 400 MHz. Frames reach B at
+    // up to 500 MHz (die A's chip clock, and 16 GT/s over 32), and the
+    // credits let 63 be outstanding, more than B's RX crossing holds, so it
+    // overflows. B must report it and leave ACTIVE.
+    TwoDieBringup(
+      "report_frames_lost_with_die_B_s_chip_clock_slower_than_die_A_s",
+      dieBChipMhz = Some(400.0),
+      writeBurst = Some(512),
+      expectRxOverflowB = true
+    ),
     TwoDieBringup(
       "stay_down_with_die_A_P_clock_lane_open",
       clkPBroken = true,
@@ -1915,6 +2183,26 @@ object ControllerTwoDieSpec {
     )
   )
 
+  /** The sideband stack's timing with every millisecond timer scaled by one
+    * factor, so that 8 ms becomes `us`. The PM timers, a few us, stay.
+    */
+  def scaledSidebandParams(us: Double): SidebandParams = {
+    val d = SidebandParams()
+    val scale = us * 1e-6 * UcieTiming.sidebandFreqHz / d.trainingTimeoutCycles
+    def s(cycles: Int): Int = math.round(cycles * scale).toInt
+    d.copy(
+      remoteRegAccessTimeoutCycles = s(d.remoteRegAccessTimeoutCycles),
+      paramExchTimeoutCycles = s(d.paramExchTimeoutCycles),
+      lsmRequestTimeoutCycles = s(d.lsmRequestTimeoutCycles),
+      linkErrorMinResidencyCycles = s(d.linkErrorMinResidencyCycles),
+      stallTimeoutCycles = s(d.stallTimeoutCycles),
+      rdiHandshakeTimeoutCycles = s(d.rdiHandshakeTimeoutCycles),
+      clockHandshakeTimeoutCycles = s(d.clockHandshakeTimeoutCycles),
+      trainingTimeoutCycles = s(d.trainingTimeoutCycles),
+      resetMinResidencyCycles = s(d.resetMinResidencyCycles)
+    )
+  }
+
   def simulate(cfg: TwoDieBringup): Unit = {
     implicit val p = Parameters.empty
     val workDir = Utils.buildRoot / s"ControllerTwoDie_${cfg.name}"
@@ -1929,22 +2217,64 @@ object ControllerTwoDieSpec {
          |run ${cfg.timeoutCycles.toLong * 2000 + 1000000}
          |""".stripMargin
     )
-    Utils.simulate(
+    def run(): Unit = Utils.simulate(
       new TwoDieSimTop(
         new ControllerTwoDieTestDriver(cfg),
-        channelDelayPs = 40.0
+        channelDelayPs = 40.0,
+        sidebandParams = cfg.scaledTimeoutUs.map(scaledSidebandParams)
       ),
       // The software trainer's sweep samples on edges on purpose; see
       // `swTrainRate`
       Utils.writeXrunSimScriptWith(
         probe,
-        if (cfg.swTrainRate.isDefined) Seq("RX_APERTURE_RANDOM") else Seq.empty
+        (if (cfg.swTrainRate.isDefined) Seq("RX_APERTURE_RANDOM")
+         else Seq.empty) ++
+          (if (cfg.expectRxOverflowB)
+             Seq("STOP_COND=!TwoDieSimTop.drv.rx_overflow_allowed")
+           else Seq.empty)
       ),
       workDir
     )
+    // The expected assertion is an error to the simulator, which then exits
+    // 1, so this run's log decides.
+    if (!cfg.expectRxOverflowB) run()
+    else {
+      os.remove(workDir / "sim" / "xrun.log")
+      try run()
+      catch { case _: os.SubprocessException => () }
+    }
+    val log = os.read(workDir / "sim" / "xrun.log")
     cfg.logMustContain.foreach { line =>
-      val log = os.read(workDir / "sim" / "xrun.log")
       assert(log.contains(line), s"the log has no \"$line\"")
+    }
+    if (cfg.expectRxOverflowB) {
+      val lines = log.linesIterator.toSeq
+      // A `$fatal`'s message is two lines after the simulator's, below the
+      // scope.
+      val fatal = lines.indexWhere(_.contains("*F,"))
+      assert(
+        log.contains("TEST PASSED"),
+        "the bench did not finish" +
+          (if (fatal >= 0) s": ${lines.lift(fatal + 2).getOrElse("")}"
+           else "")
+      )
+      // Every simulator error is die B's RX crossing assertion, which must
+      // have fired.
+      val failed = lines.filter(_.contains("Assertion failed"))
+      val others = failed.filterNot(_.contains(rxAqOverflowMessage))
+      assert(
+        others.isEmpty,
+        s"other assertions failed: ${others.take(5).mkString("; ")}"
+      )
+      assert(failed.nonEmpty, "die B's RX crossing never overflowed")
+      val errors = lines.filter(_.contains("*E,"))
+      assert(
+        errors.size == failed.size &&
+          lines.count(_.contains("dieB_ucieTL.verification_assert")) ==
+          failed.size,
+        s"${errors.size} simulator errors for ${failed.size} assertions on die B"
+      )
+      println(s"die B's RX crossing overflowed on ${failed.size} cycles")
     }
   }
 }

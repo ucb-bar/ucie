@@ -175,7 +175,9 @@ class UcieTLTrafficDriver(
     name: String,
     reqs: Seq[UcieTLRequest],
     nSources: Int,
-    beatBytes: Int
+    beatBytes: Int,
+    // Gives it a `pause` input, which holds off new requests while high
+    pausable: Boolean = false
 )(implicit p: Parameters)
     extends LazyModule {
   val node = TLClientNode(
@@ -201,6 +203,11 @@ class UcieTLTrafficDriver(
 
       /** Index of the request whose response was wrong. */
       val errorReq = Output(UInt(32.W))
+
+      /** Responses so far. */
+      val responses = Output(UInt(32.W))
+
+      val pause = Option.when(pausable)(Input(Bool()))
     })
 
     val (tl, edge) = node.out(0)
@@ -224,7 +231,8 @@ class UcieTLTrafficDriver(
     val freeSource = PriorityEncoder(~busy)
     val haveFree = !busy.andR
 
-    tl.a.valid := started && reqIdx < nReqs.U && haveFree
+    tl.a.valid := started && reqIdx < nReqs.U && haveFree &&
+      !io.pause.getOrElse(false.B)
     tl.a.bits := Mux(
       writes(reqIdx),
       edge.Put(freeSource, addrs(reqIdx), lgSize.U, datas(reqIdx))._2,
@@ -269,6 +277,7 @@ class UcieTLTrafficDriver(
     io.finished := respCount === nReqs.U
     io.error := error
     io.errorReq := errorReq
+    io.responses := respCount
   }
 }
 

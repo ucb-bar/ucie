@@ -1095,7 +1095,9 @@ class UcieClkRegs(
       repairTxGating := false.B
     }
     io.rxClkFromTxQAck := repairAck
-    io.rxClkFromTxQ := rxClkFromTxQ || repairApplied
+    // Flopped like the selects below: software's bit and the sequencer meet
+    // here, and this is the RX clock mux's select
+    io.rxClkFromTxQ := flop(rxClkFromTxQ || repairApplied, false.B)
     repairDivRstWire := repairDivRst
     io.clkPhaseSel := flop(
       Mux(
@@ -1114,7 +1116,7 @@ class UcieClkRegs(
       ),
       false.B
     )
-    io.rxClkEn := rxClkEn && !repairGating
+    io.rxClkEn := flop(rxClkEn && !repairGating, false.B)
     io.phyTestClkEn := flop(Mux(manual, phyTestClkEn, fsmPhyTestClkEn), true.B)
     io.sbClkEn := flop(Mux(manual, sbClkEn, fsmSbClkEn), true.B)
     io.clksReady := flop(Mux(manual, manualClksReady, fsmClksReady), false.B)
@@ -1124,7 +1126,9 @@ class UcieClkRegs(
     )
 
     // Each PLL's loop state, through two flops per bit. The codes move while
-    // the PLL runs, so a read can mix two consecutive values.
+    // the PLL runs, the integer code every reference cycle, so a read can mix
+    // the bits of two values into a third, far from both. Software reads
+    // until two reads agree (`pll_lock_ungate`).
     def sync2(x: UInt): UInt = {
       val (stage0, stage1) =
         (RegInit(0.U(x.getWidth.W)), RegInit(0.U(x.getWidth.W)))

@@ -232,9 +232,14 @@ fi
 
   /** [[writeXrunSimScript]] with `input` as the Tcl the simulator runs.
     * `probe.tcl` dumps every signal and stops at 200 us; a longer test passes
-    * its own. `defines` are passed to the compile as `-define`s.
+    * its own. `defines` are passed to the compile as `-define`s, `plusargs`
+    * (each with its `+`) to the run.
     */
-  def writeXrunSimScriptWith(input: Path, defines: Seq[String] = Seq.empty)(
+  def writeXrunSimScriptWith(
+      input: Path,
+      defines: Seq[String] = Seq.empty,
+      plusargs: Seq[String] = Seq.empty
+  )(
       path: Path,
       topModule: String,
       sourceFilesList: Path,
@@ -273,6 +278,8 @@ xrun \\
   -define RANDOMIZE_MEM_INIT -define RANDOMIZE_REG_INIT -define RANDOMIZE_GARBAGE_ASSIGN -define RANDOMIZE_INVALID_ASSIGN \\
 ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
           .map(d => s"  -define $d \\\n")
+          .mkString}${plusargs
+          .map(a => s"  $a \\\n")
           .mkString}  -f ${sourceFilesList.toString} \\
   > >(tee -a xrun.out | printable) 2> >(tee -a xrun.err | printable >&2)
 """
