@@ -79,8 +79,10 @@
 // A driver rail with n segments on is `TX_DRIVER_R_SERIES` +
 // `TX_DRIVER_R_SEGMENT` / n (Ohms): about 22 ohm with all nine on, and about
 // nominal `TX_R_OUT` with six, near where calibration typically lands, which
-// leaves codes on both sides of nominal. The same round numbers as the
-// replica in `scala/resources/vsrc/ZQ_CAL.v`.
+// leaves codes on both sides of nominal. The pull-up's round numbers in the
+// replica in `scala/resources/vsrc/ZQ_CAL.v` (`A_PU`, `B_PU`); the models take
+// them for the pull-down too, where the replica's own are a little lower and
+// depend on the pad voltage.
 `define TX_DRIVER_R_SEGMENT 150.0
 `define TX_DRIVER_R_SERIES 5.5
 // Number of segments in the capacitive-peaking equalizer branch
@@ -104,7 +106,7 @@
 // Number of termination legs, every bit on
 `define TERMINATION_SEGMENTS 64
 // Resistance of a single termination leg (Ohms). Every leg on is about 42 ohm,
-// and about 55 legs make 50 ohm. The same round number as the replica in
+// and about 54 legs make 50 ohm. The same round number as the replica in
 // `scala/resources/vsrc/ZQ_CAL.v`.
 `define TERMINATION_R_SEGMENT 2720.0
 // Off resistance of termination (Ohms)

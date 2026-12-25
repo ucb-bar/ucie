@@ -56,7 +56,8 @@ clocking, and any channel beyond a wire.
 So the two axes of the eye do not come out the same shape. The **height** is
 real and both its edges are: the driver's own supply, `VDDQ`, below the core
 supply the reference ladder spans, divided by the driver's on resistance
-against the far termination, both with the tile's values, and a reference code
+against the far termination -- round numbers, which put the eyes where the
+tile's sit on its ladder -- and a reference code
 outside that range kills the lane. `verilog/common/training_tb.sv` checks the
 terminated and unterminated eyes against where the tile's sit on its ladder,
 the defaults software leaves (`RX_VREF_TERMINATED`, `RX_VREF_UNTERMINATED`)
@@ -128,14 +129,13 @@ A bench wires two tiles together by handing the same `wire` to both, rather than
 by assigning one interface member to another.
 
 The blackbox shims (`TX_EDIT4_DCC`, `RX_EDIT_DCC`, `RX_CKP`,
-`SIDEBAND_TX`, `High_Speed_Driver`) are
-the exception and cannot be fixed: their ports are `Bool()` on the Chisel side,
+`SIDEBAND_TX`, `High_Speed_Driver`) have `Bool()` ports on the Chisel side,
 but the net between two shims carries nothing digital, so a full-stack AMS
 simulation resolves it as an electrical net, as a bench's plain `wire` is: the
 driver, the wire and the far termination are one analog node there too. Both
 training axes work there -- which is what `TrainMainbandTestDriver` in
-`scala/test/src/tilelink/TileLinkSpec.scala` exercises -- and its reference
-sweep closes where `training_tb`'s does.
+`scala/test/src/tilelink/TileLinkSpec.scala` exercises, checking that each
+lane's reference eye is bounded.
 
 The shims also stand in for what the real tiles do that the tile models
 leave to their benches. The tiles send and receive bit 0 first, so the shims

@@ -2878,8 +2878,8 @@ begin : train
 
   // SWEEP 3: what level each data lane slices against, at the sampling point
   // and the trims the first two sweeps settled on. Down the ladder from its
-  // top code: a higher code is a lower threshold, so step i slices i steps
-  // above VSS.
+  // top code: a higher code is a lower threshold, so the first step, the top
+  // code, slices just under VSS and each later one a step higher.
   for (int i = 0; i < `TRAIN_VREF_CODES; i++) begin
     for (int l = 0; l < `TRAIN_DATA_LANES; l++)
       set_rx_vref(l, `TRAIN_VREF_TOP - i * `TRAIN_VREF_STEP);

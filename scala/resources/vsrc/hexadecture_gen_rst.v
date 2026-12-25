@@ -24,8 +24,10 @@
 //   - The counter counts every swallow since the reset and only counts up, so the delay is always
 //     what sel decodes to, whatever path it took. One step up (n to n + 1, 31 to 0 included, one
 //     Gray bit) settles within about three slow-clock periods: two to synchronize, one to swallow.
-//     A step down costs 15 swallows, one a slow-clock period, as does a jump that a slow-clock
-//     edge catches half written. Step up one code at a time.
+//     A step down from an even n (0 to 31 included) costs 15 swallows, one a slow-clock period;
+//     from an odd n none: only the mux moves, Vin's low time earlier. A jump that a slow-clock
+//     edge catches half written costs nothing more from a settled divider, but up to a full wrap
+//     while it is still settling from an earlier change. Step up one code at a time.
 //   - Glitch-free: a swallow only holds the ring's clock low for one Vin period more, so one high
 //     or low phase of clk_divided lasts a Vin period longer. The mux's select changes on the slow
 //     clock's rising edge, when both latches have held the same level for three Vin periods and
@@ -34,9 +36,10 @@
 //   - rst: active high, asynchronous. It clears every flop except the swallow enable, so the
 //     select decodes as 0 and clk_divided goes high once the latches pass the cleared ring (on
 //     Vin's next low phase, and high phase for the second). After rst falls, the first Vin rising
-//     edge clocks the ring; with n = 0, clk_divided first falls 8.5 Vin periods later, then runs
-//     at Vin / 16 with 50% duty. sel reaches the counter two slow-clock edges after that, then n
-//     takes n / 2 swallows (up to 15, about 290 Vin periods for n = 31).
+//     edge clocks the ring; with n = 0, clk_divided first falls seven Vin periods and a high time
+//     later (7.5 at 50% duty; 8.5 if the swallow enable came up 0, below), then runs at Vin / 16
+//     with 50% duty. sel reaches the counter two slow-clock edges after that, then n takes n / 2
+//     swallows (up to 15, about 280 Vin periods for n = 31).
 //   - The swallow enable has no reset: it sets itself on every Vin rising edge with no swallow
 //     pending, reset or not. If Vin has not run since power-up its state is unknown, and 0 drops
 //     the first Vin pulse after the reset, a one-period later start. EN_INIT picks it here. The

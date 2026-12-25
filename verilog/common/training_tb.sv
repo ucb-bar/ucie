@@ -58,10 +58,10 @@ module training_tb;
     localparam int PHASE_STEP = 2;
     // Reference codes to sweep, as `VREF_POINTS` steps of `VREF_STEP` down the
     // ladder from its top code. A higher code is a lower reference, so point i
-    // slices i steps above VSS, the first at VSS itself. The ladder spans the
-    // whole supply and the receiver only ever sees `RX_V_HIGH` of it, so the
-    // swing is in the bottom half and the sweep runs past the top of it to
-    // find that edge.
+    // slices i steps above VSS less `RDAC_FRONT_END_OFS`, the first just under
+    // VSS. The ladder spans the whole core supply: terminated, the swing is
+    // about `RX_V_HIGH`, in its bottom half; unterminated, it reaches `VDDQ`.
+    // The sweep runs past the top of either to find that edge.
     localparam int VREF_POINTS = 16;
     localparam int VREF_STEP = 16;
     localparam int VREF_TOP = (2 ** `RDAC_SEL_BITS) - 1;
@@ -81,7 +81,7 @@ module training_tb;
     // near 0x90; unterminated, the middle near 0xA8. These are literals, not
     // derived from the models' constants, so a model whose driver supply,
     // drive or ladder drifts off the tile's fails here, and so does a default
-    // that does not suit the tile.
+    // more than a sweep step from the middle the model measures.
     localparam int TILE_TERM_MID = 'hc0;
     localparam int TILE_TERM_EDGE = 'h90;
     localparam int TILE_UNTERM_MID = 'ha8;
@@ -102,9 +102,10 @@ module training_tb;
 
     // How wide and how tall the eye has to be: a share of a UI, and a share of
     // `RX_V_HIGH`, the swing the nominal driver and termination divide down to.
-    // Half of each is far more than a lucky code or two, and well inside what
-    // either model level opens, so a change that closes the eye by a fraction
-    // of a UI fails here rather than only once nothing is left of it.
+    // Half of each: in height that is three codes of the sweep, more than a
+    // lucky code or two and well inside the seven either model level opens, so
+    // a change that closes the eye by a fraction of a UI fails here rather than
+    // only once nothing is left of it.
     localparam real MIN_EYE_UI = 0.5;
     localparam real MIN_EYE_SWING = 0.5;
 
@@ -385,7 +386,7 @@ module training_tb;
         txdata_intf.DataIN = shuffle(PATTERN);
 
         // Every termination leg on, as `setup_ucie` leaves a lane, and the
-        // clock lane sliced at the middle of its swing. Only the data lane's
+        // clock lane sliced just below the middle of its swing. Only the data lane's
         // reference is swept.
         rxclk_intf.zen = 1'b1;
         rxclk_intf.zctl = '1;
@@ -459,10 +460,10 @@ module training_tb;
         if (vref_len == VREF_POINTS)
             $error("Error: every reference code receives, so the slicer is not comparing against it");
 
-        // THE DEFAULTS. The terminated eye has to sit where the tile's does,
-        // and the code software leaves on a terminated lane has to be in its
-        // middle; the codes that slice above the tile's swing must not
-        // receive. A model with too tall a swing passes a wrong default; this
+        // THE DEFAULTS. The terminated eye's middle has to be within a sweep
+        // step of the tile's, and the code software leaves on a terminated lane
+        // within a sweep step of that middle, receiving with a step either side;
+        // the codes that slice above the tile's swing must not receive. A model with too tall a swing passes a wrong default; this
         // is what catches it.
         $display("");
         $display("Defaults against the terminated eye (the tile's: middle near %0d, highest threshold near %0d)",

@@ -436,8 +436,9 @@ class PsijPllRawPinsIO extends Bundle {
   val debugDivRst = Bool()
 }
 
-/** The PHY's reset pins, active high, one bit each: in place of the shared
-  * divider resets and the clocking tile's reset while selected.
+/** The PHY's reset pins, active high, one bit each: in place of the divider
+  * resets (the shared ones and the PSIJ tracker's reference divider's own) and
+  * the clocking tile's reset while selected.
   */
 class PhyRstRawPinsIO(numLanes: Int) extends Bundle {
   val txTile = UInt((numLanes + 4).W)

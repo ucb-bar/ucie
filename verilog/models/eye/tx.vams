@@ -54,7 +54,8 @@ endmodule
 // `ENP_EQ` all ones.
 //
 // Each rail is its enabled segments in parallel, in series with
-// `TX_DRIVER_R_SERIES`: about 22 ohm with all nine on. The pull-up runs from
+// `TX_DRIVER_R_SERIES`: about 22 ohm with all nine on. The equalizer's
+// segments add their conductance beside that, not through it. The pull-up runs from
 // `vddq`, the driver's own supply, which the tile model makes at `VDDQ`.
 module tx_tile_driver (
     input din,

@@ -151,14 +151,16 @@ class PsijRefDivIO extends Bundle {
   *
   * Phase `n` (`sel` = [[PsijRefDiv.sel]]`(n)`) delays the output by `n` half
   * periods against phase 0 since the last reset. The divider gets there by
-  * swallowing `Vin` pulses, one per period of its output, so it only ever moves
-  * later: one step up (`n` to `n + 1`, 31 to 0 included) settles in about three
-  * output periods, one step down takes 15. A step never glitches the output.
-  * `sel` passes two flops on the divider's own clock, so it may change at any
-  * time; one Gray bit at a time settles quickest. `rst` clears the divider's
-  * flops whether `Vin` runs or not, but not its output latches: the output goes
-  * high once `Vin` has been low (and high, at an odd phase). The divider starts
-  * on the first rising edge of `Vin` after `rst` falls. See the model's header.
+  * swallowing `Vin` pulses, one per period of its output, and a swallow only
+  * moves it later: one step up (`n` to `n + 1`, 31 to 0 included) settles in
+  * about three output periods; one step down from an even `n` takes 15 swallows
+  * (about 18 output periods), from an odd `n` none (the output mux moves it
+  * `Vin`'s low time earlier). A step never glitches the output. `sel` passes
+  * two flops on the divider's own clock, so it may change at any time; one Gray
+  * bit at a time settles quickest. `rst` clears the divider's flops whether
+  * `Vin` runs or not, but not its output latches: the output goes high once
+  * `Vin` has been low. The divider starts on the first rising edge of `Vin`
+  * after `rst` falls. See the model's header.
   */
 class PsijRefDiv(implicit includeDefaultModels: Boolean = false)
     extends BlackBox

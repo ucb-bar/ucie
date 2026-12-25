@@ -651,12 +651,13 @@ object Codegen {
 
   /** Front-end DAC codes to sweep: `trainVrefCodes` steps of `trainVrefStep`
     * down `rxctl_<lane>_vref` from `trainVrefTop`, its top code, over its whole
-    * range. A higher code is a lower threshold, so step i slices i steps above
-    * VSS, the first at VSS itself. Terminated, the clean codes then end inside
-    * the sweep at both rails, so their middle is the eye's. Unterminated, the
-    * tile's front end's highest threshold, which the low codes all give, sits
-    * just under the top of the swing, so the run may reach the sweep's last
-    * step.
+    * range. A higher code is a lower threshold, so the first step, the top
+    * code, slices just under VSS and each later one a step higher. Terminated,
+    * the clean codes then end inside the sweep at both rails, so their middle
+    * is the eye's. Unterminated, on the tile, whose front end's highest
+    * threshold (which the low codes all give) sits just under the top of the
+    * swing, the run may reach the sweep's last step; the models' ladders are
+    * linear to code 0, and there it ends inside the sweep.
     */
   val trainVrefCodes: Int = 16
   val trainVrefStep: Int = 16
@@ -1738,7 +1739,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     f.formatFn("wait_tx_gate", body.toString)
   }
 
-  /** Restarts every clock divider, global and per tile, in both directions.
+  /** Restarts every clock divider, global and per tile, in both directions, but
+    * for the PSIJ tracker's reference divider, which keeps its phase with the
+    * replica's.
     *
     * `txDividerRst` and `rxDividerRst` are separate registers so each direction
     * can be retimed alone; this resets both.
