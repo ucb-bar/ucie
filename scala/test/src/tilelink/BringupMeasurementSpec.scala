@@ -1877,22 +1877,24 @@ endtask
   * `rxVrefTerminated`, and in the tallest column that code must read clean,
   * inside the clean codes, within a grid step of their middle.
   *
-  * The codes step out from that middle and skip it. The models have no noise,
-  * so with the threshold at the swing's middle rising and falling edges cross
-  * it together: a sample on an edge reads the neighbouring bit every time,
-  * which the framing check accepts, and that row never closes. Rows a few codes
-  * off it close only within a tap or two of the edge. On the bench, noise
-  * closes them; sweep through the middle there. The middle is still measured,
-  * by the default `VREF` run.
+  * A higher code is a lower threshold. The codes step down the ladder from its
+  * top code, which slices just under VSS, and skip the one at the default,
+  * which is the middle of the terminated swing: the models' driver runs from
+  * its own lower supply, as the tile's does, with the tile's drive. The models
+  * have no noise, so with the threshold at the swing's middle rising and
+  * falling edges cross it together: a sample on an edge reads the neighbouring
+  * bit every time, which the framing check accepts, and that row never closes.
+  * Rows a few codes off it close only within a tap or two of the edge. On the
+  * bench, noise closes them; sweep through the middle there. The default `VREF`
+  * is measured by a run of its own. The eye is about 100 codes tall, so the
+  * grid steps 32 codes, which leaves a clean row a step either side of the
+  * middle.
   *
   * Every lane the grid does not sweep keeps what `setup_ucie` left, the P clock
   * lane included. Its `VREF` shapes the received clock: off the middle of the
-  * clock's swing its duty cycle skews (on these models 51% at 80, 41% at 128),
-  * the two samplers in each lane sample unevenly spaced, and the eye narrows.
-  * With the clock lane at 128, tap 12 fails at the codes off the middle;
-  * centred, the eye runs from tap 12 to 40, between closed columns at 8 and 44.
-  * A grid every 12 taps misses the closed columns on the early side, so the
-  * taps are every 4.
+  * clock's swing its duty cycle skews, the two samplers in each lane sample
+  * unevenly spaced, and the eye narrows. A grid every 12 taps missed the closed
+  * columns on the early side, so the taps are every 4.
   *
   * The forwarded clock runs only while a point's run does: gated while the
   * `VREF` codes go in and the counters come out. On the bench it can stay on;
@@ -1902,12 +1904,14 @@ endtask
   */
 class Eye2DTestDriver(
     tapStep: Int = 4,
-    codeStep: Int = 40,
+    codeStep: Int = 32,
     packets: Int = 8
 ) extends SVTestDriver {
   private val taps = (0 until 64 by tapStep)
   private val mid = Codegen.rxVrefTerminated.toInt
-  private val codes = (mid % codeStep to 255 by codeStep).filterNot(_ == mid)
+  private val codes = (Codegen.trainVrefTop to 0 by -codeStep)
+    .filter(c => (c - mid).abs > codeStep / 2)
+    .sorted
   setStimulus(
     "Eye2DTestDriver",
     s"""

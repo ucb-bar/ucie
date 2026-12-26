@@ -337,7 +337,21 @@ class PsijSpec extends AnyFunSpec {
     }
 
     it("should have the tracker's reference divider and the PLL's") {
-      assert(sv.contains("Divider16_RX psijTrackerRefDiv ("))
+      assert(sv.contains("hexadecture_gen_rst psijTrackerRefDiv ("))
+      // On the network's reference clock, its own reset (the raw override's
+      // bit 5 in its place) and select, not the RX dividers' reset
+      val start = sv.indexOf("hexadecture_gen_rst psijTrackerRefDiv (")
+      val refDiv = sv.substring(start, sv.indexOf(");", start))
+      for (
+        s <- Seq(
+          "_clkDist_io_psijTrackerRefDivClk",
+          "io_clkRst_psij_trackerRefDiv_rst",
+          "io_raw_rst_pins_divider[5]",
+          "io_clkRst_psij_trackerRefDiv_sel",
+          ".clk_divided"
+        )
+      ) assert(refDiv.contains(s), s)
+      assert(!refDiv.contains("DividerRst"))
       assert(sv.contains("psij_pll_top psijPll ("))
       assert(sv.contains("Divider16_TX psijPllDebugDiv ("))
     }

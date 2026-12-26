@@ -109,6 +109,70 @@ class PsijTracker(implicit includeDefaultModels: Boolean = false)
   }
 }
 
+object PsijRefDiv {
+
+  /** Width of the phase select. */
+  val selWidth = 5
+
+  /** Phases the select reaches, half a period of the divider's input apart. */
+  val phases = 32
+
+  /** The select's code for phase `n`, a delay of `n` half periods of the input:
+    * its Gray code.
+    */
+  def sel(n: Int): Int = {
+    require(n >= 0 && n < phases, s"phase $n is not in 0 to ${phases - 1}")
+    n ^ (n >> 1)
+  }
+}
+
+/** The tracker's reference divider's settings, as registers drive them. */
+class PsijRefDivCfgIO extends Bundle {
+
+  /** Holds the divider in reset; its output goes high once its input has been
+    * low. The UCIe reset holds it too.
+    */
+  val rst = Bool()
+
+  /** The output's phase, Gray coded: [[PsijRefDiv.sel]]. */
+  val sel = UInt(PsijRefDiv.selWidth.W)
+}
+
+class PsijRefDivIO extends Bundle {
+  val Vin = Input(Clock())
+  // Active high, asynchronous.
+  val rst = Input(AsyncReset())
+  val sel = Input(UInt(PsijRefDiv.selWidth.W))
+  val clk_divided = Output(Clock())
+}
+
+/** The PSIJ tracker's reference divider, `hexadecture_gen_rst`: `Vin` divided
+  * by 16, with 32 output phases half a `Vin` period apart.
+  *
+  * Phase `n` (`sel` = [[PsijRefDiv.sel]]`(n)`) delays the output by `n` half
+  * periods against phase 0 since the last reset. The divider gets there by
+  * swallowing `Vin` pulses, one per period of its output, and a swallow only
+  * moves it later: one step up (`n` to `n + 1`, 31 to 0 included) settles in
+  * about three output periods; one step down from an even `n` takes 15 swallows
+  * (about 18 output periods), from an odd `n` none (the output mux moves it
+  * `Vin`'s low time earlier). A step never glitches the output. `sel` passes
+  * two flops on the divider's own clock, so it may change at any time; one Gray
+  * bit at a time settles quickest. `rst` clears the divider's flops whether
+  * `Vin` runs or not, but not its output latches: the output goes high once
+  * `Vin` has been low. The divider starts on the first rising edge of `Vin`
+  * after `rst` falls. See the model's header.
+  */
+class PsijRefDiv(implicit includeDefaultModels: Boolean = false)
+    extends BlackBox
+    with HasBlackBoxResource {
+  val io = IO(new PsijRefDivIO)
+  override val desiredName = "hexadecture_gen_rst"
+
+  if (includeDefaultModels) {
+    addResource("/vsrc/hexadecture_gen_rst.v")
+  }
+}
+
 object PsijPll {
 
   /** Reset values of the canceller's settings: the cell's preferred ones. */
@@ -240,6 +304,9 @@ class PsijPll(implicit includeDefaultModels: Boolean = false)
 class PhyPsijIO extends Bundle {
   val tracker = Input(new PsijTrackerCfgIO)
   val trackerStatus = Output(new PsijTrackerStatusIO)
+
+  /** The tracker's reference divider ([[PsijRefDiv]]). */
+  val trackerRefDiv = Input(new PsijRefDivCfgIO)
 
   /** The trainer PLL's enable, as `pll8En`: low zeroes its RDAC and holds its
     * loop.

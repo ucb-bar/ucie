@@ -13,10 +13,13 @@
 //     so that the replica matches the lane.
 //   - Replica divider: its output REPLICA_DIV after the edge it counts.
 //   - The internal delay line on the reference (global_delayline_Dctrl):
-//     REF_T0 + REF_TAP per set bit. 64 taps of 2 ps span 128 ps, a little over
-//     the RX clock's 125 ps period at 16 GT/s, so some tap reaches any phase
-//     within a period. Which of the replica's 16 periods it meets is up to the
-//     two dividers.
+//     ref_t0 + REF_TAP per set bit. ref_t0 starts at REF_T0; a bench may write
+//     it, to move the replica-to-reference offset by less than a period.
+//     REF_TAP is `PSIJ_REF_TAP_PS` (2 ps by default). 64 taps of 2 ps span
+//     128 ps, a little over the RX clock's 125 ps period at 16 GT/s; at 1.6 ps
+//     they span 102 ps, which leaves part of each period out of reach. Which
+//     of the replica's 16 periods the reference meets is up to the two
+//     dividers and the reference divider's phase select.
 //   - Detector: decides on the edge times, with no aperture. A replica edge at
 //     the very instant of the reference's counts as after it.
 // The delay lines' own supply sensitivity is left out, in the replica and the
@@ -25,13 +28,16 @@
 //
 // `PSIJ_REPLICA_DIV_INIT` sets the replica divider's state at power-up (0, as
 // the functional model, by default). The divider has no reset, so on silicon
-// that state, and its phase against the reference divider, is arbitrary: only
-// 2 of the 16 phases put one of its edges within the reference line's reach.
+// that state, and its phase against the reference divider, is arbitrary. A
+// bench may also write `replica_div`, to start the replica in another state.
 
 `timescale 1ps/1fs
 
 `ifndef PSIJ_REPLICA_DIV_INIT
 `define PSIJ_REPLICA_DIV_INIT 0
+`endif
+`ifndef PSIJ_REF_TAP_PS
+`define PSIJ_REF_TAP_PS 2.0
 `endif
 
 module psij_tracker_top_split #(
@@ -39,7 +45,7 @@ module psij_tracker_top_split #(
     parameter real REPLICA_TAP = 0.6,   // replica line per code (ps)
     parameter real REPLICA_DIV = 140.0, // replica divider, edge to output (ps)
     parameter real REF_T0 = 20.0,       // reference line, no bit set (ps)
-    parameter real REF_TAP = 2.0        // reference line per set bit (ps)
+    parameter real REF_TAP = `PSIJ_REF_TAP_PS  // reference line per set bit (ps)
 ) (
     input         clk_dirty,
     input         clk_clean_divided,
@@ -60,8 +66,8 @@ module psij_tracker_top_split #(
     10, 21, 19,  8, 15, 22,  6, 29, 14,  4,  0, 26, 12, 24, 16, 27
   };
 
-  initial $display("psij supply model: %m: timed tracker, replica divider starts at %0d",
-                   `PSIJ_REPLICA_DIV_INIT);
+  initial $display("psij supply model: %m: timed tracker, replica divider starts at %0d, %0.2f ps a reference tap",
+                   `PSIJ_REPLICA_DIV_INIT, REF_TAP);
 
   reg [8:0] acc = 9'd256;
   wire [4:0] code = acc[8:4];
@@ -78,8 +84,9 @@ module psij_tracker_top_split #(
   psij_tdly u_div (.in(replica_div[3]), .d(t_div), .out(replica_div16));
 
   // Reference: the internal line.
+  real ref_t0 = REF_T0;
   real t_ref;
-  always @* t_ref = REF_T0 + REF_TAP * $countones(global_delayline_Dctrl);
+  always @* t_ref = ref_t0 + REF_TAP * $countones(global_delayline_Dctrl);
   wire ref_clk;
   psij_tdly u_ref (.in(clk_clean_divided), .d(t_ref), .out(ref_clk));
 

@@ -216,11 +216,11 @@ class UcieTLRegs(
       })))
       val rxctl = RegInit(VecInit(Seq.fill(params.numLanes + 5)({
         val w = Wire(new RxLaneDigitalCtlIO)
-        // Unterminated, the front end's DAC at mid-scale, no added clock
-        // delay; software trims from here.
+        // Unterminated, the front end's DAC at the middle of the unterminated
+        // swing, no added clock delay; software trims from here.
         w.tile.Dctrl := 0.U
         w.tile.RES_ON := 0.U
-        w.tile.VREF := RxDataLane.VrefMid.U
+        w.tile.VREF := RxDataLane.VrefReset.U
         // The lane already hands over its word in arrival order, so the
         // identity reads it in wire order. Software can program any other
         // mapping.

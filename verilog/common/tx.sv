@@ -125,6 +125,8 @@ interface txdata_tile_intf;
     // edge.
     logic divclk;
     // VDDQ supplies the output driver, VDD the pre-driver and digital logic.
+    // `vddq` here only switches the driver's supply on; the tile makes it at
+    // `VDDQ`.
     wire vddq, vdd, vss;
 endinterface
 
@@ -173,6 +175,15 @@ module txdata_tile (
         .dout(serdout)
     );
 
+    // The driver's own supply, made at `VDDQ` while the interface's `vddq` is
+    // on: the interface carries it only as a logic level (`supply.vams`).
+    wire vddq_rail;
+    vddq_supply vddq_src (
+        .en(intf.vddq),
+        .vddq(vddq_rail),
+        .vss(intf.vss)
+    );
+
     tx_tile_driver drv (
         .din(serdout),
         .ENP(intf.ENP),
@@ -180,7 +191,7 @@ module txdata_tile (
         .ENP_EQ(intf.ENP_EQ),
         .ENN_EQ(intf.ENN_EQ),
         .dout(D2D_TX),
-        .vddq(intf.vddq),
+        .vddq(vddq_rail),
         .vss(intf.vss)
     );
 

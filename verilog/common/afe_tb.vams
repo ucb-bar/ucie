@@ -6,7 +6,7 @@
 //
 // Everything checked here is DC or functional, because that is all the contract
 // promises: a TX tile driver's code range brackets its nominal impedance, the
-// pad driver has its fixed one, a termination code does the same, a reference ladder is monotonic, a receiver hands back
+// pad driver has its fixed one, a termination code switches in the tile's binary weighted legs, a reference ladder falls as its code rises, a receiver hands back
 // the bit that was driven at it, and each rail of the TX equalizer branch turns
 // on and off with its enable. What each level does with an edge is its own
 // business and is measured by `verilog/common/training_tb.sv`.
@@ -73,10 +73,11 @@ module rdac_tb;
         sel0 = 0;
         sel1 = 1;
 
-        // Sweep full ladder range
+        // Sweep full ladder range. A higher code is a lower reference, as on
+        // the tile.
         repeat (SEL_MAX) begin
             #20;
-            if (cmp_out !== 0) $display("Error: out0 should be less than out1");
+            if (cmp_out !== 1) $display("Error: out1 should be less than out0");
             else $display("Correct comparison output for sel0 = %b, sel1 = %b", sel0, sel1);
             sel0 = sel0 + 1;
             sel1 = sel1 + 1;
@@ -88,7 +89,7 @@ module rdac_tb;
         // Sweep full ladder range
         repeat (SEL_MAX) begin
             #20;
-            if (cmp_out !== 1) $display("Error: out1 should be less than out0");
+            if (cmp_out !== 0) $display("Error: out0 should be less than out1");
             else $display("Correct comparison output for sel0 = %b, sel1 = %b", sel0, sel1);
             sel0 = sel0 + 1;
             sel1 = sel1 + 1;
@@ -206,7 +207,7 @@ module tx_tile_driver_data_tb;
     );
 
     analog begin
-        V(vddq) <+ `VDD;
+        V(vddq) <+ `VDDQ;
         V(vss) <+ 0;
         dout_sample = V(dout);
     end
@@ -230,7 +231,7 @@ module tx_tile_driver_data_tb;
         for (i = 0; i < CYCLES; i=i+1) begin
             din = $random % 2;
             #300;
-            actual = dout_sample > `VDD/2;
+            actual = dout_sample > `VDDQ/2;
             $display("din = %b, dout = %b (analog %f V)", din, actual, dout_sample);
             if (actual !== din)
                 $display("Error: dout does not match din");
@@ -260,7 +261,7 @@ module tx_tile_driver_impedance_tb;
     );
 
     analog begin
-        V(vddq) <+ `VDD;
+        V(vddq) <+ `VDDQ;
         V(vss) <+ 0;
         I(dout, vss) <+ V(dout, vss) / 50;
         I(vddq, dout) <+ V(vddq, dout) / 50;
@@ -285,20 +286,20 @@ module tx_tile_driver_impedance_tb;
     initial begin
         rtest = 50;
         r30 = 1/(1/`TX_R_OUT + 1/rtest);
-        vpu = rtest / (r30 + rtest) * `VDD;
-        vpd = r30 / (r30 + rtest) * `VDD;
+        vpu = rtest / (r30 + rtest) * `VDDQ;
+        vpd = r30 / (r30 + rtest) * `VDDQ;
 
         // Off, the driver should leave the bump to the load whatever `din` is:
         // the two test resistors put it at mid-rail.
         din = 0;
         #300;
         $display("din = %b, all enables off, dout = %f", din, dout_sample);
-        if (dout_sample < 0.49 * `VDD || dout_sample > 0.51 * `VDD)
+        if (dout_sample < 0.49 * `VDDQ || dout_sample > 0.51 * `VDDQ)
             $display("Error: driver with every enable off is not high impedance");
         din = 1;
         #300;
         $display("din = %b, all enables off, dout = %f", din, dout_sample);
-        if (dout_sample < 0.49 * `VDD || dout_sample > 0.51 * `VDD)
+        if (dout_sample < 0.49 * `VDDQ || dout_sample > 0.51 * `VDDQ)
             $display("Error: driver with every enable off is not high impedance");
 
         ENP = 1;
@@ -366,7 +367,7 @@ module tx_tile_driver_eq_tb;
     );
 
     analog begin
-        V(vddq) <+ `VDD;
+        V(vddq) <+ `VDDQ;
         V(vss) <+ 0;
         I(dout, vss) <+ V(dout, vss) / 50;
         I(vddq, dout) <+ V(vddq, dout) / 50;
@@ -392,8 +393,8 @@ module tx_tile_driver_eq_tb;
             lo = 0;
             for (t = 0; t < WINDOW; t = t + 1) begin
                 #1;
-                if (dout_sample - `VDD/2 > hi) hi = dout_sample - `VDD/2;
-                if (dout_sample - `VDD/2 < lo) lo = dout_sample - `VDD/2;
+                if (dout_sample - `VDDQ/2 > hi) hi = dout_sample - `VDDQ/2;
+                if (dout_sample - `VDDQ/2 < lo) lo = dout_sample - `VDDQ/2;
             end
             $display("din -> %b, ENP_EQ = %b, ENN_EQ = %b: dout within [%f, %f] V of mid-rail",
                 value, ENP_EQ, ENN_EQ, lo, hi);
@@ -519,12 +520,16 @@ module rx_afe_tb;
 endmodule
 
 module termination_tb;
-    // TODO: Verify step size
+    // Pull-up the termination divides against (Ohms)
+    localparam real R_PULL = 50.0;
+    // How far a code's resistance may sit from its legs' (fraction)
+    localparam real TOL = 0.01;
+
     reg [`TERMINATION_CTL_BITS-1:0] zctl;
     reg en;
     electrical vin, vdd, vss;
     real vin_sample;
-    
+
     termination term (
         .vin(vin),
         .zctl(zctl),
@@ -535,7 +540,7 @@ module termination_tb;
     analog begin
         V(vdd) <+ `VDD;
         V(vss) <+ 0;
-        I(vdd, vin) <+ V(vdd, vin) / `RX_R_IN;
+        I(vdd, vin) <+ V(vdd, vin) / R_PULL;
         vin_sample = V(vin);
     end
 
@@ -544,20 +549,54 @@ module termination_tb;
         en = 1;
     end
 
-    integer i;
-    reg actual;
-    real vmid;
-    initial begin
-        vmid = `VDD/2;
-        #300;
+    // The termination's resistance, from the divider it makes with the pull-up
+    function real r_term(input real v);
+        r_term = R_PULL * v / (`VDD - v);
+    endfunction
 
-        // Check that lowest code is above 30 ohms
-        $display("vin = %f, zctl = %b", vin_sample, zctl);
-        if (vin_sample < vmid) $display("Error: highest termination impedance is too low (vmid = %f)", vmid);
-        zctl = {`TERMINATION_CTL_BITS{1'b1}};
+    // The resistance `n` legs on should give: those legs in parallel, and the
+    // rest leaking
+    function real r_legs(input integer n);
+        r_legs = 1.0 / (n / `TERMINATION_R_SEGMENT
+                        + (`TERMINATION_SEGMENTS - n) / (1.0 * `TERMINATION_R_OFF_SEGMENT));
+    endfunction
+
+    integer k, legs;
+    real r;
+    initial begin
         #300;
-        $display("vin = %f, zctl = %b", vin_sample, zctl);
-        if (vin_sample > vmid) $display("Error: lowest termination impedance is too high (vmid = %f)", vmid);
+        r = r_term(vin_sample);
+        $display("zctl = %b: %f ohm", zctl, r);
+        if (r < 0.5 * `TERMINATION_R_OFF_SEGMENT / `TERMINATION_SEGMENTS)
+            $display("Error: no leg on, but the termination conducts (%f ohm)", r);
+
+        // Each bit alone, then every bit: binary weighted, as on the tile, but
+        // the top bit, which has one leg more
+        for (k = 0; k <= `TERMINATION_CTL_BITS; k = k + 1) begin
+            if (k < `TERMINATION_CTL_BITS) begin
+                zctl = 1 << k;
+                legs = (1 << k) + ((k == `TERMINATION_CTL_BITS - 1) ? 1 : 0);
+            end else begin
+                zctl = {`TERMINATION_CTL_BITS{1'b1}};
+                legs = `TERMINATION_SEGMENTS;
+            end
+            #300;
+            r = r_term(vin_sample);
+            $display("zctl = %b: %f ohm, %0d legs give %f", zctl, r, legs, r_legs(legs));
+            if (r > r_legs(legs) * (1 + TOL) || r < r_legs(legs) * (1 - TOL))
+                $display("Error: zctl = %b is %f ohm, not the %f of %0d legs", zctl, r, r_legs(legs), legs);
+        end
+        // Every leg on terminates below 50 ohm, as the tile's do
+        if (r >= R_PULL)
+            $display("Error: every leg on is %f ohm, not below %f", r, R_PULL);
+
+        // Disabled, every leg is off
+        en = 0;
+        #300;
+        r = r_term(vin_sample);
+        $display("en = 0: %f ohm", r);
+        if (r < 0.5 * `TERMINATION_R_OFF_SEGMENT / `TERMINATION_SEGMENTS)
+            $display("Error: disabled, but the termination conducts (%f ohm)", r);
 
         $finish;
     end

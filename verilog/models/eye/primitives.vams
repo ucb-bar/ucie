@@ -5,10 +5,15 @@
 // inverter, the capacitor and the switch its sampler is built from -- and none
 // of them appear here, because nothing at this level is built out of anything.
 
-// Reference ladder feeding a lane's slicer. An ideal divider: `sel` of
-// `2**RDAC_SEL_BITS` steps between the supplies, no ladder resistance and no
-// settling. What the circuit level would add is the impedance the ladder
-// presents and the time it takes a code change to arrive.
+// Reference ladder feeding a lane's slicer: the level the front end slices
+// against. An ideal divider of `2**RDAC_SEL_BITS` steps between the supplies,
+// counted down from the top: the tile drives its ladder through inverters, so
+// a higher `sel` is a lower reference, code 0 about the supply and the top
+// code VSS. The tile's offset loop settles the front end's threshold
+// `RDAC_FRONT_END_OFS` below that, so the output is that much lower: the top
+// code slices just under VSS. No ladder resistance and no settling. What the
+// circuit level would add is the impedance the ladder presents and the time it
+// takes a code change to arrive.
 module rdac(out, sel, vdd, vss);
     output out;
     input [`RDAC_SEL_BITS-1:0] sel;
@@ -17,6 +22,9 @@ module rdac(out, sel, vdd, vss);
     electrical out, vdd, vss;
 
     analog begin
-        V(out, vss) <+ V(vdd, vss) * transition(sel, 0, `T_RISE_FALL_DEFAULT * 1p) / (2 ** `RDAC_SEL_BITS);
+        V(out, vss) <+ V(vdd, vss)
+            * transition((2 ** `RDAC_SEL_BITS) - 1 - sel, 0, `T_RISE_FALL_DEFAULT * 1p)
+            / (2 ** `RDAC_SEL_BITS)
+            - `RDAC_FRONT_END_OFS;
     end
 endmodule

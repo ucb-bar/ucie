@@ -321,8 +321,8 @@ An entry also holds an RX termination code, `rxTermCode` (6 bits at `UCIE_RATE_C
 above every other field): the legs the UCIe controller gives a lane it terminates at that rate, with
 `UCIE_RX_TERM_FROM_RATE_TABLE` = 1 (section 6.10). It is not clocking: no apply compares or moves
 it, so writing it never starts one, with or without `freqSelAutoEn`. `set_rate_cfg` and
-`set_rate_cfg_with_phase` write the whole entry with a code of 0; `zq_apply` fills the code of every
-entry and keeps the rest.
+`set_rate_cfg_with_phase` write the clocking fields and keep the code (read-modify-write); `zq_apply`
+fills the code of every entry, keeps the rest, and then sets `UCIE_RX_TERM_FROM_RATE_TABLE`.
 
 **Divided by 4, the forwarded clock's phase is known only to half a UI.** The main clock dividers
 that make TxClk and TxClkQ have no reset, so TxClkQ's lead is the requested phase give or take
@@ -502,7 +502,7 @@ So with nothing written, the block needs three board clocks: `bypassClk`, `digit
 | Register | Reset | Notes |
 |---|---|---|
 | `txctl_N_tile` | `TxLaneCtlIO.off` | Every driver segment off, so every TX lane is high-impedance. |
-| `rxctl_N` | `resOn` = 0, `vref` = 128, `dctrl` = 0 | Unterminated. |
+| `rxctl_N` | `resOn` = 0, `vref` = `UCIE_RX_VREF_UNTERMINATED` (0xA8), `dctrl` = 0 | Unterminated, sliced at the middle of the unterminated swing. A higher `vref` is a lower threshold (section 6.8). |
 | Shufflers | Identity | Every lane, the TX debug lane included. The lanes send and receive bit 0 first, so words go on the wire in plain bit order. |
 | `txDcc_N`, `rxDcc_N` | Mode 0 at code 0, every corrector switch on; 8 GHz band; `rdacCodeIn` (the target) 63; comparator and filter off | No duty-cycle correction until software calibrates (section 6.9). |
 | `txClkP`, `txClkN` | `0x55555555`, `0xAAAAAAAA` | A running forwarded clock out of reset, for `TxClkGater`'s idle words and `txClkDirect`. |
@@ -574,7 +574,7 @@ cycle each way.
 - `UcieController` (base + 0x3C00 to 0x7FFF), on the sideband clock, behind its own crossing.
 - `UcieClkRegs` (base + 0x10000 to 0x10FFF), on the chip clock. It always answers, in the same
   cycle.
-- `UcieAnalogRegs` (base + 0x11000 to 0x11FFF), the raw overrides of section 6.10, on the chip clock.
+- `UcieAnalogRegs` (base + 0x11000 to 0x11FFF), the raw overrides of section 6.11, on the chip clock.
   It always answers too.
 
 **What hangs:**
@@ -659,7 +659,7 @@ reaches the clocking tile only at an apply (section 1.4).
 | `UCIE_RX_CLK_DETECT_STATUS` | `0x101C0` | 7 | RO | The controller's REPAIRCLK clock-detect switch: bit 0 its request, bit 1 the RX gate shut for it, bit 2 the RX clock on this die's TX clock for it, bit 3 the acknowledge, bit 4 the RX dividers held for it, bit 5 the TX gate shut for it, bit 6 the TX quadrature clock on REPAIRCLK's phase (section 8.5). | 12 |
 | `UCIE_CLK_PHASE_FROM_TABLE` | `0x101C8` | 1 | 0 | 1: with `freqSelAutoEn`, each rate table entry's phase applies with its rate (section 1.4). 0: the table moves only the rate. | 2 |
 | `UCIE_REPAIR_CLK_PHASE` | `0x101D0` | 12 | 0x080 | MBINIT.REPAIRCLK's own TX quadrature clock phase, for the clock-detect switch: bit 0 gate edge select, bits 7:1 global delay taps (0–64), bits 10:8 coarse phase, bit 11 enable (`set_repair_clk_phase`; section 8.5). The switch copies it at each entry. | 12 |
-| `UCIE_RX_TERM_FROM_RATE_TABLE` | `0x101D8` | 1 | 0 | 1: a lane the UCIe controller terminates takes the rate table entry's `rxTermCode` for the negotiated rate instead of every leg (section 6.10). | 12 |
+| `UCIE_RX_TERM_FROM_RATE_TABLE` | `0x101D8` | 1 | 0 | 1: a lane the UCIe controller terminates takes the rate table entry's `rxTermCode` for the negotiated rate instead of every leg (section 6.10). `zq_apply` sets it, after filling the table. | 12 |
 
 Leave the rest at reset under PhyTest:
 - `UCIE_CLK_CFG_GATE_PHY_TEST`, `_GATE_SB` = 1: an apply gates that clock across a source change.
@@ -705,7 +705,7 @@ link built without the ZQ calibration (`hasZqCal`) they read 0 and drop writes.
 | `UCIE_RX_SIGNATURE` | `0x3C0` | 32 | RO | MISR over the packets counted. | 9 |
 | `UCIE_RX_IDLE_WORDS_OBSERVED` | `0x3C8` | 32 | RO | RX words seen before recording starts. Wraps. Proves a clock and words arrive. | 7, 11 |
 | `UCIE_TXCTL` | `0x3E8`, per lane | 58 + shufflers | Drivers off | Tile word (driver segments, EQ, `Dctrl`), shufflers, `sampleNegedge` (`write_txctl`, `set_tx_delay`). | 4, 9 |
-| `UCIE_RXCTL` | `0x1A38`, per lane | see 6.6 | Unterminated, `VREF` 128 | Termination, `VREF`, clock `Dctrl` (`set_rx_vref`, `set_rx_delay`). Lane 19, the N clock bump, has only termination: its other fields, and `rxDcc_19`, read 0 and ignore writes. | 3, 4, 9 |
+| `UCIE_RXCTL` | `0x1A38`, per lane | see 6.6 | Unterminated, `VREF` 0xA8 | Termination, `VREF`, clock `Dctrl` (`set_rx_vref`, `set_rx_delay`). Lane 19, the N clock bump, has only termination: its other fields, and `rxDcc_19`, read 0 and ignore writes. | 3, 4, 9 |
 | `UCIE_DEBUG_MUX_SEL` | `0x33A8`, per bump (`mux0`, `mux1`) | 4 | 0 | What each observation bump watches (section 6.7). | 4, 10 |
 | `UCIE_TX_VALID`, `UCIE_RX_VALID` | `0x33B8`, `0x33C0` | 32 | 0, 0 | Valid waveform sent, and expected (section 6.4). | 4, 7 |
 | `UCIE_CONTROLLER_SEL` | `0x33C8` | 1 | 0 | Owner of both bands: 0 PhyTest, 1 UCIe controller. | 3, 12 |
@@ -843,7 +843,7 @@ reg_read64(base + UCIE_CLK_METER_SB);        // nonzero before touching the cont
 reg_write64(base + UCIE_RST, 0);        // clkEn = rxClkEn = 0 still (reset values)
 reg_read64(base + UCIE_TX_TEST_STATE);  // the first PhyTest access: expect UCIE_TX_TEST_STATE_IDLE
 reg_read64(base + UCIE_CONTROLLER_SEL); // expect UCIE_CONTROLLER_SEL_PHYTEST
-reg_read64(base + UCIE_RXCTL + UCIE_RXCTL_VREF_OFS);  // expect 128
+reg_read64(base + UCIE_RXCTL + UCIE_RXCTL_VREF_OFS);  // expect UCIE_RX_VREF_UNTERMINATED (0xA8)
 ```
 
 - If a meter reads 0, fix that clock's source (board clock, or PLL and divider) before any access
@@ -868,8 +868,8 @@ setup_ucie(base);
 - Writes `UCIE_ENABLE_TX_CTL` (every main driver segment on, EQ off, no delay) to `txctl_0..20`:
   data, valid, track, both forwarded-clock lanes, and the loopback TX lane.
 - Terminates `rxctl_0..20` with `set_rx_termination(l, UCIE_RX_TERMINATION)`: every termination
-  leg on, and `VREF` moved from mid-scale to `UCIE_RX_VREF_TERMINATED`, the middle of the
-  terminated eye (section 6.8).
+  leg on, and `VREF` moved from `UCIE_RX_VREF_UNTERMINATED` to `UCIE_RX_VREF_TERMINATED`, the
+  middle of the terminated eye (section 6.8).
 - Writes `txClkP`/`txClkN` = `0x55555555`/`0xAAAAAAAA` and `txValid`/`rxValid` = `0x0F0F0F0F`.
 - Sets both observation muxes to select 0, which holds still while the sideband is idle, and turns
   the TX debug lane's driver off. The observation bumps' drivers have no enable, so this keeps
@@ -877,8 +877,9 @@ setup_ucie(base);
 - Turns on the TX and RX clocks (`clkEn` = `rxClkEn` = 1).
 - Sets PhyTest and manual on both bands, and runs `reset_fsms`, which asserts idle and zero counts.
 
-**Before relying on the lanes,** confirm with analog which `RES_ON` legs the channel wants.
-`setup_ucie` turns on all six. Then calibrate the duty-cycle correctors (section 6.9).
+**Before relying on the lanes,** set the termination. `setup_ucie` sets all six `RES_ON` bits,
+every leg (64) on; on a link with ZQ calibration, `zq_calibrate` and `zq_apply` (section 6.10) set
+the calibrated code. Then calibrate the duty-cycle correctors (section 6.9).
 
 **To scope the TX divided clock,** briefly select it on an observation bump:
 1. `reg_write64(base + UCIE_DEBUG_MUX_SEL, UCIE_DEBUG_MUX_TX_DIV_CLK)` (on `mux0`).
@@ -1111,10 +1112,12 @@ and gated versus live delay changes.
   On a link with the PSIJ tracker, its lane's line follows the tracker's code, which with the loop
   open (`psijTrackerAutoEn` = 0, the default) is the number of ones in the lane's `Dctrl`, up to
   31. The tracker takes it at its next update, on the RX clock divided by 16, so only while the RX
-  clock runs. Until the first update after a UCIe reset, that lane sits on 16 taps. To close the
+  clock runs and the reference divider is out of reset (`psijTrackerRefDivRst` = 0, its reset
+  value). Until the first update after a UCIe reset, that lane sits on 16 taps. To close the
   tracker's loop, see PSIJ tracking (section 9).
   `VREF`: `set_rx_vref`; setup leaves `UCIE_RX_VREF_TERMINATED`. The error classes (section 6.4) show which way to move. Errors mostly on
-  one value point to the threshold; errors mostly on one edge point to the clock.
+  one value point to the threshold; errors mostly on one edge point to the clock. A higher code is
+  a lower threshold: ones read as zeros want a higher code, zeros read as ones a lower one.
 - **Whole-UI skew.** `rxUiDelay_l` delays RX lane l by 0 to 64 UI after its shuffler, where PhyTest
   and the UCIe controller both see it. `txUiDelay_l` does the same before a TX lane's shuffler
   (section 8.4). They fix skew of a UI or more, which `Dctrl` can't reach. Take the direction from
@@ -1129,7 +1132,9 @@ and gated versus live delay changes.
   LINKSPEED and in ACTIVE (section 8.3).
 - **Clock-receiver vref.** Sweep `rxctl_18` (`clkP`) and watch whether the RX clock is present.
   Setup leaves it at `UCIE_RX_VREF_TERMINATED`, like the data lanes; nothing else sets it, and it
-  feeds every RX lane. On Kodiak the clock receivers peaked sharply
+  feeds every RX lane. Out of reset it sits at `UCIE_RX_VREF_UNTERMINATED`, which slices inside the
+  terminated swing too, off centre, high in it. Mid-scale (0x80) and lower codes slice above the terminated swing, whose top
+  is near 0x90, and no RX clock comes out. On Kodiak the clock receivers peaked sharply
   near one vref.
 - **Duty cycle.** Calibrate the correctors at each new rate, in that rate's band (section 6.9).
 - **Duty split.** Have the partner send a clock on track (`txTrackClk`) and sweep its forwarded
@@ -1391,7 +1396,7 @@ rate table. A register each hands them back:
 
 | Setting | The controller's way (register = 0) | PhyTest's way (register = 1) |
 |---|---|---|
-| Rx termination, every lane, the clock lanes too | Every leg on at a rate whose bit is set in `UCIE_RX_TERM_AT_RATE` (and PHY Control's Rx Terminated Control is set), every leg off at the others. With `UCIE_RX_TERM_FROM_RATE_TABLE` = 1, the rate table entry's `rxTermCode` instead of every leg (section 6.10). It follows the negotiated rate, and Rx Termination Status (PHY Status bit 3) reports it. `VREF` doesn't follow it: `setup_ucie_digital*` leaves `UCIE_RX_VREF_TERMINATED`, right while every rate is terminated, as out of reset. A table that leaves the operating rate unterminated needs `set_rx_vref(l, UCIE_RX_VREF_UNTERMINATED)` to match. | `UCIE_RX_TERM_FROM_PHY_TEST`: each lane's `rxctl_N_resOn` at every rate, legs and all. Rx Termination Status then shows only what the controller would have set. |
+| Rx termination, every lane, the clock lanes too | Every leg on at a rate whose bit is set in `UCIE_RX_TERM_AT_RATE` (and PHY Control's Rx Terminated Control is set), every leg off at the others. With `UCIE_RX_TERM_FROM_RATE_TABLE` = 1, the rate table entry's `rxTermCode` instead of every leg (section 6.10). It follows the negotiated rate, and Rx Termination Status (PHY Status bit 3) reports it. `VREF` doesn't follow it: `setup_ucie_digital*` leaves `UCIE_RX_VREF_TERMINATED`, right while every rate is terminated, as out of reset. A table that leaves the operating rate unterminated slices low in the swing there; `set_rx_vref(l, UCIE_RX_VREF_UNTERMINATED)` centres it. | `UCIE_RX_TERM_FROM_PHY_TEST`: each lane's `rxctl_N_resOn` at every rate, legs and all. Rx Termination Status then shows only what the controller would have set. |
 | Tx EQ, enabled lanes | EQ segments only with PHY Control's Tx Eq Enable (bit 4), off otherwise. | `UCIE_TX_EQ_FROM_PHY_TEST`: each lane's EQ segments as `txctl_N_tile` has them. |
 | Forwarded clock phase under the rate table | The direct phase registers; the table moves only the rate (section 1.4). | `UCIE_CLK_PHASE_FROM_TABLE` = 1 has the controller's table set it instead: each entry's phase, with its rate. |
 
@@ -1652,7 +1657,8 @@ two ways:
 - By the bit sent. **One**: a 1 read as 0. **Zero**: a 0 read as 1.
 
 Errors mostly on one edge point at the clock duty cycle or one comparator phase. Errors mostly on one
-value point at the front end's `VREF` off the eye centre. They pause with the other counts. Reset
+value point at the front end's `VREF` off the eye centre: **One** errors at a threshold too high,
+which a higher code lowers, **Zero** errors at one too low. They pause with the other counts. Reset
 the RX FSM after changing the lane.
 
 ### 6.5 Status and track
@@ -1670,7 +1676,7 @@ counters are in section 5. One more:
 |---|---|---|
 | `UCIE_TXCTL` + N·`UCIE_TXCTL_WIDTH` + `UCIE_TXCTL_TILE_OFS` | 58 bits, MSB first: ENP[9], ENN[9], ENP_EQ[4] (active low), ENN_EQ[4], Dctrl[32]. LSB positions in `UCIE_TX_CTL_*_LSB`. | High-impedance: ENP = ENN = ENN_EQ = 0, ENP_EQ all ones. Change `Dctrl` only with `clkEn` = 0. Write 64 bits. |
 | `..._TXCTL_SHUFFLER_OFS` + j·`_WIDTH`, `..._TXCTL_SAMPLE_NEGEDGE_OFS` | 32 × 5 bits: per-bit permutation; 1 bit: backup hand-off edge. | The reset shuffler is the identity: the tile sends bit 0 first. Use `sampleNegedge` only if a lane's direct hand-off fails (section 8.1). |
-| `UCIE_RXCTL` + N·`UCIE_RXCTL_WIDTH` + `_RES_ON_OFS` (6), `_VREF_OFS` (8), `_SHUFFLER_OFS` (32 × 5), `_SAMPLE_NEGEDGE_OFS` (1), `_DCTRL_OFS` (32) | Termination legs to VSS, one bit each; the front end's offset-loop DAC; delay on the lane's sampling clock, about 0.6 ps a tap (more taps sample later). | Clock lanes (18, 19) use only `RES_ON` and `VREF`; 19's output is unused. See `scala/src/phy/macros/Rx.scala`. |
+| `UCIE_RXCTL` + N·`UCIE_RXCTL_WIDTH` + `_RES_ON_OFS` (6), `_VREF_OFS` (8), `_SHUFFLER_OFS` (32 × 5), `_SAMPLE_NEGEDGE_OFS` (1), `_DCTRL_OFS` (32) | Termination legs to VSS, binary weighted: bit k switches in 2^k legs, bit 5 33, so every bit on is 64 legs (about 42 Ω in the models); the front end's offset-loop DAC, a higher code a lower threshold; delay on the lane's sampling clock, about 0.6 ps a tap (more taps sample later). | Clock lanes (18, 19) use only `RES_ON` and `VREF`; 19's output is unused. See `scala/src/phy/macros/Rx.scala`. |
 
 `Dctrl` and `clkPhaseSel` are thermometer codes. Nothing checks them; a code with holes goes to the
 cell as is, and what the silicon delay line does with one is not known. On the PSIJ tracker's lane
@@ -1702,8 +1708,8 @@ only the count of ones in `Dctrl` matters (step 9, per-lane trims).
 | `set_tx_phase_and_delay(h, t)` | `txClkPhase` and `clkPhaseSel` as the two above, then one apply | A change of `h`'s low bit can slip the phase half a UI at ÷4 (section 9). |
 | `set_tx_delay(l, t)` | Read-modify-write of `Dctrl` alone | Not gated. Keeps driver strength and EQ. |
 | `set_rx_delay`, `set_rx_vref` | `rxctl` `dctrl`, `vref` | |
-| `set_rx_termination(l, legs)` | `rxctl` `resOn` = `legs`, then `vref` = `UCIE_RX_VREF_TERMINATED` (80) with any leg on, `UCIE_RX_VREF_UNTERMINATED` (128, the reset value) with none | Use it whenever termination changes, so the threshold follows. Every leg on is about 50 Ω against the TX's nominal 30 Ω, so the bump swings to 5/8 of the supply and the eye's middle is 5/16 of it. Both codes assume the DAC spans the supply in 256 codes; check the tile's mapping on the part. Lane 19 has no `VREF`. |
-| `set_ungate_src`, `release_clk_gate`, `set_rate_cfg(rate, main_sel, tx_div, pll_en)`, `set_rate_cfg_with_phase(..., tx_phase, delay_taps, edge_sel)`, `set_freq_sel_auto`, `set_clk_manual` | Clock-register fields | Neither masks its arguments. The phase applies only with `UCIE_CLK_PHASE_FROM_TABLE` (section 1.4). |
+| `set_rx_termination(l, legs)` | `rxctl` `resOn` = `legs`, then `vref` = `UCIE_RX_VREF_TERMINATED` (0xC0) with any leg on, `UCIE_RX_VREF_UNTERMINATED` (0xA8, the reset value) with none | Use it whenever termination changes, so the threshold follows. A higher code is a lower threshold: the DAC spans the core supply, counted down from the top. In the models every leg on is about 42 Ω against the TX's about 22 Ω at full strength, so the bump swings to about 2/3 of the TX driver's supply (about 5/8 at ZQ's typical 6 segments, about 30 Ω, against about 50 Ω). That supply is below the core supply, so the eye's middle is near 0xC0. Unterminated, the bump swings to the driver's supply, and its middle is near 0xA8. Lane 19 has no `VREF`. |
+| `set_ungate_src`, `release_clk_gate`, `set_rate_cfg(rate, main_sel, tx_div, pll_en)`, `set_rate_cfg_with_phase(..., tx_phase, delay_taps, edge_sel)`, `set_freq_sel_auto`, `set_clk_manual` | Clock-register fields | Neither masks its arguments, except that none reaches `rxTermCode`. The phase applies only with `UCIE_CLK_PHASE_FROM_TABLE` (section 1.4). Both rate table writes keep the entry's `rxTermCode`. |
 | `setup_ucie` | Section 4, step 4 | Leaves `clkEn` = `rxClkEn` = 1, both observation muxes on select 0, the TX debug lane's driver off, and the global delay as it was. |
 | `seed_lfsrs` | Every lane's own default seed, TX and RX | |
 | `run_lfsr(n)` | Target and modes, `reset_fsms`, a settle wait (up to 4096 reads), a finite LFSR run, a packet wait that ends when the count stops climbing | Prints if short. Correct only for TX looped to RX. |
@@ -1717,7 +1723,7 @@ only the count of ones in `Dctrl` matters (step 9, per-lane trims).
 | `train_sw_center_tx(substate)` | One global delay sweep of Transmitter-initiated point tests in `substate` (step 12) | Only inside a Transmitter-initiated sub-state waiting for a job, with `UCIE_CLK_PHASE_AUTO_APPLY` = 1. |
 | `repairclk_setup`, `repairclk_phase`, `repairclk_arm`, `repairclk_send`, `repairclk_report(tag)`, `repairclk_restore` | The clock-lane check under PhyTest, one die's part (section 8.5) | Arm both dies before either sends. `repairclk_report` prints; the host sequences the two dies. |
 | `zq_calibrate(&done, &sat, &res_on, &enp, &enn)` | `UCIE_ZQ_MANUAL_EN` = 0, `UCIE_ZQ_CAL_START` 0 then 1, up to 65536 reads of `_DONE`, the results, `_START` = 0 (section 6.10) | Only on the link with the ZQ calibration. Prints if it never finishes. |
-| `zq_apply(res_on, enp, enn)` | Read-modify-write of every TX tile word's `ENP`/`ENN` (the debug lane's too), every `rxctl_N_resOn`, every rate table entry's `rxTermCode` | Turns on a driver that was off. Run it after `setup_ucie` and `setup_ucie_digital`, which write full strength and every leg. Run it on every link. |
+| `zq_apply(res_on, enp, enn)` | Read-modify-write of every TX tile word's `ENP`/`ENN` (the debug lane's too), every `rxctl_N_resOn`, every rate table entry's `rxTermCode`; then `UCIE_RX_TERM_FROM_RATE_TABLE` = 1 | Leaves a driver that is off off, and `VREF` where it was. Run it after `setup_ucie` and `setup_ucie_digital`, which write full strength and every leg. Run it on every link. |
 | `zq_calibrate_manual(&sat, &res_on, &enp, &enn)` | The controller's search in software, through `UCIE_ZQ_MANUAL_*` | Each decision waits `UCIE_ZQ_SETTLE_READS` reads, which assumes a chip clock of 500 MHz or slower. Leaves manual mode. |
 
 ### 6.9 Duty-cycle correctors
@@ -1849,8 +1855,11 @@ if (done && sat == 0) {
 `zq_calibrate` drops `UCIE_ZQ_CAL_START`, waits for the controller to see it low, raises it, and
 starts polling only after the edge has reached the controller, which clears `_DONE` then.
 `zq_apply` keeps everything else in each word: `Dctrl` and EQ on TX, the clocking in each rate table
-entry. It turns on any driver that was off, the TX data debug lane's too, so write `disableTxCtl`
-back to a lane meant to stay quiet. Recalibrate after a large temperature or supply change.
+entry. It leaves a driver that is off (every `ENP` and `ENN` bit clear) off, the TX data debug
+lane's too, so switch a lane on before applying the codes to it. It then sets
+`UCIE_RX_TERM_FROM_RATE_TABLE`, so the UCIe controller terminates with the calibrated code too.
+`VREF` stays where setup left it: `UCIE_RX_VREF_TERMINATED` suits the calibrated termination as it
+does every leg. Recalibrate after a large temperature or supply change.
 
 **Manual mode.** `UCIE_ZQ_MANUAL_EN` = 1 holds the controller's search idle (a start is ignored; the
 results and `_DONE` keep their values) and drives the macro from `UCIE_ZQ_MANUAL_*`. The replica
@@ -1862,11 +1871,13 @@ step `i`'s comparator, 1 for its node above its reference, inverted while `_SWAP
 so it waits `UCIE_ZQ_SETTLE_READS` (100) register reads, each at least a chip cycle. Leaving manual
 mode, the controller clears the strobe and swap and waits for a start.
 
-**Per-rate termination under the UCIe controller.** The controller terminates a lane with every leg
-on, a lower resistance than 50 ohm. With `UCIE_RX_TERM_FROM_RATE_TABLE` = 1 it uses the rate table
-entry's `rxTermCode` for the rate training settled on instead, as `zq_apply` writes it at every rate,
-or as software sets it per rate for its channel. A lane it leaves unterminated has no leg, as
-before. `UCIE_RX_TERM_FROM_PHY_TEST` = 1 overrides both, with PhyTest's `rxctl_N_resOn`. Under
+**Per-rate termination under the UCIe controller.** Out of reset the controller terminates a lane
+with every leg on (about 42 ohm in the models), a lower resistance than 50 ohm. With
+`UCIE_RX_TERM_FROM_RATE_TABLE` = 1, which `zq_apply` sets, it uses the rate table entry's
+`rxTermCode` for the rate training settled on instead, as `zq_apply` writes it at every rate, or as
+software sets it per rate for its channel. The table's codes reset to 0, no legs, so set the flag
+only with the table filled; `set_rate_cfg` and `set_rate_cfg_with_phase` keep the codes. A lane it
+leaves unterminated has no leg, as before. `UCIE_RX_TERM_FROM_PHY_TEST` = 1 overrides both, with PhyTest's `rxctl_N_resOn`. Under
 PhyTest, each lane's `rxctl_N_resOn` is what it gets. The TX drivers have no per-rate code: the
 controller drives an enabled lane at `txctl_N_tile`'s `ENP`/`ENN`, as PhyTest does.
 
@@ -1877,7 +1888,7 @@ controller's codes, and no decision may come before the macro has settled.
 
 ---
 
-### 6.10 Raw overrides of the analog macro pins
+### 6.11 Raw overrides of the analog macro pins
 
 Most analog macro pins come straight from one register bit each: a TX tile's driver segments and
 delay taps, an RX tile's termination, `VREF` and delay, the global delay line. The rest are reached
@@ -1896,7 +1907,9 @@ through decoding, which narrows what they can be:
   - a PLL's `reset` and `Dbias` both follow its enable;
   - the gate's and the two dividers' `rst`, and the RX clock gate's reset, follow a reset with no
     register.
-- **Resets:** every tile's and divider's `RESET` shares one divider reset per direction.
+- **Resets:** every tile's and divider's `RESET` shares one divider reset per direction, except the
+  PSIJ tracker's reference divider, which has its own register (`psijTrackerRefDivRst`), takes
+  the UCIe reset too, and has its own raw override (bit 5 of `UCIE_PHY_RST_RAW_DIVIDER`).
 - **Debug muxes:** `sel` is the Gray code of the index in `debugMuxSel`. This reaches every input, but
   each index bit moves two pins.
 - **PSIJ trainer PLL** (on a link with it): `reset` and `Dbias` follow `psijPllEn`, as PLL8's follow
@@ -2411,7 +2424,7 @@ TX clock (after `repairclk_setup`, before `repairclk_restore`), or with its `rxC
 write. Run a capture: only the partner's RCKP fails, and its capture reads all zeros. Write the
 saved word back and run it again: every lane passes. `RepairClkSpec` runs this with die B's driver
 off. The driver enables give an undriven bump whatever the lane holds, which no raw override
-(section 6.10) does: in the tile model, a tile held in reset still clocks its last 2:1 stage, so it
+(section 6.11) does: in the tile model, a tile held in reset still clocks its last 2:1 stage, so it
 sends what that stage holds (a clock, if a clock word is in it), and the corrector passes its clock
 whatever its switches.
 
@@ -2471,7 +2484,7 @@ software over the sideband) sequences them; `BringupMeasurementSpec` does that f
 | `rx_report_errors(base, tag)` | Under `UCIE_RX_PAUSE_COUNTERS`: one `rx_report <tag> <packets> <RX overflow>` line, then `rx_lane <tag> <lane> <nominal> <early> <late>` per lane. |
 | `report_track(base, tag)` | `track <tag> <ones> <zeros> <ones on even UIs>` under `UCIE_TRACK_CNT_HOLD`, then clears the counters. |
 | `repairclk_report(base, tag)` | The clock-lane check's capture: `repairclk <tag> <words>`, then `repairclk_lane <tag> <lane> <run>` for track and the P clock lane (section 8.5). |
-| `psij_bring_up(base, lane, gain)` | The PSIJ tracker's bring-up on RX lane `lane`, steps 1 to 4 of PSIJ tracking (below), closing the loop at `gain`: `psij_bring_up locked <restarts> <reference tap> <sign> <code>`, or `unsettled` for `locked` if no two code reads agreed. On a `psij_bring_up FAIL` line the loop stays open. |
+| `psij_bring_up(base, lane, gain)` | The PSIJ tracker's bring-up on RX lane `lane`, steps 1 to 4 of PSIJ tracking (below), closing the loop at `gain`: `psij_bring_up locked <reference phase> <reference tap> <sign> <code>`, or `unsettled` for `locked` if no two code reads agreed. On a `psij_bring_up FAIL` line the loop stays open. |
 | `psij_read_code(base, tag)` | `psij_code <tag> <code>`, read until two reads agree (`UCIE_PSIJ_CODE_READS` at most), or `psij_code unsettled <tag> <last read>`. |
 | `screen_class(packets, nominal, early, late, autoSeeded)` | Sorts one lane after step 8's two runs, from its normal run's errors in the three framings and its auto-seeded run's: `UCIE_SCREEN_CLEAN`, `_SLIPPED` (a UI off), `_MISSTART` (clean auto-seeded, half wrong in every framing), `_BROKEN` (half wrong even auto-seeded) or `_MARGIN` (a few errors). No register access, no `base`. |
 | `set_main_clk_locked(base, src, div)`, `pll_lock_ungate(base)`, `abandon_rate_change(base)` | Section 1.7. |
@@ -2569,43 +2582,57 @@ MBTRAIN.VALVREF and DATAVREF states run their handshakes with the default tuner,
 operation. The 2D eye test checks that default: it reads clean in the eye's tallest column, within
 a grid step of the middle of the clean codes there. The P clock receiver's `VREF` (`rxctl_18`)
 matters too: off the middle of the clock's swing it skews the received clock's duty cycle, so each
-lane's two samplers are unevenly spaced and the eye narrows. On the models the received clock is 51%
-high at the terminated middle (80) and 41% at mid-scale (128), where the 2D eye's tap 12 fails at
-the codes off the middle, clean when centred. `set_rx_termination` centres it along with the data lanes; keep it centred
-while sweeping the data lanes' `VREF`.
+lane's two samplers are unevenly spaced and the eye narrows. `set_rx_termination` centres it along
+with the data lanes; keep it centred while sweeping the data lanes' `VREF`. A higher code is a lower
+threshold; the sweep has to reach the top code, which slices just under VSS, to bound the eye from below.
+The models' driver runs from its own lower supply, with round numbers for its drive; their terminated eye
+has to span about the codes the tile's does, middle near 0xC0, which `verilog/common/training_tb.sv`
+checks.
 
 **PSIJ tracking** (a link with the tracker). The RX clock tree's repeaters slow down as their supply
 droops, and the data has no tree, so every RX lane's sampling point moves against its data. The
 tracker holds one lane's sampling clock still against the RX clock at the tree's root:
 
 - **Sense.** A replica of the lane's delay line runs on the lane's clock, after the repeaters. Its
-  output divided by 16 meets the root clock divided by 16 (`psijTrackerRefDiv`) and delayed by the
-  tracker's own line (`psijTrackerDelay`, 64 taps). `psijTrackerEarly` is 1 when the replica's
-  divided clock is already high at the reference's rising edge.
+  output divided by 16 meets the root clock divided by 16 (`psijTrackerRefDiv`, a divider with a
+  phase select) and delayed by the tracker's own line (`psijTrackerDelay`, 64 taps).
+  `psijTrackerEarly` is 1 when the replica's divided clock is already high at the reference's
+  rising edge.
 - **Act.** At each update, on the RX clock divided by 16, the code (0 to 31) moves
   `psijTrackerGain`/16 codes, up (more delay) when early, the other way with
   `psijTrackerEarlyInvert`. The code drives the replica and the lane's line together. Only that lane
   is tracked.
 
 Bring-up, with the link set up and the RX clock running. `psij_bring_up(base, lane, gain)` does
-steps 1 to 4 from the registers alone, and `PsijTrackingSpec` runs it; `psij_read_code(base, tag)`
+steps 1 to 4 from the registers alone (but for step 1's trim of the other lanes and the global
+delay, which it leaves as they are), and `PsijTrackingSpec` runs it; `psij_read_code(base, tag)`
 reads the code as step 4 says.
 
 1. Loop open (`psijTrackerAutoEn` = 0, its reset value) and `psijTrackerRst` = 0. Put the lane's
    `Dctrl` on 16 taps (`set_rx_delay`), mid-range, so the code can move either way. Trim the other
-   lanes to match and centre the link with the global delay after that.
-2. Find the detector's edge. Write `psijTrackerDelay` = 0 and read `psijTrackerEarly`, then 64 taps
-   (all ones) and read again. Near the edge, read several times.
+   lanes to match and centre the link with the global delay after that. Then, for a known start,
+   the reference divider on phase 0 (`psijTrackerRefDivSel` = 0) and reset (`psijTrackerRefDivRst`
+   = 1, then 0), with the RX clock running: it starts on the next RX clock edge.
+2. Find the detector's edge, phase by phase from 0. At phase n, write `psijTrackerRefDivSel` = n ^
+   (n >> 1), its Gray code, and let it settle (about 50 RX clock periods). Write `psijTrackerDelay`
+   = 0 and read `psijTrackerEarly`, then 64 taps (all ones) and read again. Near the edge, read
+   several times.
    - **They differ:** a replica edge is in reach. Bisect for the tap where the bit flips.
-   - **They read the same:** no replica edge is in reach. The replica's divider has no reset, so its
-     phase against the reference divider is whatever it powered up in. In the model, only 2 of its
-     16 phases put an edge within the line's reach. Restart the reference divider with the RX clock
-     running: bit 0 of `UCIE_RST_RAW_SEL` set (the other raw resets apply while it is, so they must
-     read released, their reset value), then bit 5 of `UCIE_PHY_RST_RAW_DIVIDER` set and cleared,
-     then both registers as they were. Repeat step 2, up to `UCIE_PSIJ_RESTARTS` times. Each
-     restart lands on a new phase, about one in eight in reach.
-   - **Which edge:** whichever is in reach. In the model, one start of the replica's divider
-     puts its rising edge there (sign 0) and the one eight cycles away its falling edge (sign 1).
+   - **They read the same:** no replica edge is in reach. Step to phase n + 1 and look again, up to
+     `UCIE_PSIJ_REF_PHASES` (32) phases. Each step delays the reference by half an RX clock period:
+     odd phases move the divider's output from the RX clock's falling edge to the rising edge
+     after it (the clock's low time), and every second step it swallows one RX clock pulse. The
+     replica's divider has no reset, so where its edges fall against phase 0 is whatever it powered
+     up in. Its edges come 8 RX clock periods apart, so 16 steps sweep the reference past one, and
+     some phase brings it in reach whenever the line spans more than half an RX clock period. The
+     search ends within 16 phases, the same for the same offset every time.
+   - **Step up only.** One step up changes one bit of the Gray code, 31 to 0 included, and settles
+     in about three periods of the divided clock. The divider only counts up: a step down, or a
+     jump that it catches half written, still ends on the right phase, but after up to 15 swallows,
+     one per period of the divided clock.
+   - **Which edge:** whichever is in reach first. A replica edge 8 periods away is the other one,
+     so the same phase finds a rising edge (sign 0) from one start of the replica's divider and a
+     falling edge (sign 1) from the start 8 periods away.
 3. With the loop still open, set `psijTrackerDelay` to the first tap past the flip. Set
    `psijTrackerEarlyInvert` to what `psijTrackerEarly` read at 0 taps: 1 means the flip is the
    replica's falling edge, which needs the other sign. Leave `psijTrackerGain` at 16, one code per
@@ -2620,11 +2647,13 @@ reads the code as step 4 says.
    shortens), by the tree's delay change over the line's tap. Near 0 or 31 the code has run out of
    range. With `psijTrackerAutoEn` = 0 again, the code returns to the lane's `Dctrl` count, and the
    lane drifts with the others.
-6. Redo steps 2 to 4 after any RX divider reset. The reference divider shares the RX dividers'
-   reset, which a UCIe reset, `reset_dividers` (`UCIE_RX_DIVIDER_RST`) and clock repair
-   (MBINIT.REPAIRCLK) all assert, while the replica's divider keeps counting. Each of them gives a
-   new phase, most likely out of reach. Open the loop before any of them; under the UCIe
-   controller, bring the tracker up after training.
+6. The lock holds through an RX divider reset (`reset_dividers`, `UCIE_RX_DIVIDER_RST`, or clock
+   repair holding the RX dividers): the reference divider is not on that reset. It and the
+   replica's divider count the same RX clock edges, both behind the RX clock gate, so stopping and
+   restarting the clock leaves them where they were. Redo steps 1 to 4 after anything that restarts the reference divider
+   alone, a UCIe reset, `psijTrackerRefDivRst` or its raw override, and after a rate change, which changes how many
+   RX clock periods the tree holds. Open the loop before any of them; under the UCIe controller,
+   bring the tracker up after training.
 
 **Gain.** The code moves gain/16 codes per update, so the gain trades slew against dither. In the
 model, at 16 GT/s, a 3% droop over 10 ns moves the code 12.5 codes:
@@ -2641,7 +2670,14 @@ No gain is unstable: a bang-bang loop with one update of latency dithers by abou
 **The model.** `PsijTrackingSpec` runs this on a looped-back link with lane 4 tracked, a droop, a
 sine and noise on the RX tree's supply, with the tracker on and off. With the tracker on, lane 4's
 sampling point stays within 2 ps while lanes 3 and 5 move 7.5 ps (a 3% droop) and 15 ps (±3% at 2
-MHz). With it off, lane 4 moves with them. The test uses opt-in timed models in
+MHz). With it off, lane 4 moves with them. Its lock sweep runs `psij_bring_up` from every
+divide-by-16 offset of the replica's divider, at nine points across an RX clock period (1 ps in,
+within a tap of the line's start, and the odd sixteenths), with the reference line at 1.6 ps a
+tap: every bring-up stops on the phase its offset predicts (or the next, within 2 ps of an end of
+the line), from 0 to 15 steps, and locks with the replica within 3 ps of the reference (the test's
+bound), including the offsets a 102 ps line never reaches on whole
+periods. The lock then holds through `reset_dividers` with no new search. The test uses opt-in
+timed models in
 `scala/test/resources/psij_supply`, which no other test compiles. Their numbers are assumptions,
 round and generic, not from silicon:
 
@@ -2649,7 +2685,10 @@ round and generic, not from silicon:
 - **Delay lines.** The lines do not depend on the supply, the replica's and the lane's alike. The
   lane's line is 20 ps plus 0.6 ps a code, from the tile's model.
 - **Reference line.** It is 20 ps plus 2 ps a tap, so 64 taps span a little more than the 125 ps
-  RX clock period at 16 GT/s.
+  RX clock period at 16 GT/s. The lock sweep runs it at 1.6 ps a tap, 102 ps (below).
+- **Reference divider.** Not one of these files: the shared functional model
+  (`scala/resources/vsrc/hexadecture_gen_rst.v`), the cell's logic with its output 50 ps after the
+  RX clock edge.
 - **Replica divider.** Its output follows its edge by 140 ps.
 - **Detector.** It is ideal.
 
@@ -2657,9 +2696,10 @@ round and generic, not from silicon:
 
 - **Lane clock buffers.** The lane's buffers after its line are not in the replica, so their supply
   sensitivity would go untracked.
-- **Short reference line.** If the reference line spans less than an RX clock period, some phases
-  are out of reach at any divider phase. A line like the main global line's model (64 taps of
-  1.6 ps) spans 102 ps, short of 16 GT/s's 125 ps, and divided rates have longer periods still. Only
-  16 GT/s was run.
+- **Short reference line.** If the reference line spans less than half an RX clock period (more
+  exactly, the longer of the RX clock's high and low times), some offsets are out of reach at every
+  phase. A line like the main global line's model (64 taps of 1.6 ps) spans 102 ps: past half a
+  period at 12, 16, 24 and 32 GT/s (83, 62.5, 42 and 31 ps), short of it at 8, 6 and 4 GT/s (125,
+  167 and 250 ps). Only 16 GT/s was run.
 - **Jitter.**
 

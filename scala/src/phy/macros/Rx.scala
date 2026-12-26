@@ -20,10 +20,14 @@ class RxLaneCtlIO extends Bundle {
     */
   val Dctrl = UInt(RxDataLane.DelayTaps.W)
 
-  /** Termination legs to VSS, one bit each. All zeros is unterminated. */
+  /** Termination legs to VSS, binary weighted: bit k switches in 2^k legs,
+    * except bit 5, which switches in 33. All zeros is unterminated.
+    */
   val RES_ON = UInt(RxDataLane.TerminationBits.W)
 
-  /** The front end's offset-loop DAC code. */
+  /** The front end's offset-loop DAC code, which sets its threshold. A higher
+    * code is a lower threshold.
+    */
   val VREF = UInt(RxDataLane.VrefBits.W)
 }
 
@@ -84,14 +88,37 @@ object RxDataLane {
     */
   val DelayTaps = 32
 
-  /** Termination enable pins (`RES_ON`), one leg each, to VSS. */
+  /** Termination enable pins (`RES_ON`), to VSS: binary weighted groups of
+    * legs, 33 on the top bit, so every bit on is 64 legs.
+    */
   val TerminationBits = 6
 
-  /** Offset-loop DAC code pins (`VREF`). */
+  /** Offset-loop DAC code pins (`VREF`). The DAC spans the core supply and is
+    * driven through inverters, so a higher code is a lower threshold, the top
+    * code at VSS. Codes below mid-scale slice high in the unterminated swing or
+    * above it.
+    */
   val VrefBits = 8
 
-  /** `VREF` out of reset: mid-scale. */
-  val VrefMid = 1 << (VrefBits - 1)
+  /** `VREF` for a terminated lane: the middle of the terminated eye, about
+    * 0xC0. With termination on, the bump swings from VSS to less than half the
+    * core supply, since the TX driver runs from its own, lower supply and the
+    * termination divides that down.
+    */
+  val VrefTerminated = 0xc0
+
+  /** `VREF` for an unterminated lane: the middle of the unterminated swing,
+    * about 0xA8. The bump then swings from VSS up to the TX driver's supply,
+    * below the core supply the DAC spans, so mid-scale would slice near the top
+    * of it. A lane that gets terminated without its `VREF` moving still slices
+    * inside the terminated swing, off centre, high in it.
+    */
+  val VrefUnterminated = 0xa8
+
+  /** `VREF` out of reset. Every lane, the clock lanes too, comes out of reset
+    * unterminated, so the unterminated code.
+    */
+  val VrefReset = VrefUnterminated
 
   /** Wires an RX tile's pins, data or clock lane, to the lane's bundle, and
     * puts the corrector's controller beside the tile. `Dctrl` goes to the tile
@@ -315,7 +342,9 @@ class RxTermination(implicit includeDefaultModels: Boolean = false)
     /** The bump. */
     val D2D_RX = Input(Bool())
 
-    /** Termination legs to VSS, one bit each. All zeros is unterminated. */
+    /** Termination legs to VSS, binary weighted as on the RX tile (33 legs on
+      * bit 5). All zeros is unterminated.
+      */
     val RES_ON = Input(Bits(RxDataLane.TerminationBits.W))
   })
 

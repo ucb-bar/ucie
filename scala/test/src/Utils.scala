@@ -356,6 +356,7 @@ ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
               "clk_sync_gate_rst.v",
               "Divider16_TX.v",
               "Divider16_RX.v",
+              "hexadecture_gen_rst.v",
               "mux16to1.v",
               "pll8g_top.v",
               "pll12g_top.v",
