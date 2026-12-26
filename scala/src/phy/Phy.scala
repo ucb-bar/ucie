@@ -160,8 +160,9 @@ class PhyDebugIO(numLanes: Int = 16) extends Bundle {
   // Bit 0 of RX data lane 0's deserializer output, before the bit shuffle,
   // in the RX divided clock domain.
   val rxDataLsb = Output(Bool())
-  // Bit 0 of the word going into TX data lane 0's serializer, after the bit
-  // shuffle, in the TX divided clock domain.
+  // Bit 0 of TX data lane 0's word after the bit shuffle, one word before the
+  // lane's hand-off registers pass it to the serializer, in the TX divided
+  // clock domain.
   val txDataLsb = Output(Bool())
 }
 
@@ -306,7 +307,7 @@ class PhyClkRstIO extends Bundle {
   val txDivClk = Output(Clock())
   // Reset for logic on `txDivClk`: the PHY side of the async queues and the
   // control logic beside them. Not a divider reset (see `txDividerRstb`).
-  // The UI-delay and backup handoff registers take the reset unsynchronized
+  // The UI-delay and hand-off registers take the reset unsynchronized
   // instead; see `Phy`.
   // Synchronized here because `txDivClk` exists only inside the PHY, but the
   // queues' divided-clock ends outside it need this reset too.
@@ -318,8 +319,8 @@ class PhyClkRstIO extends Bundle {
 
 // Combinational bit remap of a serdes word: `dout(i)` is `din(permutation(i))`.
 //
-// One sits at each TX serializer input and each RX deserializer output, so
-// software can fix a bit-order mismatch. Both reset to the identity: the lane
+// One sits before each TX lane's hand-off registers and after each RX lane's,
+// so software can fix a bit-order mismatch. Both reset to the identity: the lane
 // wrappers already put bit 0 first on the wire (TX) or first received (RX), so
 // an offset capture is a rotation of the stream, not a scramble.
 // `permutation` need not be a bijection; repeating an index broadcasts that
@@ -332,6 +333,41 @@ class Shuffler(width: Int) extends RawModule {
   })
 
   io.dout := VecInit((0 until width).map(i => io.din(io.permutation(i)))).asUInt
+}
+
+class HandoffIO extends Bundle {
+  val clk = Input(Clock())
+  val rst = Input(AsyncReset())
+  val sampleNegedge = Input(Bool())
+  val din = Input(UInt(Phy.SerdesRatio.W))
+  val dout = Output(UInt(Phy.SerdesRatio.W))
+}
+
+/** The registers that hand a word to a TX tile, beside its word pins. The tile
+  * takes `direct`, or with `sampleNegedge` a copy from the other clock edge,
+  * which it loads one word later.
+  */
+class TxHandoff extends RawModule {
+  val io = IO(new HandoffIO)
+  val direct = withClockAndReset(io.clk, io.rst) { RegNext(io.din, 0.U) }
+  val backup = withClockAndReset((!io.clk.asBool).asClock, io.rst) {
+    RegNext(direct, 0.U)
+  }
+  io.dout := Mux(io.sampleNegedge, backup, direct)
+}
+
+/** The registers that take a word from an RX tile's word pins. `direct`
+  * captures half a period after the tile's update; with `sampleNegedge`,
+  * `backup` captures a whole period after it and `retimed` passes that on.
+  */
+class RxHandoff extends RawModule {
+  val io = IO(new HandoffIO)
+  val direct = withClockAndReset(io.clk, io.rst) { RegNext(io.din, 0.U) }
+  val backup = withClockAndReset((!io.clk.asBool).asClock, io.rst) {
+    RegNext(io.din, 0.U)
+  }
+  val retimed = withClockAndReset(io.clk, io.rst) { RegNext(backup, 0.U) }
+  io.dout := Mux(io.sampleNegedge, retimed, direct)
 }
 
 class TxLaneDigitalCtlIO extends Bundle {
@@ -822,8 +858,8 @@ class Phy(
     io.clkRst.zqCal.status := 0.U.asTypeOf(io.clkRst.zqCal.status)
   }
 
-  // The UI delays and the backup handoff registers below hold only data, so
-  // they take each datapath reset flop directly, as an asynchronous reset,
+  // The UI delays and the hand-off registers below hold only data, so they
+  // take each datapath reset flop directly, as an asynchronous reset,
   // with no synchronizer: it asserts and releases with no regard to the
   // divided clock. A release on a divided-clock edge can garble one word,
   // which the next edge overwrites; it leaves nothing in a wrong state.
@@ -848,40 +884,39 @@ class Phy(
     )
   }
 
-  // Backup TX handoff phase. Normally the queue hands a word over on the rising
-  // edge of `txDivClk` and the tile loads half a word period later, if the
-  // clock distribution is as designed. Lanes with `sample_negedge` set
-  // relaunch words on the other edge instead. Which edge is centered in the
-  // load window is found in bring-up, so it is per lane. A moved lane sends
-  // one word period later.
-  val txLaneDinNeg = withClockAndReset(
-    (!io.clkRst.txDivClk.asBool).asClock,
-    txDataRegRst
-  ) {
-    RegNext(txLaneDelayed, 0.U.asTypeOf(chiselTypeOf(txLaneDelayed)))
-  }
-
-  // TX lanes. Every lane is the same: a bit shuffle, then a serializer.
+  // TX lanes. Every lane is the same: a bit shuffle, the hand-off registers,
+  // then a serializer.
   for (lane <- 0 until Phy.numTxLanes(numLanes)) {
     val laneName = Phy.laneName("tx", lane, numLanes)
 
-    // Bit remap applied immediately before the serializer, so the permutation
-    // is in terms of the lane's own word.
+    // Bit remap in terms of the lane's own word.
     val txShuffler = Module(new Shuffler(Phy.SerdesRatio))
     txShuffler.suggestName(s"${laneName}_shuffler")
-    txShuffler.io.din := Mux(
-      io.regs.txctl(lane).sample_negedge,
-      txLaneDinNeg(lane),
-      txLaneDelayed(lane)
-    )
+    txShuffler.io.din := txLaneDelayed(lane)
     txShuffler.io.permutation := io.regs.txctl(lane).shuffler
+
+    // The word is registered on the rising edge of `txDivClk` and the tile
+    // loads it half a word period later, if the clock distribution is as
+    // designed. Lanes with `sample_negedge` set relaunch it on the other edge
+    // instead, one word period later. Which edge is centered in the load
+    // window is found in bring-up, so it is per lane.
+    val txHandoff = Module(new TxHandoff)
+    txHandoff.suggestName(s"${laneName}_handoff")
+    txHandoff.io.clk := io.clkRst.txDivClk
+    // The forwarded clock runs through a datapath reset, so its lanes' hand-offs
+    // reset with the registers that set it instead.
+    txHandoff.io.rst := (if (lane >= Phy.clkPLane(numLanes))
+                           io.clkRst.phyTestRst.asAsyncReset
+                         else txDataRegRst)
+    txHandoff.io.sampleNegedge := io.regs.txctl(lane).sample_negedge
+    txHandoff.io.din := txShuffler.io.dout
 
     val txLane = Module(new TxLane(dccCalImpl));
     txLane.suggestName(laneName);
     // The tile's divider reset is active high, `txDividerRstb` active low.
     txLane.io.rst := rstPin(txDividerRstHi, io.raw.rst.pins.txTile(lane))
     txLane.io.clk := clkDist.io.txLaneClk(lane)
-    txLane.io.din := txShuffler.io.dout
+    txLane.io.din := txHandoff.io.dout
     if (lane == 0) {
       io.debug.txDataLsb := txShuffler.io.dout(0)
     }
@@ -936,7 +971,8 @@ class Phy(
       !io.clkRst.clkTileRstb.asBool
     )
 
-    // Every lane is the same: a deserializer, then a bit shuffle.
+    // Every lane is the same: a deserializer, the hand-off registers, then a
+    // bit shuffle.
     for (lane <- 0 until Phy.numRxLanes(numLanes)) {
       val laneName = Phy.laneName("rx", lane, numLanes)
 
@@ -981,11 +1017,20 @@ class Phy(
         rxLane.din := io.top.rxClkP.asBool
       }
 
-      // Bit remap applied immediately after the deserializer, mirroring the
-      // TX side.
+      // The tile updates its word on the falling edge of `rxDivClk` and
+      // `direct` takes it on the rising edge. Lanes with `sample_negedge` set
+      // take it on the falling edge instead, one word period later.
+      val rxHandoff = Module(new RxHandoff)
+      rxHandoff.suggestName(s"${laneName}_handoff")
+      rxHandoff.io.clk := io.clkRst.rxDivClk
+      rxHandoff.io.rst := rxDataRegRst
+      rxHandoff.io.sampleNegedge := io.regs.rxctl(lane).sample_negedge
+      rxHandoff.io.din := rxLane.dout.asUInt
+
+      // Bit remap mirroring the TX side.
       val rxShuffler = Module(new Shuffler(Phy.SerdesRatio))
       rxShuffler.suggestName(s"${laneName}_shuffler")
-      rxShuffler.io.din := rxLane.dout.asUInt
+      rxShuffler.io.din := rxHandoff.io.dout
       rxShuffler.io.permutation := io.regs.rxctl(lane).shuffler
       if (lane == 0) {
         io.debug.rxDataLsb := rxLane.dout(0)
@@ -998,31 +1043,12 @@ class Phy(
     }
   }
 
-  // Backup RX handoff phase, mirroring TX: the tile updates on the falling
-  // edge of `rxDivClk` and the queue samples on the rising edge. This set
-  // samples on the other edge instead. Adds one word period of latency.
-  val rxLaneDoutNeg = withClockAndReset(
-    (!io.clkRst.rxDivClk.asBool).asClock,
-    rxDataRegRst
-  ) {
-    RegNext(rxLaneDout, 0.U.asTypeOf(chiselTypeOf(rxLaneDout)))
-  }
-  val rxLaneWord = VecInit(
-    (0 until Phy.numRxLanes(numLanes)).map(lane =>
-      Mux(
-        io.regs.rxctl(lane).sample_negedge,
-        rxLaneDoutNeg(lane),
-        rxLaneDout(lane)
-      )
-    )
-  )
-
   // The words the RX queues take each `rxDivClk` cycle, delayed in UI as they
   // came off the shufflers.
   val rxLaneDelayed = withClockAndReset(io.clkRst.rxDivClk, rxDataRegRst) {
     VecInit(
       (0 until Phy.numRxDataLanes(numLanes)).map(lane =>
-        Phy.delayUi(rxLaneWord(lane), io.regs.rxUiDelay(lane))
+        Phy.delayUi(rxLaneDout(lane), io.regs.rxUiDelay(lane))
       )
     )
   }
@@ -1033,6 +1059,6 @@ class Phy(
   io.rx.valid := rxLaneDelayed(Phy.validLane(numLanes))
   io.rx.track := rxLaneDelayed(Phy.trackLane(numLanes))
   // The P clock lane's word carries no data to frame, so it takes no UI delay.
-  io.rx.clkp := rxLaneWord(Phy.clkPLane(numLanes))
+  io.rx.clkp := rxLaneDout(Phy.clkPLane(numLanes))
 
 }

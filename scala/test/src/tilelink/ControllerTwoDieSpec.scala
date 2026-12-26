@@ -270,7 +270,7 @@ task automatic align_take(input string die);
   if (n != ${Codegen.alignRxPackets}) $$fatal(1, "%s received %0d of the alignment run's packets", die, n);
 endtask
 
-// The hand-over: two packets of postamble for the controller's gated clock,
+// The hand-over: three packets of postamble for the controller's gated clock,
 // both bands to the controller, the queues emptied, the training retries
 // set, the controller released and configured. `bypass` makes its REPAIRCLK
 // pass without a clock check.
