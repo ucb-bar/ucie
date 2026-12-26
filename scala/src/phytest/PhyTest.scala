@@ -225,18 +225,16 @@ class PhyTestRegsIO(
   //     moves them by the postamble modulo 32 UI. PhyTest's RX frames once
   //     per run, so only the first burst scores clean unless the postamble is
   //     a whole number of packets (a multiple of 32 UI).
-  //   - To hand over a burst's last word, the RX needs 17 edges after the one
-  //     that samples the last UI (1 for the tile to output the word on its
-  //     divided clock's falling edge, 16 to the RX divided clock's next
-  //     rising edge, where the queue takes it), plus up to 31 more to finish
-  //     that RX word. With the clock centred on the data, that is 18 to 48
-  //     UI. A high park delays its last edge, but the RX always needs an odd
-  //     number of edges, so this does not change. The 32 UI default covers a
-  //     burst that ends 17 UI or more into an RX word, which a divider
-  //     realign and then one 40 UI gap set up (`ucie/docs/phytest_bringup.md`,
-  //     section 8). Two packets (64 UI) cover every alignment. The RX lanes'
-  //     backup handoff (`sample_negedge`) takes each word a word later, so it
-  //     needs 32 UI more: 50 to 80 UI, three packets. This also holds in
+  //   - To hand over a burst's last word, the RX needs 63 edges after the one
+  //     that samples the last UI (31 for the tile to output the word, 32 more
+  //     for its handoff registers to pass it to the queue), plus up to 31
+  //     more to finish that RX word: 64 to 94 UI in simulation
+  //     (`ucie/docs/phytest_bringup.md`, section 8). A high park delays its
+  //     last edge, but this does not change. The 96 UI default covers every
+  //     alignment; 64 UI covers a burst that ends where an RX word ends, which
+  //     a divider realign and then a 34 UI clock burst set up. The RX lanes'
+  //     backup handoff (`sample_negedge`) takes each word a word later on
+  //     silicon, so it needs 32 UI more: four packets. This also holds in
   //     `TxTestMode.manual`, whose pattern does not set the clock lanes.
   //   - UCIe sends no preamble. With `txClkPreamble` = 0, the clock's first
   //     edge must sample the first data UI. At the global delay's reset
@@ -965,9 +963,9 @@ class PhyTest(
   }
 
   // A TX lane outside the PHY's lane clock distribution network: async queue
-  // onto the TX divided clock, bit shuffler, and lane. Used for the TX data
-  // debug lane and the loopback transmitter, both on the PHY lanes' TX data
-  // clock. Feed the queue every cycle while `feeding`, idle words included,
+  // onto the TX divided clock, bit shuffler, hand-off registers, and lane. Used
+  // for the TX data debug lane and the loopback transmitter, both on the PHY
+  // lanes' TX data clock. Feed the queue every cycle while `feeding`, idle words included,
   // or its underflow flag means nothing. Returns the enqueue side (PHY test
   // clock domain), the lane, and the sticky underflow flag synchronized to
   // the PHY test clock.
@@ -1015,20 +1013,20 @@ class PhyTest(
 
     // An empty queue sends zeros rather than repeating the last word.
     val din = Mux(fifo.io.deq.valid, fifo.io.deq.bits, 0.U)
-    // The backup handoff phase the PHY's own lanes have, for the same reason:
-    // the word relaunched on the other edge of the TX divided clock.
-    val dinNeg = withClockAndReset(
-      (!io.debug.txDivClk.asBool).asClock,
-      (!divRstSync.io.rstbSync).asAsyncReset
-    ) {
-      RegNext(din, 0.U(Phy.SerdesRatio.W))
-    }
 
     val shuffler = Module(new Shuffler(Phy.SerdesRatio))
     shuffler.suggestName(s"${name}_shuffler")
-    shuffler.io.din := Mux(ctl.sample_negedge, dinNeg, din)
+    shuffler.io.din := din
     shuffler.io.permutation := ctl.shuffler
-    lane.io.din := shuffler.io.dout
+
+    // The hand-off registers the PHY's own lanes have, backup phase included.
+    val handoff = Module(new TxHandoff)
+    handoff.suggestName(s"${name}_handoff")
+    handoff.io.clk := io.debug.txDivClk
+    handoff.io.rst := (!divRstSync.io.rstbSync).asAsyncReset
+    handoff.io.sampleNegedge := ctl.sample_negedge
+    handoff.io.din := shuffler.io.dout
+    lane.io.din := handoff.io.dout
 
     (fifo.io.enq, lane, RegNext(RegNext(underflow, false.B), false.B))
   }
@@ -1198,7 +1196,7 @@ class PhyTest(
   rxLoopbackFifo.io.enq.valid := true.B
   // The tile outputs its word on its divided clock's falling edge, and the
   // queue enqueues on the rising edge half a word later, as the mainband's
-  // queues do on `rxDivClk`. `sample_negedge` registers the word on the
+  // hand-off registers do on `rxDivClk`. `sample_negedge` registers the word on the
   // falling edge instead: a backup in case the tile updates on the other
   // edge. That edge takes the word before, so it adds a word of latency.
   val rxLoopbackWordNeg = withClockAndReset(

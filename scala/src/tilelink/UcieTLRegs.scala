@@ -371,12 +371,12 @@ class UcieTLRegs(
       val txBurstPackets = RegInit(0.U(io.test.txBurstPackets.getWidth.W))
       val txIdlePackets = RegInit(0.U(io.test.txIdlePackets.getWidth.W))
       val txClkGate = RegInit(false.B)
-      // No preamble, as UCIe sends, and a packet of postamble: twice what
-      // UCIe asks for, but a whole packet keeps the RX word boundary in place.
-      // See `PhyTestRegsIO.txClkGate`.
+      // No preamble, as UCIe sends, and three packets of postamble: whole
+      // packets keep the RX word boundary in place, and three hand over a
+      // burst's last word at any alignment. See `PhyTestRegsIO.txClkGate`.
       val txClkPreamble = RegInit(0.U(io.test.txClkPreamble.getWidth.W))
       val txClkPostamble = RegInit(
-        (32 / PhyTest.ClkPostambleUi).U(io.test.txClkPostamble.getWidth.W)
+        (96 / PhyTest.ClkPostambleUi).U(io.test.txClkPostamble.getWidth.W)
       )
       val txClkParkAlternate = RegInit(true.B)
       val txTrackClk = RegInit(false.B)
