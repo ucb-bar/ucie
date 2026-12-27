@@ -254,7 +254,14 @@ case class TwoDieBringup(
     waitSidebandMeter: Boolean = false,
     // The check that the rate table's first apply left entry 0 on the tiles
     // moves to the end, where the trained rate's entry is checked anyway.
-    firstApplyCheckAtEnd: Boolean = false
+    firstApplyCheckAtEnd: Boolean = false,
+    // ZQ calibration codes (`res_on`, `enp`, `enn`) each die's software hands
+    // the generated bring-up, as its `_zq` variant takes them, so training
+    // runs at them. With `zqApplyAfter`, the plain bring-up instead, and
+    // `zq_apply` with these codes once the link is up (the guide's procedure
+    // before the `_zq` variants).
+    zqCodes: Option[(Int, Int, Int)] = None,
+    zqApplyAfter: Boolean = false
 )
 
 /** The test copy of the clock generator's model that takes its dividers'
@@ -1747,11 +1754,19 @@ begin : controller_two_die
   expect_park_low_only = 1'b1;
 """)
     if (cfg.generated || cfg.swTrainRate.isDefined) {
-      val setup = cfg.swTrainRate match {
-        case Some(code) => s"setup_ucie_digital_sw_trained(64'd$code)"
-        case None =>
+      val zqArgs = cfg.zqCodes.filterNot(_ => cfg.zqApplyAfter).map {
+        case (r, p, n) => s"64'd$r, 64'd$p, 64'd$n"
+      }
+      val setup = (cfg.swTrainRate, zqArgs) match {
+        case (Some(code), None) => s"setup_ucie_digital_sw_trained(64'd$code)"
+        case (Some(code), Some(z)) =>
+          s"setup_ucie_digital_sw_trained_zq(64'd$code, $z)"
+        case (None, None) =>
           if (cfg.hwFullRate) "setup_ucie_digital_at_rate(64'd3)"
           else "setup_ucie_digital()"
+        case (None, Some(z)) =>
+          if (cfg.hwFullRate) s"setup_ucie_digital_at_rate_zq(64'd3, $z)"
+          else s"setup_ucie_digital_zq($z)"
       }
       if (cfg.swPllLock)
         sb.append(s"""
@@ -1810,6 +1825,14 @@ begin : controller_two_die
       }
       sb.append(s"""
   wait_link_up(64'd${linkUpPs}, up_a, up_b);
+""")
+      for ((r, p, n) <- cfg.zqCodes if cfg.zqApplyAfter)
+        sb.append(s"""
+  // The ZQ codes, applied once the link is up
+  fork
+    dieA.zq_apply(64'd$r, 64'd$p, 64'd$n);
+    dieB.zq_apply(64'd$r, 64'd$p, 64'd$n);
+  join
 """)
     } else {
       sb.append(s"""

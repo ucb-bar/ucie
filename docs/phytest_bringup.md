@@ -329,8 +329,8 @@ An entry also holds an RX termination code, `rxTermCode` (6 bits at `UCIE_RATE_C
 above every other field): the legs the UCIe controller gives a lane it terminates at that rate, with
 `UCIE_RX_TERM_FROM_RATE_TABLE` = 1 (section 6.10). It is not clocking: no apply compares or moves
 it, so writing it never starts one, with or without `freqSelAutoEn`. `set_rate_cfg` and
-`set_rate_cfg_with_phase` write the whole entry with a code of 0; `zq_apply` fills the code of every
-entry and keeps the rest.
+`set_rate_cfg_with_phase` write the whole entry with a code of 0; `zq_apply` and the bring-ups'
+`_zq` variants fill the code of every entry and keep the rest.
 
 **Divided by 4, the forwarded clock's phase is known only to half a UI.** The main clock dividers
 that make TxClk and TxClkQ have no reset, so TxClkQ's lead is the requested phase give or take
@@ -867,6 +867,14 @@ first and `release_clk_gate(base)` after.
 
 ### Step 3: release the UCIe reset, and the first PHY test access
 
+First, on the link with the ZQ macro, calibrate while every lane is idle (section 6.10). It runs on
+the chip clock alone, so the UCIe reset may still hold. Keep the codes for every link: step 4 puts
+them on the lanes under PhyTest, and step 12's `_zq` bring-ups train at them.
+
+```c
+zq_calibrate(base0, &done, &sat, &res_on, &enp, &enn);   // usable if done && !zq_bad_steps(...)
+```
+
 ```c
 reg_read64(base + UCIE_CLK_METER_PHY_TEST);  // nonzero, or stop: a PhyTest access would hang
 reg_read64(base + UCIE_CLK_METER_SB);        // nonzero before touching the controller window (base + 0x3C00 and up)
@@ -907,8 +915,9 @@ setup_ucie(base);
 - Turns on the TX and RX clocks (`clkEn` = `rxClkEn` = 1).
 - Sets PhyTest and manual on both bands, and runs `reset_fsms`, which asserts idle and zero counts.
 
-**Before relying on the lanes,** confirm with analog which `RES_ON` legs the channel wants.
-`setup_ucie` turns on all six. Then calibrate the duty-cycle correctors (section 6.9).
+**Before relying on the lanes,** put step 3's ZQ codes on them: `zq_apply` right after
+`setup_ucie`, which turns on every segment and all six `RES_ON` legs (section 6.10). Then calibrate
+the duty-cycle correctors (section 6.9).
 
 **To scope the TX divided clock,** briefly select it on an observation bump:
 1. `reg_write64(base + UCIE_DEBUG_MUX_SEL, UCIE_DEBUG_MUX_TX_DIV_CLK)` (on `mux0`).
@@ -1364,7 +1373,9 @@ In order, it:
    gated until item 4. The global delay stays where you set it.
 2. Turns on every TX lane's driver segments (`UCIE_ENABLE_TX_CTL`, keeping each lane's `Dctrl`),
    and terminates every RX lane, the clock lanes too, with `set_rx_termination`, which moves
-   `VREF` to `UCIE_RX_VREF_TERMINATED`.
+   `VREF` to `UCIE_RX_VREF_TERMINATED`. The `_zq` variants write step 3's ZQ codes instead, and the
+   termination code into every rate table entry with `UCIE_RX_TERM_FROM_RATE_TABLE` = 1, so the
+   link trains at them (section 6.10).
 3. Sets `UCIE_TX_CLK_POSTAMBLE` to three packets (step 11).
 4. Writes `controllerSel` = UCIe (this also gives the controller the sideband bumps), runs
    `reset_datapath`, then ungates both clocks: the controller holds its lanes low or tri-stated in
@@ -1767,7 +1778,8 @@ only the count of ones in `Dctrl` matters (step 9, per-lane trims).
 | `repairclk_setup`, `repairclk_phase`, `repairclk_arm`, `repairclk_send`, `repairclk_report(tag)`, `repairclk_restore` | The clock-lane check under PhyTest, one die's part (section 8.5) | Arm both dies before either sends. `repairclk_report` prints; the host sequences the two dies. |
 | `zq_calibrate(&done, &sat, &res_on, &enp, &enn)` | `UCIE_ZQ_MANUAL_EN` = 0, `UCIE_ZQ_CAL_START` 0 then 1, up to 65536 reads of `_DONE`, the results, `_START` = 0 (section 6.10) | Only on the link with the ZQ calibration. Prints if it never finishes, or if a code is too low for a fitted resistor. |
 | `zq_bad_steps(sat, res_on, enp, enn)` | None (a pure function) | The steps whose result can't be used: saturated, or a code below what a fitted resistor gives. Apply the codes only if it is 0. |
-| `zq_apply(res_on, enp, enn)` | Read-modify-write of every TX tile word's `ENP`/`ENN` (the debug lane's too), every `rxctl_N_resOn`, every rate table entry's `rxTermCode` | Turns on a driver that was off. Run it after `setup_ucie` and `setup_ucie_digital`, which write full strength and every leg. Run it on every link. |
+| `zq_apply(res_on, enp, enn)` | Read-modify-write of every TX tile word's `ENP`/`ENN` that is driving (the debug lane's too), every `rxctl_N_resOn`, every rate table entry's `rxTermCode` | A driver that is off stays off. Under PhyTest, run it right after `setup_ucie`, which writes full strength and every leg. Run it on every link. Under the UCIe controller it is too late for training: use the bring-up's `_zq` variant instead. |
+| `setup_ucie_digital_zq(res_on, enp, enn)`, `setup_ucie_digital_at_rate_zq(rate, res_on, enp, enn)`, `setup_ucie_digital_sw_trained_zq(rate, res_on, enp, enn)` | The plain bring-up, with the ZQ codes in every lane's driver and termination and every rate table entry's `rxTermCode`, and `UCIE_RX_TERM_FROM_RATE_TABLE` = 1, before the controller leaves reset (section 6.10) | Training and the link run at the codes. Fill the rate table first. Codes `zq_bad_steps` rejects are not used: it prints, and runs as the plain bring-up. It sees neither `done` nor `sat`: call it only if both pass. Run it on every link, with the codes from the one with the macro. |
 | `zq_calibrate_manual(&sat, &res_on, &enp, &enn)` | The controller's search in software, through `UCIE_ZQ_MANUAL_*` | Each decision waits `UCIE_ZQ_SETTLE_READS` reads, which assumes a chip clock of 500 MHz or slower. Leaves manual mode. |
 
 ### 6.9 Duty-cycle correctors
@@ -1897,23 +1909,55 @@ ranges; the model passes these edges with units down to about 60% (termination) 
 of its resistance. `zq_calibrate` and `zq_calibrate_manual` print when the window rejects a step
 that did not saturate.
 
-**Procedure.** On the link with the macro, after `setup_ucie` (or `setup_ucie_digital`), which set
-every lane to full strength and every termination leg:
+**Procedure.** Calibrate first, with the lanes idle: out of chip reset, before any setup. The
+calibration needs only the chip clock and the resistor; the link may still be in the UCIe reset. On
+the link with the macro:
 
 ```c
 uint64_t done, sat, res_on, enp, enn;
 zq_calibrate(base0, &done, &sat, &res_on, &enp, &enn);   // 10-30 us
+```
+
+Then train at the codes. Under the UCIe controller, with the rate table filled, hand them to the
+bring-up's `_zq` variant on every link, the one without the macro too:
+
+```c
 if (done && zq_bad_steps(sat, res_on, enp, enn) == 0) {
-  zq_apply(base0, res_on, enp, enn);   // every link, at its own base
-  zq_apply(base1, res_on, enp, enn);
+  setup_ucie_digital_sw_trained_zq(base0, rate, res_on, enp, enn);
+  setup_ucie_digital_sw_trained_zq(base1, rate, res_on, enp, enn);
+} else {
+  setup_ucie_digital_sw_trained(base0, rate);  // full strength, every leg
+  setup_ucie_digital_sw_trained(base1, rate);
 }
+```
+
+It writes them into every lane before the controller leaves reset, with the clocks still gated:
+each driver's `ENP`/`ENN`, each RX lane's `resOn`, every rate table entry's `rxTermCode`, and
+`UCIE_RX_TERM_FROM_RATE_TABLE` = 1. Training, and the link after it, then run at them at every rate.
+It checks the codes with `zq_bad_steps` again: codes too low for a fitted resistor (a pad
+floating high) are not used, it prints that, and the link trains at full strength and every leg as
+with the plain bring-up, `UCIE_RX_TERM_FROM_RATE_TABLE` = 0. It sees neither `done` nor `sat`, so
+gate it on both as above: a pad near a short saturates termination and pull-down at their
+strongest codes, which pass the code check. `setup_ucie_digital_zq` and
+`setup_ucie_digital_at_rate_zq` do the same for the other two bring-ups. The plain bring-ups train
+at full strength and every leg: `zq_apply` after them comes too late for training, and the
+controller's termination stays at every leg unless `UCIE_RX_TERM_FROM_RATE_TABLE` is set.
+
+Under PhyTest, `setup_ucie` sets every lane to full strength and every leg. Apply the codes right
+after it, before any centring or eye scan, on every link:
+
+```c
+setup_ucie(base0);
+if (done && zq_bad_steps(sat, res_on, enp, enn) == 0)
+  zq_apply(base0, res_on, enp, enn);
 ```
 
 `zq_calibrate` drops `UCIE_ZQ_CAL_START`, waits for the controller to see it low, raises it, and
 starts polling only after the edge has reached the controller, which clears `_DONE` then.
 `zq_apply` keeps everything else in each word: `Dctrl` and EQ on TX, the clocking in each rate table
-entry. It turns on any driver that was off, the TX data debug lane's too, so write `disableTxCtl`
-back to a lane meant to stay quiet. Recalibrate after a large temperature or supply change.
+entry. A driver that is off (every `ENP` and `ENN` bit clear) stays off, the TX data debug lane's
+too, so switch a lane on before applying the codes to it. Recalibrate after a large temperature or
+supply change, with the link idle.
 
 **Manual mode.** `UCIE_ZQ_MANUAL_EN` = 1 holds the controller's search idle (a start is ignored; the
 results and `_DONE` keep their values) and drives the macro from `UCIE_ZQ_MANUAL_*`. The replica
@@ -1927,16 +1971,23 @@ mode, the controller clears the strobe and swap and waits for a start.
 
 **Per-rate termination under the UCIe controller.** The controller terminates a lane with every leg
 on, a lower resistance than 50 ohm. With `UCIE_RX_TERM_FROM_RATE_TABLE` = 1 it uses the rate table
-entry's `rxTermCode` for the rate training settled on instead, as `zq_apply` writes it at every rate,
+entry's `rxTermCode` for the rate training settled on instead, as `zq_apply` and the bring-ups'
+`_zq` variants write it at every rate (the variants set this bit too),
 or as software sets it per rate for its channel. A lane it leaves unterminated has no leg, as
 before. `UCIE_RX_TERM_FROM_PHY_TEST` = 1 overrides both, with PhyTest's `rxctl_N_resOn`. Under
 PhyTest, each lane's `rxctl_N_resOn` is what it gets. The TX drivers have no per-rate code: the
 controller drives an enabled lane at `txctl_N_tile`'s `ENP`/`ENN`, as PhyTest does.
 
 `TileLinkSpec` checks all of this against a model of the macro (`scala/resources/vsrc/ZQ_CAL.v`)
-whose resistances are round numbers, not any part's: the codes must give a termination of 45 to
-55 ohm and a driver of 27 to 33 ohm by the model's formulas, the manual search must find the
-controller's codes, and no decision may come before the macro has settled.
+whose resistances are round numbers, not any part's: at the model's nominal values the codes must
+give a termination of 45 to 55 ohm and a driver of 27 to 33 ohm, the manual search must find the
+controller's codes, and no decision may come before the macro has settled. `ZqCalCornerSpec` runs
+the search at comparator offsets, replica spreads, a resistor off 50 ohm, a saturated termination
+and a pad near a short, and checks both passes of every step and the codes against a reference
+solved on its own. The windows are not promised off nominal: one driver segment is about 12% of
+the driver, so a comparator offset of 1.5% of VDDQ can move the pull-up a segment, to about 27
+ohm, and the model's termination runs out of legs about 18% above its nominal resistance. Both
+are properties of the real macro to check in analog simulation.
 
 ---
 
@@ -1997,8 +2048,9 @@ every control pin of every instance. The test flips each control register bit in
 that, with every override on, each pin bit moves for a register bit of its own and for nothing
 else, a complement together with its pair. Its other run, with the overrides off, writes the register-to-pin map of the decoded paths
 (`register_to_pins.csv`, `pin_control.csv`). The pin lists come from the macros' blackboxes, so a
-pin a blackbox leaves out is not checked. The test's link has the PSIJ tracker and trainer PLL, so
-their pins are checked with the rest.
+pin a blackbox leaves out is not checked. The test's link has the PSIJ tracker and trainer PLL and
+the ZQ calibration, so their pins are checked with the rest: the ZQ macro's through its manual
+registers, with `UCIE_ZQ_MANUAL_EN` held at 1.
 
 ## 7. Known limitations
 

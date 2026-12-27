@@ -672,7 +672,9 @@ class UcieClkRegs(
       }.elsewhen(held =/= UcieClkRegs.freqSelSettleCycles.U) {
         held := held + 1.U
       }
-      held === UcieClkRegs.freqSelSettleCycles.U
+      // `held` clears only on the edge after a change, so the change itself
+      // must also hold it off
+      held === UcieClkRegs.freqSelSettleCycles.U && freqSelSync === last
     }
     val autoApply = freqSelAutoEn && freqSelSettled && !liveIsSelected
 

@@ -4710,14 +4710,71 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * rate negotiated with the partner in SPEEDIDLE. For a caller that has
     * filled the rate table for every rate up to `rate`, phase included, and
     * handed it the clocking (`set_freq_sel_auto`).
+    *
+    * With `zq`, the same with `_zq` added to the name and three more arguments,
+    * ZQ calibration codes as `zq_calibrate` returns them (`res_on`, `enp`,
+    * `enn`), which training then runs at: every lane's driver at `enp`/`enn`
+    * instead of every segment, every RX lane's termination at `res_on`, and the
+    * rate table's termination code at every rate, with `rxTermFromRateTable`
+    * set, so the controller terminates at `res_on` whatever rate it settles on.
+    * Run `zq_calibrate` before it, with the lanes idle; the codes serve every
+    * link, the one without the macro too. Codes `zq_bad_steps` rejects (no
+    * resistor fitted, say) are not used: it prints that and runs as the plain
+    * helper does, at full strength and every leg, with `rxTermFromRateTable`
+    * cleared. It sees neither `done` nor `sat`, so call it only if the
+    * calibration finished with no step saturated. Fill the rate table before
+    * calling it: `set_rate_cfg` writes a code of 0.
     */
   def formatSetupUcieDigitalFn(
       atRate: Boolean = false,
-      swTrained: Boolean = false
+      swTrained: Boolean = false,
+      zq: Boolean = false
   ): String = {
     require(!swTrained || atRate, "software training sets a rate")
     val sb = new StringBuilder
     val body = new StringBuilder
+
+    // The drive and termination it trains at: the codes, or with codes no
+    // fitted resistor gives, every segment and every leg
+    val txDriveMask =
+      s"(${f.formatConstantRef("txCtlEnpMask")} | ${f.formatConstantRef("txCtlEnnMask")})"
+    if (zq) {
+      for (v <- Seq("good", "drive", "term", "v"))
+        body.append(f.formatDeclare(v))
+      body.append(
+        f.formatAssign(
+          "good",
+          s"(zq_bad_steps(${f.formatLong(0)}, res_on, enp, enn) == ${f.formatLong(0)}) ? " +
+            s"${f.formatLong(1)} : ${f.formatLong(0)}"
+        )
+      )
+      body.append(
+        f.formatIfStmt(
+          s"good == ${f.formatLong(0)}",
+          f.formatPrintStmt(
+            "setup_ucie_digital: ZQ codes too low for a fitted resistor, " +
+              "so full strength and every termination leg"
+          )
+        )
+      )
+      body.append(
+        f.formatAssign(
+          "drive",
+          s"(good != ${f.formatLong(0)}) ? " +
+            s"(((enp << ${f.formatConstantRef("txCtlEnpLsb")}) & " +
+            s"${f.formatConstantRef("txCtlEnpMask")}) | " +
+            s"((enn << ${f.formatConstantRef("txCtlEnnLsb")}) & " +
+            s"${f.formatConstantRef("txCtlEnnMask")})) : " +
+            s"(${f.formatConstantRef("enableTxCtl")} & $txDriveMask)"
+        )
+      )
+      body.append(
+        f.formatAssign(
+          "term",
+          s"(good != ${f.formatLong(0)}) ? res_on : ${f.formatConstantRef("rxTermination")}"
+        )
+      )
+    }
 
     // The block is held in the UCIe reset out of chip reset. Release it,
     // without asserting it first: a caller may already have configured lanes
@@ -4755,7 +4812,10 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
           args = Seq(
             "lane",
             f.formatConstantRef("txctlTileOfs"),
-            s"((tile & $mask) | (${f.formatConstantRef("enableTxCtl")} & ~$mask))"
+            if (zq)
+              s"((tile & $mask) | (((${f.formatConstantRef("enableTxCtl")} & ~$txDriveMask) | drive) & ~$mask))"
+            else
+              s"((tile & $mask) | (${f.formatConstantRef("enableTxCtl")} & ~$mask))"
           )
         )
       )
@@ -4780,7 +4840,10 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       rxLoopBody.append(
         f.formatFnCall(
           "set_rx_termination",
-          args = Seq("lane", f.formatConstantRef("rxTermination"))
+          args = Seq(
+            "lane",
+            if (zq) "term" else f.formatConstantRef("rxTermination")
+          )
         )
       )
       body.append(
@@ -4790,6 +4853,27 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
           rxLoopBody.toString
         )
       )
+    }
+
+    if (zq) {
+      // The controller's termination at every rate it may settle on: the
+      // code in each rate table entry, the clocking kept. Not clocking, so no
+      // apply starts.
+      val rateAddr = s"${f.formatConstantRef("rateCfg")} + i * " +
+        f.formatConstantRef("rateCfgWidth")
+      val rate = new StringBuilder
+      rate.append(f.formatReadReg("regDrv", "v", rateAddr, declareVar = false))
+      rate.append(
+        f.formatWriteReg(
+          "regDrv",
+          rateAddr,
+          s"(v & ~${f.formatConstantRef("rateCfgRxTermCodeMask")}) | " +
+            s"((term << ${f.formatConstantRef("rateCfgRxTermCodeLsb")}) & " +
+            s"${f.formatConstantRef("rateCfgRxTermCodeMask")})"
+        )
+      )
+      body.append(f.formatForLoop("i", UcieClkRegs.rateCfgs, rate.toString))
+      body.append(formatWriteNamedReg("rxTermFromRateTable", "good"))
     }
 
     // No `align_rx_words`: the controller's aligner finds the word boundary
@@ -5064,16 +5148,21 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       body.append(f.formatBlock(wait.toString))
     }
 
+    val suffix = if (zq) "_zq" else ""
+    val codes =
+      if (zq) Seq("res_on", "enp", "enn").map(Arg(_, Datatype.Long))
+      else Seq.empty
     if (atRate)
       sb.append(
         f.formatFn(
-          if (swTrained) "setup_ucie_digital_sw_trained"
-          else "setup_ucie_digital_at_rate",
+          (if (swTrained) "setup_ucie_digital_sw_trained"
+           else "setup_ucie_digital_at_rate") + suffix,
           body.toString,
-          args = Seq(Arg("rate", Datatype.Long))
+          args = Arg("rate", Datatype.Long) +: codes
         )
       )
-    else sb.append(f.formatFn("setup_ucie_digital", body.toString))
+    else
+      sb.append(f.formatFn("setup_ucie_digital" + suffix, body.toString, codes))
     sb.toString
   }
 
@@ -6003,10 +6092,11 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * instead keeps PhyTest's `resOn`.
     *
     * A driver that is off (every `ENP` and `ENN` bit clear) stays off, so
-    * switch a lane on before applying the codes to it. `setup_ucie` and
-    * `setup_ucie_digital` drive every lane at full strength and termination,
-    * and `set_rate_cfg` writes a whole entry with a code of 0, so run this
-    * after them.
+    * switch a lane on before applying the codes to it. `setup_ucie` drives
+    * every lane at full strength and termination, and `set_rate_cfg` writes a
+    * whole entry with a code of 0, so run this after them. The UCIe
+    * controller's bring-ups train before they return, so this after them is too
+    * late for training: hand the codes to their `_zq` variants instead.
     */
   def formatZqApplyFn(): String = {
     val body = new StringBuilder
@@ -6400,6 +6490,12 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatTlSidebandLoopbackFn())
     sb.append(formatTlLongLoopbackFn())
     sb.append(formatZqFns())
+    // After `zq_bad_steps`, which they call
+    sb.append(formatSetupUcieDigitalFn(zq = true))
+    sb.append(formatSetupUcieDigitalFn(atRate = true, zq = true))
+    sb.append(
+      formatSetupUcieDigitalFn(atRate = true, swTrained = true, zq = true)
+    )
     sb.toString
   }
 
@@ -6553,6 +6649,15 @@ object GenUcieHeader {
     sb.append(cg.formatSetupUcieDigitalFn(atRate = true, swTrained = true))
     sb.append("\n")
     sb.append(cg.formatZqFns())
+    sb.append("\n")
+    // After `zq_bad_steps`, which they call
+    sb.append(cg.formatSetupUcieDigitalFn(zq = true))
+    sb.append("\n")
+    sb.append(cg.formatSetupUcieDigitalFn(atRate = true, zq = true))
+    sb.append("\n")
+    sb.append(
+      cg.formatSetupUcieDigitalFn(atRate = true, swTrained = true, zq = true)
+    )
     sb.append("\n#endif\n")
     sb.toString
   }

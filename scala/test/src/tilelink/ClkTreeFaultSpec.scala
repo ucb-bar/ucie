@@ -798,6 +798,16 @@ class ClkTreeFaultSpec extends AnyFunSpec {
             generated = true,
             afterTraffic = "  check_no_late_runts();\n",
             bypassHalfPs = Some(62.6)
+          ),
+        // The same with the ZQ codes, which the `_zq` bring-up writes into
+        // the drivers in the same gated window
+        "with the generated bring-up at ZQ codes on both dies, bypass off 8 GHz" ->
+          TwoDieBringup(
+            "monitor_generated_zq_off8",
+            generated = true,
+            zqCodes = Some(ZqTraining.codes),
+            afterTraffic = "  check_no_late_runts();\n",
+            bypassHalfPs = Some(62.6)
           )
       )
     ) {

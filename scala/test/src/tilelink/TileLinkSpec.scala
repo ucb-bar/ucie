@@ -3713,6 +3713,178 @@ end
   )
 }
 
+/** The rate table's auto-apply when `freqSel`'s bits arrive a cycle apart: the
+  * sequencer must apply only the rate `freqSel` settles on, never the value it
+  * reads for one cycle on the way, and start no apply before the rate has held
+  * still for `freqSelSettleCycles` cycles. Also an apply software writes with
+  * the table in charge, landing in the first cycle of a change, must wait for
+  * the rate to settle too.
+  *
+  * Rates 2, 5 and 7 run the analog bypass pin at /1, /2 and /4, so an apply of
+  * rate 7's entry shows as the TX division select moving to 2. For the software
+  * apply, rate 7's entry is rewritten to rate 2's clocking, so the table alone
+  * starts nothing for it, and the rate the apply latches shows which entry it
+  * took.
+  */
+class RateSkewApplyTestDriver extends SVTestDriver {
+  setStimulus(
+    "RateSkewApplyTestDriver",
+    s"""
+begin : rate_skew_apply
+  integer fails, lat, seen;
+  fails = 0;
+
+  `WRITE_UCIE(regDrv, `UCIE_RST, 64'h0);
+  `WRITE_UCIE(regDrv, `CLK_EN, 64'h1);
+  set_rate_cfg_with_phase(2, 3, 0, 0, 0, 46, 1);
+  set_rate_cfg_with_phase(5, 3, 1, 0, 0, 46, 1);
+  set_rate_cfg_with_phase(7, 3, 2, 0, 0, 46, 1);
+  freq_sel = 4'd2;
+  force `UCIE_CLK_REGS.io_freqSel = freq_sel;
+  #20000;
+  `WRITE_UCIE(regDrv, `FREQ_SEL_AUTO_EN, 64'h1);
+  wait_idle();
+  $$display("At rate 2: TX division select %0d", `CLOCKING_TILE.TxClkDiv);
+
+  // 2 to 5 with the bits a cycle apart: the rate reads 7 for one cycle
+  starts = 0;
+  main_gate_shuts = 0;
+  watch = 1;
+  @(negedge `REGS_CLK);
+  change_at = $$time;
+  freq_sel = 4'd7;
+  @(negedge `REGS_CLK);
+  freq_sel = 4'd5;
+  wait_idle();
+  watch = 0;
+  $$display("Skewed 2 to 5 via 7: %0d applies, %0d main gate shuts, TX division select %0d",
+            starts, main_gate_shuts, `CLOCKING_TILE.TxClkDiv);
+  for (int i = 0; i < starts && i < 8; i++)
+    if (start_rate[i] == 7) begin
+      $$display("FAIL: the sequencer applied rate 7's entry, which the rate read for one cycle");
+      fails = fails + 1;
+    end
+  if (`CLOCKING_TILE.TxClkDiv !== 2'd1) begin
+    $$display("FAIL: rate 5's entry is not what the tile runs");
+    fails = fails + 1;
+  end
+
+  // A clean change, 5 to 2: no apply before the rate has held still
+  starts = 0;
+  watch = 1;
+  @(negedge `REGS_CLK);
+  change_at = $$time;
+  freq_sel = 4'd2;
+  wait_idle();
+  watch = 0;
+  $$display("Clean 5 to 2: %0d applies, the first at edge %0d after the pins", starts, start_edge[0]);
+  if (starts != 1 || start_rate[0] != 2 || start_edge[0] < 3 + ${UcieClkRegs.freqSelSettleCycles}) begin
+    $$display("FAIL: expected one apply of rate 2, no earlier than edge %0d", 3 + ${UcieClkRegs.freqSelSettleCycles});
+    fails = fails + 1;
+  end
+
+  // Software's apply with the table in charge, landing in the first cycle of
+  // a change. First the register write's latency, from a negedge to the
+  // request reading 1 (an apply of rate 2's entry, which changes nothing).
+  set_rate_cfg_with_phase(7, 3, 0, 0, 0, 46, 1);
+  @(negedge `REGS_CLK);
+  fork
+    `WRITE_UCIE(regDrv, `CLK_CFG_APPLY, 64'h1);
+    begin
+      lat = 0;
+      while (`UCIE_CLK_REGS.applyReq !== 1'b1) begin
+        @(negedge `REGS_CLK);
+        lat = lat + 1;
+      end
+    end
+  join
+  wait_idle();
+  $$display("A write of clkCfgApply reaches the request %0d cycles after it starts", lat);
+  // The synchronized rate moves on the third edge after the pins, so the pins
+  // change `lat - 3` cycles after the write starts
+  starts = 0;
+  main_gate_shuts = 0;
+  watch = 1;
+  seen = -1;
+  fork
+    begin
+      @(negedge `REGS_CLK);
+      if (lat < 3) repeat (3 - lat) @(negedge `REGS_CLK);
+      `WRITE_UCIE(regDrv, `CLK_CFG_APPLY, 64'h1);
+    end
+    begin
+      @(negedge `REGS_CLK);
+      if (lat > 3) repeat (lat - 3) @(negedge `REGS_CLK);
+      change_at = $$time;
+      freq_sel = 4'd7;
+      @(negedge `REGS_CLK);
+      freq_sel = 4'd5;
+      for (int e = 2; e <= 4 && seen < 0; e++) begin
+        @(negedge `REGS_CLK);
+        if (`UCIE_CLK_REGS.applyReq === 1'b1) seen = e;
+      end
+    end
+  join
+  wait_idle();
+  watch = 0;
+  $$display("Software apply in the change: the request first read 1 at edge %0d; %0d applies, %0d main gate shuts, TX division select %0d",
+            seen, starts, main_gate_shuts, `CLOCKING_TILE.TxClkDiv);
+  if (seen != 3) begin
+    $$display("FAIL: the write did not land in the first cycle of the change (edge 3)");
+    fails = fails + 1;
+  end
+  for (int i = 0; i < starts && i < 8; i++)
+    if (start_rate[i] == 7) begin
+      $$display("FAIL: software's apply took rate 7's entry, which the rate read for one cycle");
+      fails = fails + 1;
+    end
+
+  `WRITE_UCIE(regDrv, `FREQ_SEL_AUTO_EN, 64'h0);
+  release `UCIE_CLK_REGS.io_freqSel;
+  if (fails != 0) $$fatal(1, "%0d skewed-rate apply checks failed", fails);
+end
+          """.trim,
+    moduleItems = TestDriverItems.clocking + s"""
+`define REGS_CLK `UCIE_CLK_REGS.auto_clock_in_clock
+
+reg [3:0] freq_sel;
+
+// Each apply the sequencer starts while `watch` is set: the rate it latched
+// and the clock edge after the last pin change it started on
+bit watch = 0;
+integer starts = 0;
+integer start_rate[0:7], start_edge[0:7];
+time change_at = 0;
+reg prev_idle = 1'b1;
+always @(negedge `REGS_CLK) begin
+  if (watch && prev_idle && `UCIE_CLK_REGS.applyState != 0) begin
+    $$display("%0t: apply %0d starts, rate %0d, edge %0d after the pins", $$time, starts,
+              `UCIE_CLK_REGS.applyRate, ($$time - change_at) / 2000);
+    if (starts < 8) begin
+      start_rate[starts] = `UCIE_CLK_REGS.applyRate;
+      start_edge[starts] = ($$time - change_at) / 2000;
+    end
+    starts = starts + 1;
+  end
+  prev_idle = `UCIE_CLK_REGS.applyState == 0;
+end
+always @(`CLOCKING_TILE.TxClkDiv)
+  if (watch) $$display("%0t: TX division select %0d", $$time, `CLOCKING_TILE.TxClkDiv);
+always @(`CLOCKING_TILE.ClkGateEn)
+  if (watch) $$display("%0t: UCIe main clock gate %s", $$time, `CLOCKING_TILE.ClkGateEn ? "open" : "shut");
+
+// Until the sequencer is idle again
+task automatic wait_idle();
+  reg [63:0] busy;
+  #1000000;
+  busy = 1;
+  for (int i = 0; i < 256 && busy != 0; i++)
+    `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
+endtask
+"""
+  )
+}
+
 /** Sweeps the TX quadrature clock's coarse phase at /2 off an 8 GHz main clock,
   * as bring-up software does: the even codes, then the odd.
   *
@@ -4694,18 +4866,22 @@ $txSetup
   end
 endtask
 
-// The resistances the codes give, from the model's own formulas, and the
-// windows they must land in: R_term 45 to 55 ohm, R_pu and R_pd at 0 V 27 to
-// 33 ohm. The codes are one bit per segment, the low segments first.
+${ZqMacroReference.legsSv}
+${ZqMacroReference.ohmsSv}
+
+// The resistances the codes give, from the macro as `ZqMacroReference`
+// writes it out (not the model's own constants), and the windows they must
+// land in: R_term 45 to 55 ohm, R_pu and R_pd at 0 V 27 to 33 ohm. The codes
+// are one bit per segment, the low segments first.
 task automatic check_zq_codes(input string what, input [63:0] res_on, input [63:0] enp, input [63:0] enn, inout integer fails);
   integer legs, nu, nd;
   real r_term, r_pu, r_pd;
-  legs = `ZQM.legs(res_on[5:0]);
+  legs = zq_legs(res_on[5:0]);
   nu = $$countones(enp);
   nd = $$countones(enn);
-  r_term = legs == 0 ? 1.0e9 : `ZQM.RU_TERM / legs;
-  r_pu = nu == 0 ? 1.0e9 : `ZQM.A_PU + `ZQM.B_PU / nu;
-  r_pd = nd == 0 ? 1.0e9 : `ZQM.A_PD + `ZQM.B_PD / nd;
+  r_term = zq_term_ohm(res_on[5:0], 1.0);
+  r_pu = zq_pu_ohm(nu, 1.0);
+  r_pd = zq_pd_ohm(nd, 1.0);
   $$display("ZQ %s: RES_ON %0d (%0d legs, %0.1f ohm), ENP %0d segments (%0.1f ohm), ENN %0d segments (%0.1f ohm at 0 V)",
             what, res_on, legs, r_term, nu, r_pu, nd, r_pd);
   if (res_on > 63 || enp != (64'd1 << nu) - 1 || enn != (64'd1 << nd) - 1) begin
@@ -4776,8 +4952,9 @@ endtask
 /** ZQ calibration of every lane through the registers, as software runs it: the
   * controller's search, or with `manual` the same search in software through
   * the manual registers, then the controller once more. The codes must give
-  * resistances in their windows by the macro model's formulas, and then reach
-  * every lane and rate table entry with `zq_apply`.
+  * resistances in their windows by the macro as [[ZqMacroReference]] writes it
+  * out, and then reach every lane and rate table entry with `zq_apply`. The
+  * macro's other operating points are [[ZqCalCornerSpec]]'s.
   */
 class ZqCalTestDriver(manual: Boolean = false) extends SVTestDriver {
   override def desiredName =
@@ -4973,7 +5150,6 @@ endtask"""
     s"""
 begin : rx_term_rate_table
   reg [63:0] v, rate, busy;
-  reg [3:0] freq_sel;
   integer fails;
   fails = 0;
 
@@ -5005,12 +5181,12 @@ begin : rx_term_rate_table
   #50000;
   check_code("rate 5's code", rate_code(5), fails);
   // Mid-change the flop holds the old rate's code: no rate's mux output
-  // reaches the legs until the rate holds still
-  freq_sel = 4'd2;
-  #2000;
-  check_code("rate 5's code while the rate settles", rate_code(5), fails);
-  #50000;
+  // reaches the legs until the rate holds still. A clean change, then one
+  // whose bits arrive a cycle apart (2 to 5 through 7)
+  change_rate(4'd5, 4'd2, 4'd2, fails);
   check_code("rate 2's code", rate_code(2), fails);
+  change_rate(4'd2, 4'd7, 4'd5, fails);
+  check_code("rate 5's code again", rate_code(5), fails);
   release `UCIE_CLK_REGS.io_freqSel;
   #50000;
   check_code("the current rate's code again", rate_code(rate), fails);
@@ -5069,6 +5245,71 @@ localparam [63:0] phytest_code = 64'd21;
 function automatic [63:0] rate_code(input [63:0] r);
   return 64'd40 + r;
 endfunction
+
+reg [3:0] freq_sel;
+
+// While a rate change is watched, any code on lane 0's legs other than the
+// two rates'
+bit watch_legs = 0;
+reg [5:0] legs_from, legs_to;
+integer foreign_legs = 0;
+always @(`SIGNALS.io_rxctlOut_0_tile_RES_ON)
+  if (watch_legs && `SIGNALS.io_rxctlOut_0_tile_RES_ON !== legs_from &&
+      `SIGNALS.io_rxctlOut_0_tile_RES_ON !== legs_to) begin
+    $$display("FAIL: lane 0's legs at code %0d mid-change, neither rate's (%0d, %0d)",
+              `SIGNALS.io_rxctlOut_0_tile_RES_ON, legs_from, legs_to);
+    foreign_legs = foreign_legs + 1;
+  end
+
+// The rate moves from `from` to `to`, reading `via` at the pins for one cycle
+// on the way (`via` = `to`: a clean change), as the bits of a word crossing
+// clocks can arrive a cycle apart. The pins change between clock edges. The
+// synchronized rate takes the pins three edges later, and the termination
+// flop must keep `from`'s code until it has held still for
+// `freqSelSettleCycles` (${UcieClkRegs.freqSelSettleCycles}) cycles, then take `to`'s, and never another.
+task automatic change_rate(input [3:0] from, input [3:0] via, input [3:0] to, inout integer fails);
+  integer settle;
+  reg [5:0] c;
+  integer moved;
+  settle = ${UcieClkRegs.freqSelSettleCycles};
+  moved = -1;
+  legs_from = rate_code(from);
+  legs_to = rate_code(to);
+  foreign_legs = 0;
+  watch_legs = 1;
+  @(negedge `UCIE_CLK_REGS.auto_clock_in_clock);
+  freq_sel = via;
+  if (via != to) begin
+    @(negedge `UCIE_CLK_REGS.auto_clock_in_clock);
+    freq_sel = to;
+  end
+  // Edge e after `to` reached the pins, sampled half a cycle after it
+  for (int e = 1; e <= 3 + settle + 6; e++) begin
+    @(negedge `UCIE_CLK_REGS.auto_clock_in_clock);
+    c = `UCIE_CLK_REGS.io_rxTermCode;
+    if (c !== rate_code(from) && c !== rate_code(to)) begin
+      $$display("FAIL: rate %0d to %0d via %0d: edge %0d, the flop holds code %0d, neither rate's",
+                from, to, via, e, c);
+      fails = fails + 1;
+    end else if (e < 3 + settle && c !== rate_code(from)) begin
+      $$display("FAIL: rate %0d to %0d via %0d: rate %0d's code at edge %0d, before the synchronized rate held still for %0d cycles",
+                from, to, via, to, e, settle);
+      fails = fails + 1;
+    end else if (moved >= 0 && c !== rate_code(to)) begin
+      $$display("FAIL: rate %0d to %0d via %0d: back to rate %0d's code at edge %0d", from, to, via, from, e);
+      fails = fails + 1;
+    end
+    if (moved < 0 && c === rate_code(to)) moved = e;
+  end
+  if (moved < 0) begin
+    $$display("FAIL: rate %0d to %0d via %0d: the flop never took rate %0d's code", from, to, via, to);
+    fails = fails + 1;
+  end
+  $$display("Rate %0d to %0d via %0d: rate %0d's code from edge %0d", from, to, via, to, moved);
+  #50000;
+  watch_legs = 0;
+  fails = fails + foreign_legs;
+endtask
 ${checkTask("check_code", "code")}
 ${checkTask("check_all_legs", "63")}
 """
@@ -5821,6 +6062,17 @@ class TileLinkSpec extends AnyFunSpec with ChiselSim {
         new SimTop(new WarmResetTestDriver),
         Utils.writeVcsXInitSimScript,
         Utils.buildRoot / "UcieTL_should_come_back_clean_from_a_chip_reset_mid_run_with_X_init_using_VCS"
+      )
+    }
+
+    it(
+      "should apply only the rate the table settles on when its bits arrive a cycle apart using Xcelium"
+    ) {
+      implicit val p = Parameters.empty
+      Utils.simulate(
+        new SimTop(new RateSkewApplyTestDriver),
+        Utils.writeXrunSimScript,
+        Utils.buildRoot / "UcieTL_should_apply_only_the_settled_rate_when_its_bits_arrive_apart_using_Xcelium"
       )
     }
 
