@@ -13,6 +13,7 @@ import edu.berkeley.cs.uciedigital.phy.macros.clocking.{
   PhyPsijIO,
   PllCfgIO,
   PsijPll,
+  PsijRefDiv,
   PsijTracker,
   RstSync
 }
@@ -1173,6 +1174,22 @@ class UcieClkRegs(
     val (psijTrackerCode, psijTrackerEarly) =
       (sync2(io.psij.trackerStatus.code), sync2(io.psij.trackerStatus.early))
 
+    // The tracker's reference divider. `psijTrackerRefDivRst` holds it, output
+    // high; the UCIe reset holds it too, through one flop, so it starts clean
+    // and its asynchronous reset never sees a glitch. It may be released with
+    // the RX clock running: the divider then starts on the next RX clock edge.
+    // `psijTrackerRefDivSel` is its phase, Gray coded (`PsijRefDiv.sel`); the
+    // divider synchronizes it. Step it up one phase at a time.
+    val psijTrackerRefDivRst = RegInit(false.B)
+    val psijTrackerRefDivSel = RegInit(0.U(PsijRefDiv.selWidth.W))
+    if (hasTracker) {
+      io.psij.trackerRefDiv.rst :=
+        RegNext(ucieRstReq || psijTrackerRefDivRst, true.B)
+      io.psij.trackerRefDiv.sel := psijTrackerRefDivSel
+    } else {
+      io.psij.trackerRefDiv := 0.U.asTypeOf(io.psij.trackerRefDiv)
+    }
+
     // Trainer PLL: an enable and loop settings as PLL8's, and the canceller's
     // settings, all at the cell's preferred values out of reset. Change them
     // with the PLL off, or as the canceller's settings allow. The status
@@ -1209,8 +1226,9 @@ class UcieClkRegs(
     // With the UCIe controller in charge of the lanes, it terminates a lane
     // with every leg on. With this set, it uses the rate table's code for the
     // rate training settled on instead (`ClkRateCfgIO.rxTermCode`), which
-    // software fills, from `zq_apply` for instance. Low out of reset.
-    // `ucieRxTermFromPhyTest` overrides both.
+    // software fills: `zq_apply` writes the calibrated code at every rate and
+    // then sets this. Low out of reset, since the table's codes reset to no
+    // legs at all. `ucieRxTermFromPhyTest` overrides both.
     //
     // The code goes out through a flop that takes the entry only while
     // `freqSel` holds still, so the termination legs never see the table's
@@ -1371,7 +1389,12 @@ class UcieClkRegs(
         toRegFieldR(sync2(st.a), "psijPllA"),
         toRegFieldR(sync2(st.b), "psijPllB"),
         toRegFieldR(sync2(st.mon), "psijPllMon")
-      )).map(pll)
+      )).map(pll) ++ Seq(
+        // The tracker's reference divider, after the PLL's registers so that
+        // none of theirs moved when it came in.
+        toRegFieldRw(psijTrackerRefDivRst, "psijTrackerRefDivRst"),
+        toRegFieldRw(psijTrackerRefDivSel, "psijTrackerRefDivSel")
+      ).map(tracker)
       require(
         UcieClkRegs.psijBase >= UcieClkRegs.rateCfgBase + UcieClkRegs.rateCfgs &&
           (UcieClkRegs.psijBase + psijFields.length) * 8 <= regionSize,

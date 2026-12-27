@@ -83,6 +83,7 @@ object ControlPins {
     Macro("mux16to1", () => new ClkMux, Set("Q")),
     Macro("Divider16_TX", () => new Divider16Tx),
     Macro("Divider16_RX", () => new Divider16Rx),
+    Macro("hexadecture_gen_rst", () => new PsijRefDiv),
     Macro(
       "RX_with_psij_tracker_top",
       () => new VerilogRxPsijLane,
@@ -167,7 +168,7 @@ bind ${m.name} cpmon_${m.name} cpmon(.*);
     "rxClkEn|rxClkFromTxQ|txDividerRst|rxDividerRst",
     "phyTestClk(Div|BypassEn|SrcSel|En)|sbClk(Div|BypassEn|SrcSel|En)",
     "pll(8|12)(En|AutoEn|Kp|Ki|CodeInit|CodeByp|Dbias|Dcoarse)",
-    "psijTracker(Rst|AutoEn|Gain|EarlyInvert|Delay)",
+    "psijTracker(Rst|AutoEn|Gain|EarlyInvert|Delay|RefDivRst|RefDivSel)",
     "psijPll(En|AutoEn|Kp|Ki|CodeInit|CodeByp|Dbias|Dcoarse)",
     "psijPll(LmsEn|TrnAuto|W0Manual|TrkEn|Freeze|PhisSel|MuSh0|MuSh1)",
     "psijPll(GearEn|TrkSel|ListenSel|ThrK|MonSel|MonHold)|txDebugClkFromPsijPll",

@@ -2,6 +2,9 @@ package edu.berkeley.cs.uciedigital.tilelink
 
 import org.scalatest.funspec.AnyFunSpec
 
+import edu.berkeley.cs.uciedigital.Utils
+import edu.berkeley.cs.uciedigital.phy.macros.RxDataLane
+
 class CodegenSpec extends AnyFunSpec {
   describe("SystemVerilogFormatter") {
     val f = new SystemVerilogFormatter
@@ -134,6 +137,20 @@ class CodegenSpec extends AnyFunSpec {
           .regmapFor(psij)
           .exists(_._2.exists(_.desc.exists(_.name == "psijPllMon")))
       )
+      // The reference divider's two after the PLL's, so that no register
+      // before them moved when they came in
+      def slot(name: String) =
+        Codegen
+          .regmapFor(psij)
+          .collectFirst {
+            case (offset, fs) if fs.exists(_.desc.exists(_.name == name)) =>
+              (offset - UcieClkRegs.offset) / 8 - UcieClkRegs.psijBase
+          }
+          .get
+      assert(slot("psijTrackerEarly") == 6)
+      assert(slot("psijPllMon") == 37)
+      assert(slot("psijTrackerRefDivRst") == 38)
+      assert(slot("psijTrackerRefDivSel") == 39)
     }
     it("should give a link with the ZQ calibration the same register layout") {
       def layout(params: UcieTLParams) =
@@ -271,8 +288,63 @@ class CodegenSpec extends AnyFunSpec {
           "set_rx_vref(lane, (legs != 64'h0) ? `RX_VREF_TERMINATED : `RX_VREF_UNTERMINATED);"
         )
       )
-      assert(Codegen.rxVrefTerminated == 80)
-      assert(Codegen.rxVrefUnterminated == 128)
+      // A higher code is a lower threshold. The terminated eye sits lower on
+      // the DAC than the unterminated swing's middle, which is below
+      // mid-scale, since the bump swings at most to the TX driver's supply.
+      assert(Codegen.rxVrefTerminated == 0xc0)
+      assert(Codegen.rxVrefUnterminated == 0xa8)
+      assert(Codegen.rxVrefTerminated > Codegen.rxVrefUnterminated)
+      assert(Codegen.rxVrefUnterminated > (1 << (RxDataLane.VrefBits - 1)))
+      // Every lane comes out of reset unterminated
+      assert(RxDataLane.VrefReset == Codegen.rxVrefUnterminated)
+    }
+    it("should give the analog models the VREF codes Codegen writes") {
+      // `verilog/common/phy.sv` slices at the terminated one, as `setup_ucie`
+      // leaves a lane, and `training_tb.sv` checks both against the eyes
+      def define(name: String) =
+        raw"(?m)^`define $name (\d+)\s*$$".r
+          .findFirstMatchIn(os.read(Utils.constants))
+          .map(_.group(1).toInt)
+      assert(
+        define("RX_VREF_TERMINATED").contains(Codegen.rxVrefTerminated.toInt)
+      )
+      assert(
+        define("RX_VREF_UNTERMINATED")
+          .contains(Codegen.rxVrefUnterminated.toInt)
+      )
+    }
+    it("should sweep VREF from its top code, so the sweep reaches VSS") {
+      assert(Codegen.trainVrefTop == (1 << RxDataLane.VrefBits) - 1)
+      assert(
+        Codegen.trainVrefTop - (Codegen.trainVrefCodes - 1) *
+          Codegen.trainVrefStep >= 0
+      )
+    }
+    it("should select the calibrated termination codes in zq_apply") {
+      val result = codegen.formatZqApplyFn()
+      val table = result.indexOf("`RATE_CFG + i * `RATE_CFG_WIDTH")
+      val flag =
+        result.indexOf("`WRITE_UCIE(regDrv, `RX_TERM_FROM_RATE_TABLE, 64'h1);")
+      assert(table >= 0 && flag > table, result)
+    }
+    it("should keep a rate table entry's termination code in set_rate_cfg") {
+      for (
+        result <- Seq(
+          codegen.formatSetRateCfgFn(),
+          codegen.formatSetRateCfgWithPhaseFn()
+        )
+      ) {
+        assert(
+          result.contains(
+            "`READ_UCIE(regDrv, `RATE_CFG + rate * `RATE_CFG_WIDTH, v);"
+          ),
+          result
+        )
+        assert(
+          result.contains("(v & `RATE_CFG_RX_TERM_CODE_MASK) | "),
+          result
+        )
+      }
     }
     it("should bring the PSIJ tracker up from the registers alone") {
       val result = codegen.formatPsijBringUpFn()
@@ -286,18 +358,24 @@ class CodegenSpec extends AnyFunSpec {
         result.contains("`WRITE_UCIE(regDrv, `PSIJ_TRACKER_AUTO_EN, 64'h0);")
       )
       assert(result.contains("set_rx_delay(lane, 64'h10);"))
-      // The restart puts the select and the other divider bits back
-      for (
-        s <- Seq(
-          "`READ_UCIE(regDrv, `PHY_RST_RAW_DIVIDER, div0);",
-          "`WRITE_UCIE(regDrv, `PHY_RST_RAW_DIVIDER, div0 | 64'h20);",
-          "`WRITE_UCIE(regDrv, `PHY_RST_RAW_DIVIDER, div0 & ~64'h20);",
-          "`WRITE_UCIE(regDrv, `RST_RAW_SEL, sel0 | 64'h1);",
-          "`WRITE_UCIE(regDrv, `RST_RAW_SEL, sel0);",
-          "`WRITE_UCIE(regDrv, `PHY_RST_RAW_DIVIDER, div0);",
-          "if (k < 64) begin"
-        )
-      ) assert(result.contains(s), s)
+      // The reference divider on phase 0 and reset, then stepped up one phase
+      // a look, in Gray code, through all 32, with no raw override
+      val start = Seq(
+        "`WRITE_UCIE(regDrv, `PSIJ_TRACKER_REF_DIV_SEL, 64'h0);",
+        "`WRITE_UCIE(regDrv, `PSIJ_TRACKER_REF_DIV_RST, 64'h1);",
+        "`WRITE_UCIE(regDrv, `PSIJ_TRACKER_REF_DIV_RST, 64'h0);",
+        "for (int k = 0; k < 32; k++) begin",
+        "n = k;",
+        "`WRITE_UCIE(regDrv, `PSIJ_TRACKER_REF_DIV_SEL, n ^ (n >> 64'h1));",
+        "repeat(64) @(posedge digitalClock);",
+        "for (int r = 0; r < 8; r++) begin",
+        "`READ_UCIE(regDrv, `PSIJ_TRACKER_EARLY, em);",
+        "`WRITE_UCIE(regDrv, `PSIJ_TRACKER_DELAY, 64'h0);",
+        "`WRITE_UCIE(regDrv, `PSIJ_TRACKER_DELAY, 64'hFFFFFFFFFFFFFFFF);"
+      ).map(s => s -> result.indexOf(s))
+      for ((s, at) <- start) assert(at >= 0, s)
+      assert(start.map(_._2) == start.map(_._2).sorted, "out of order")
+      assert(!result.contains("RST_RAW"))
       // Delay, sign and gain in with the loop open, then it closes
       val closes = result.indexOf("`PSIJ_TRACKER_AUTO_EN, 64'h1")
       for (
@@ -309,15 +387,15 @@ class CodegenSpec extends AnyFunSpec {
       ) assert(result.indexOf(s) >= 0 && result.indexOf(s) < closes, s)
       assert(
         result.contains(
-          "$display(\"psij_bring_up locked %0d %0d %0d %0d\", tries, b, e0, code);"
+          "$display(\"psij_bring_up locked %0d %0d %0d %0d\", n, b, e0, code);"
         )
       )
       assert(
         result.contains(
-          "$display(\"psij_bring_up FAIL: no replica edge in reach after restarts %0d\", tries);"
+          "$display(\"psij_bring_up FAIL: no replica edge in reach at any reference phase\");"
         )
       )
-      assert(Codegen.psijRefDivRawBit == 5)
+      assert(Codegen.psijRefPhases == 32)
     }
     it("should read the PSIJ code until two reads agree") {
       val result = codegen.formatPsijReadCodeFn()
@@ -532,15 +610,19 @@ class CodegenSpec extends AnyFunSpec {
       for (
         s <- Seq(
           "set_rx_delay(base, lane, 0x10ULL);",
-          "div0 = reg_read64(base + UCIE_PHY_RST_RAW_DIVIDER);",
-          "reg_write64(base + UCIE_PHY_RST_RAW_DIVIDER, div0 | 0x20ULL);",
-          "reg_write64(base + UCIE_RST_RAW_SEL, sel0);",
-          "reg_write64(base + UCIE_PHY_RST_RAW_DIVIDER, div0);",
+          "reg_write64(base + UCIE_PSIJ_TRACKER_REF_DIV_SEL, 0x0ULL);",
+          "reg_write64(base + UCIE_PSIJ_TRACKER_REF_DIV_RST, 0x1ULL);",
+          "reg_write64(base + UCIE_PSIJ_TRACKER_REF_DIV_RST, 0x0ULL);",
+          "for (int k = 0; k < 32; k++) {",
+          "reg_write64(base + UCIE_PSIJ_TRACKER_REF_DIV_SEL, n ^ (n >> 0x1ULL));",
+          "for (int r = 0; r < 8; r++) {",
+          "em = reg_read64(base + UCIE_PSIJ_TRACKER_EARLY);",
           "reg_write64(base + UCIE_PSIJ_TRACKER_EARLY_INVERT, e0);",
           "reg_write64(base + UCIE_PSIJ_TRACKER_GAIN, gain);",
-          "printf(\"psij_bring_up locked %\" PRIu64 \" %\" PRIu64 \" %\" PRIu64 \" %\" PRIu64 \"\\n\", (uint64_t)(tries), (uint64_t)(b), (uint64_t)(e0), (uint64_t)(code));"
+          "printf(\"psij_bring_up locked %\" PRIu64 \" %\" PRIu64 \" %\" PRIu64 \" %\" PRIu64 \"\\n\", (uint64_t)(n), (uint64_t)(b), (uint64_t)(e0), (uint64_t)(code));"
         )
       ) assert(result.contains(s), s)
+      assert(!result.contains("RST_RAW"))
       assert(!result.contains("`"))
       // In the header, after `set_rx_delay`, which it calls
       val header = GenUcieHeader.render()

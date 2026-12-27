@@ -1365,16 +1365,14 @@ endtask
   * A point is open when every data lane is clean on at least one of its three
   * framings, since at an arbitrary phase the RX may frame a UI early or late.
   *
-  * Every data lane slices at `VREF` 128, mid-scale, above the middle of the
-  * terminated eye (`set_rx_termination` leaves 80). The models have no noise,
-  * so at the swing's middle rising and falling edges cross the threshold at the
-  * same instant: a sample near a transition reads the bit a UI early or late,
+  * Every data lane slices two grid steps above `RX_VREF_TERMINATED` (a higher
+  * code is a lower threshold), a third of the swing below the middle of the
+  * terminated eye, here and on the tile. The models have no noise, so at the
+  * swing's middle rising and falling edges cross the threshold at the same
+  * instant: a sample near a transition reads the bit a UI early or late,
   * consistently, which the framing check accepts, and no phase reads as an
   * error. Off the middle the two edges cross apart, and samples between them
-  * disagree. (Before `set_rx_termination` every lane sat at 128, the P clock
-  * lane too. That clock threshold spaced each lane's two samplers unevenly,
-  * which also showed the edges.) The test is about the phase shifter, not the
-  * threshold.
+  * disagree. The test is about the phase shifter, not the threshold.
   */
 class EyeDiagramTestDriver extends SVTestDriver {
   setStimulus(
@@ -1388,7 +1386,8 @@ begin : eye
 
   setup_ucie();
   seed_lfsrs();
-  for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_rx_vref(l, 128);
+  for (int l = 0; l < `TRAIN_DATA_LANES; l++)
+    set_rx_vref(l, `RX_VREF_TERMINATED + 2 * `TRAIN_VREF_STEP);
 
   $display("Coarse eye at each rate, main clock on the analog bypass pin");
 
@@ -2693,9 +2692,9 @@ tl_sideband();
   *
   * Nothing here reaches past the register block. `setup_ucie`, `set_tx_delay`,
   * `set_rx_vref` and `run_lfsr` are sequences `Codegen` emits, and the swept
-  * codes (`txctl_<lane>_tile`'s delay taps and `rxctl_<lane>_vrefSel`) are pins
-  * on the analog tiles. So this measures what a driver on silicon would,
-  * through the same registers.
+  * codes (`txctl_<lane>_tile`'s delay taps and `rxctl_<lane>_vref`) are pins on
+  * the analog tiles. So this measures what a driver on silicon would, through
+  * the same registers.
   *
   * Three sweeps, each on every data lane at once: (1) the global delay line,
   * which moves where in the UI the far receiver samples; (2) each lane's own
@@ -2753,11 +2752,14 @@ begin : train
 
   setup_ucie();
   seed_lfsrs();
-  // The phase sweeps slice at mid-scale, off the terminated eye's middle: in
+  // The phase sweeps slice two grid steps off the terminated code, a third of
+  // the swing off the terminated eye's middle and inside it, on the tile as
+  // here: in
   // these noise-free models a threshold at the middle makes every phase read
   // as some framing of the pattern (see `EyeDiagramTestDriver`). Sweep 3
   // trains the threshold afterwards.
-  for (int l = 0; l < `TRAIN_DATA_LANES; l++) set_rx_vref(l, 128);
+  for (int l = 0; l < `TRAIN_DATA_LANES; l++)
+    set_rx_vref(l, `RX_VREF_TERMINATED + 2 * `TRAIN_VREF_STEP);
 
   $display("Training %0d data lanes over MMIO, framing on valid (lane %0d)",
            `TRAIN_DATA_LANES, `TRAIN_VALID_LANE);
@@ -2877,10 +2879,12 @@ begin : train
   set_clk_en(1);
 
   // SWEEP 3: what level each data lane slices against, at the sampling point
-  // and the trims the first two sweeps settled on.
+  // and the trims the first two sweeps settled on. Down the ladder from its
+  // top code: a higher code is a lower threshold, so the first step, the top
+  // code, slices just under VSS and each later one a step higher.
   for (int i = 0; i < `TRAIN_VREF_CODES; i++) begin
     for (int l = 0; l < `TRAIN_DATA_LANES; l++)
-      set_rx_vref(l, i * `TRAIN_VREF_STEP);
+      set_rx_vref(l, `TRAIN_VREF_TOP - i * `TRAIN_VREF_STEP);
     run_lfsr(`TRAIN_PACKETS);
     run_lfsr(`TRAIN_PACKETS);
     score_lanes();
@@ -2893,7 +2897,7 @@ begin : train
     end
     if (clean_any > clean_nom) vref_slipped = vref_slipped + 1;
     $display("  vref_sel %3d: %0d/%0d clean, %0d/%0d if a slipped UI is allowed%s",
-             i * `TRAIN_VREF_STEP, clean_nom, `TRAIN_DATA_LANES,
+             `TRAIN_VREF_TOP - i * `TRAIN_VREF_STEP, clean_nom, `TRAIN_DATA_LANES,
              clean_any, `TRAIN_DATA_LANES,
              clean_any > clean_nom ? "   <- slip resolved by early/late" : "");
     report_framing();
@@ -2901,7 +2905,7 @@ begin : train
 
   for (int l = 0; l < `TRAIN_DATA_LANES; l++) begin
     longest_run(vref_score[l], `TRAIN_VREF_CODES, run_start, run_len);
-    trained_vref[l] = (run_start + run_len / 2) * `TRAIN_VREF_STEP;
+    trained_vref[l] = `TRAIN_VREF_TOP - (run_start + run_len / 2) * `TRAIN_VREF_STEP;
     // Bounded at both ends: a run that reaches the end of the ladder has its
     // middle there, not at the eye's.
     if (run_len > 0 && run_start > 0 && run_start + run_len < `TRAIN_VREF_CODES)
@@ -4753,7 +4757,9 @@ endtask
   * controller's search, or with `manual` the same search in software through
   * the manual registers, then the controller once more. The codes must give
   * resistances in their windows by the macro model's formulas, and then reach
-  * every lane and rate table entry with `zq_apply`.
+  * every lane and rate table entry with `zq_apply`, which must also hand the
+  * UCIe controller the table's codes (`rxTermFromRateTable`). A clocking write
+  * to the table afterwards must keep them.
   */
 class ZqCalTestDriver(manual: Boolean = false) extends SVTestDriver {
   override def desiredName =
@@ -4794,7 +4800,7 @@ class ZqCalTestDriver(manual: Boolean = false) extends SVTestDriver {
     desiredName,
     s"""
 begin : zq
-  reg [63:0] done, sat, res_on, enp, enn;
+  reg [63:0] done, sat, res_on, enp, enn, v;
   reg [63:0] m_sat, m_res_on, m_enp, m_enn;
   integer fails;
   realtime t0, t;
@@ -4822,10 +4828,28 @@ begin : zq
   check_zq_codes("controller", res_on, enp, enn, fails);
   check_zq_rest("after done", fails);
 ${if (manual) manualRun else ""}
+  `EXPECT_UCIE(regDrv, `RX_TERM_FROM_RATE_TABLE, 64'h0);
   zq_apply(res_on, enp, enn);
   #20000;
   check_zq_lanes(res_on, enp, enn, fails);
   check_zq_rest("at the end", fails);
+  // The UCIe controller now terminates with the codes just written
+  `READ_UCIE(regDrv, `RX_TERM_FROM_RATE_TABLE, v);
+  if (v != 1) begin
+    $$display("FAIL: zq_apply left rxTermFromRateTable at %0d", v);
+    fails = fails + 1;
+  end
+  // Clocking writes to the table afterwards keep each entry's code
+  set_rate_cfg(1, 3, 2, 0);
+  set_rate_cfg_with_phase(2, 3, 1, 0, 5, 20, 1);
+  for (int r = 1; r <= 2; r++) begin
+    `READ_UCIE(regDrv, `RATE_CFG + r * `RATE_CFG_WIDTH, v);
+    if (((v & `RATE_CFG_RX_TERM_CODE_MASK) >> `RATE_CFG_RX_TERM_CODE_LSB) != res_on) begin
+      $$display("FAIL: rate %0d entry %h after a clocking write, expected code %0d", r, v, res_on);
+      fails = fails + 1;
+    end
+  end
+  if (fails == 0) $$display("ZQ: zq_apply selected the table's codes, and the clocking writes kept them");
 
   if (fails != 0) $$fatal(1, "%0d ZQ calibration checks failed", fails);
 end

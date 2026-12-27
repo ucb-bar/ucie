@@ -810,7 +810,7 @@ class OneLaneLinkHarness(r: LinkRate, run: LinkRun) extends RawModule {
   for (rx <- Seq(rxD.io, rxC.io)) {
     rx.RESET := bench.rxRst.asAsyncReset
     rx.RES_ON := 0.U
-    rx.VREF := 0.U
+    rx.VREF := RxDataLane.VrefUnterminated.U
     rx.en_n := ((BigInt(1) << Dcc.PullDownSwitches) - 1).U
     rx.en_p_b := 0.U
     rx.cap_sel := 0.U

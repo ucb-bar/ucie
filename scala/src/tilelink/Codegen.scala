@@ -40,7 +40,10 @@ import edu.berkeley.cs.uciedigital.phy.macros.{
   ZqCal
 }
 import edu.berkeley.cs.uciedigital.phy.Phy
-import edu.berkeley.cs.uciedigital.phy.macros.clocking.ClockingTile
+import edu.berkeley.cs.uciedigital.phy.macros.clocking.{
+  ClockingTile,
+  PsijRefDiv
+}
 import edu.berkeley.cs.uciedigital.common.LTSMState
 import edu.berkeley.cs.uciedigital.logphy.{
   LogPhyTrainerParams,
@@ -343,24 +346,30 @@ object Codegen {
   // clock delay, which is enough to get a lane transmitting during bring-up.
   val enableTxCtl: BigInt = TxLaneCtlIO.full.litValue
 
-  // Every RX termination leg (`RES_ON`) on, for `setup_ucie`. Which legs the
-  // channel wants is an analog question; this terminates, so an undriven line
+  // Every RX termination leg (`RES_ON`) on, for `setup_ucie`: about 42 ohm.
+  // Which legs the channel wants is an analog question, which ZQ calibration
+  // answers (`zq_apply`, about 50 ohm); this terminates, so an undriven line
   // reads 0 rather than floating.
   val rxTermination: BigInt = (BigInt(1) << RxDataLane.TerminationBits) - 1
 
   /** `VREF` for a terminated lane, which `set_rx_termination` writes with the
-    * legs: the middle of the eye. Every leg on is about 50 ohms to VSS against
-    * the TX driver's nominal 30, so the bump swings from VSS to 5/8 of the
-    * supply and its middle is 5/16. This assumes the front end's DAC spans the
-    * supply in 256 codes, as the eye models' ladder does; the tile's own
-    * code-to-threshold mapping is to be checked on the part.
+    * legs: the middle of the eye, about 0xC0. A higher code is a lower
+    * threshold: the front end's DAC spans the core supply in 256 codes, counted
+    * down from the top. Every leg on is about 42 ohm to VSS against the TX
+    * driver's about 22 ohm at full strength (9 of 9 segments), so the bump
+    * swings from VSS to about 2/3 of the driver's supply. After ZQ calibration,
+    * typically near 6 of 9 segments (about 30 ohm) against about 50 ohm, it is
+    * about 5/8. That supply is below the core supply, so either way the eye's
+    * middle sits low on the DAC, near 0xC0.
     */
-  val rxVrefTerminated: BigInt = BigInt(RxDataLane.VrefMid * 5 / 8)
+  val rxVrefTerminated: BigInt = BigInt(RxDataLane.VrefTerminated)
 
-  /** `VREF` for an unterminated lane: mid-scale, the reset value. The bump
-    * swings rail to rail, so the eye's middle is half the supply.
+  /** `VREF` for an unterminated lane, the reset value: about 0xA8. The bump
+    * swings from VSS to the TX driver's supply, below the core supply the DAC
+    * spans, so the eye's middle is higher than the terminated one but still
+    * below half the core supply: a code between 0xC0 and mid-scale.
     */
-  val rxVrefUnterminated: BigInt = BigInt(RxDataLane.VrefMid)
+  val rxVrefUnterminated: BigInt = BigInt(RxDataLane.VrefUnterminated)
 
   /** Position of `name`'s lowest control bit in the packed `TxLaneCtlIO` word,
     * from `one`, which sets only that bit. Read off the Chisel type so a new
@@ -640,13 +649,19 @@ object Codegen {
   val trainLocalCodes: Int = 16
   val trainLocalStep: Int = 2
 
-  /** Front-end DAC codes to sweep: `trainVrefCodes` steps of `trainVrefStep` up
-    * `rxctl_<lane>_vref`, its whole 8-bit range. The clean codes then end
-    * inside the sweep at both rails, terminated or not, so their middle is the
-    * eye's.
+  /** Front-end DAC codes to sweep: `trainVrefCodes` steps of `trainVrefStep`
+    * down `rxctl_<lane>_vref` from `trainVrefTop`, its top code, over its whole
+    * range. A higher code is a lower threshold, so the first step, the top
+    * code, slices just under VSS and each later one a step higher. Terminated,
+    * the clean codes then end inside the sweep at both rails, so their middle
+    * is the eye's. Unterminated, on the tile, whose front end's highest
+    * threshold (which the low codes all give) sits just under the top of the
+    * swing, the run may reach the sweep's last step; the models' ladders are
+    * linear to code 0, and there it ends inside the sweep.
     */
   val trainVrefCodes: Int = 16
   val trainVrefStep: Int = 16
+  val trainVrefTop: Int = (1 << RxDataLane.VrefBits) - 1
 
   /** `screen_class` results (bring-up guide, step 8). */
   val screenClean: Int = 0
@@ -759,15 +774,15 @@ object Codegen {
     */
   val applyPollTries: Int = 1 << 16
 
-  /** `psij_bring_up`: the code it holds the loop open at, mid-range; the
-    * restarts of the reference divider it makes before it gives up (each lands
-    * on a new phase of the replica's free-running divider, about one in eight
-    * with an edge in reach); and the bit of `phyRstRawDivider` that resets that
-    * divider (`PhyRstRawPinsIO.divider`).
+  /** `psij_bring_up`: the code it holds the loop open at, mid-range, and the
+    * reference divider's phases it looks at before it gives up: all of them,
+    * each half an RX clock period after the one before. Every 16 in a row span
+    * the 8 RX clock periods between the replica's divided clock's edges, so one
+    * of any 16 has an edge in reach when the reference line is longer than half
+    * an RX clock period.
     */
   val psijMidCode: Int = 16
-  val psijRestarts: Int = 64
-  val psijRefDivRawBit: Int = 5
+  val psijRefPhases: Int = PsijRefDiv.phases
 
   /** Reads `psij_read_code` makes for two in a row to agree. Its five bits
     * cross to the register clock one by one, so a read during a change can mix
@@ -775,11 +790,25 @@ object Codegen {
     */
   val psijCodeReads: Int = 16
 
-  /** Chip clock cycles `psij_bring_up` waits after moving the reference delay
-    * and after closing the loop, in a testbench. C waits on its reads alone.
+  /** Chip clock cycles `psij_bring_up` waits after moving the reference delay,
+    * after stepping the reference divider's phase and after closing the loop,
+    * in a testbench. A phase step settles in about three periods of the
+    * divider's output (two to synchronize, one to swallow an RX clock pulse),
+    * about 50 RX clock periods; 64 cycles of a 500 MHz chip clock cover that
+    * and a detector update down to a 1 GHz RX clock. C waits on its reads
+    * alone: after a phase step, `Codegen.psijPhaseSettleReads` reads of
+    * `psijTrackerEarly`, thrown away, before the look's own.
     */
   val psijSettleCycles: Int = 16
+  val psijPhaseSettleCycles: Int = 64
   val psijLockCycles: Int = 256
+
+  /** Reads `psij_bring_up` throws away after each phase step, so that C, which
+    * does not wait, gives the step time to settle: about 70 RX clock periods
+    * with the detector's next update and its synchronizer, 35 ns at 4 GT/s.
+    * Eight register reads take longer than that on any path to the registers.
+    */
+  val psijPhaseSettleReads: Int = 8
 
   /** Words the RX must have handled after a datapath reset before transmission
     * starts.
@@ -1381,7 +1410,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("pllStateRailedLow", BigInt(Codegen.pllStateRailedLow)),
         ("pllStateRailedHigh", BigInt(Codegen.pllStateRailedHigh)),
         ("pllLockRetries", BigInt(Codegen.pllLockRetries)),
-        ("psijRestarts", BigInt(Codegen.psijRestarts)),
+        ("psijRefPhases", BigInt(Codegen.psijRefPhases)),
         ("psijCodeReads", BigInt(Codegen.psijCodeReads)),
         ("disableTxCtl", TxLaneCtlIO.off.litValue),
         ("txCtlDelayMask", Codegen.txCtlDelayMask),
@@ -1450,6 +1479,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("trainLocalStep", BigInt(Codegen.trainLocalStep)),
         ("trainVrefCodes", BigInt(Codegen.trainVrefCodes)),
         ("trainVrefStep", BigInt(Codegen.trainVrefStep)),
+        ("trainVrefTop", BigInt(Codegen.trainVrefTop)),
         ("screenClean", BigInt(Codegen.screenClean)),
         ("screenSlipped", BigInt(Codegen.screenSlipped)),
         ("screenMisstart", BigInt(Codegen.screenMisstart)),
@@ -1710,7 +1740,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     f.formatFn("wait_tx_gate", body.toString)
   }
 
-  /** Restarts every clock divider, global and per tile, in both directions.
+  /** Restarts every clock divider, global and per tile, in both directions, but
+    * for the PSIJ tracker's reference divider, which keeps its phase with the
+    * replica's.
     *
     * `txDividerRst` and `rxDividerRst` are separate registers so each direction
     * can be retimed alone; this resets both.
@@ -1746,6 +1778,25 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     f.formatFn("reset_dividers", body.toString)
   }
 
+  /** Writes rate table entry `rate` with the clocking fields `packed` and the
+    * entry's RX termination code as it was, by read-modify-write. The code is
+    * not clocking, and once `zq_apply` has set `rxTermFromRateTable` the UCIe
+    * controller terminates with it, so a clocking write that zeroed it would
+    * leave that rate unterminated.
+    */
+  private def formatWriteRateCfgKeepingTermCode(packed: String): String = {
+    val addr = s"${f.formatConstantRef("rateCfg")} + rate * " +
+      f.formatConstantRef("rateCfgWidth")
+    val mask = f.formatConstantRef("rateCfgRxTermCodeMask")
+    f.formatDeclare("v") +
+      f.formatReadReg("regDrv", "v", addr, declareVar = false) +
+      f.formatWriteReg(
+        "regDrv",
+        addr,
+        s"(v & $mask) | ($packed & ~$mask)"
+      )
+  }
+
   /** Fills one entry of the rate translation table.
     *
     * The table maps the rate link training negotiates to the analog controls
@@ -1763,7 +1814,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * UCIe main clock select, TX division, then the PLL8 and PLL12 enables
     * (`pll_en` bit 1 PLL8, bit 0 PLL12). The entry's phase fields, above them,
     * are left at zero; they apply only with `clkPhaseFromTable` (see
-    * `set_rate_cfg_with_phase`).
+    * `set_rate_cfg_with_phase`). The entry's RX termination code, which is not
+    * clocking, keeps what it held (`zq_apply` fills it).
     */
   def formatSetRateCfgFn(): String = {
     val body = new StringBuilder
@@ -1771,13 +1823,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       s"((main_sel << ${f.formatConstantRef("rateCfgMainClkSelLsb")}) | " +
         s"(tx_div << ${f.formatConstantRef("rateCfgTxClkDivLsb")}) | " +
         s"pll_en)"
-    body.append(
-      f.formatWriteReg(
-        "regDrv",
-        s"${f.formatConstantRef("rateCfg")} + rate * ${f.formatConstantRef("rateCfgWidth")}",
-        packed
-      )
-    )
+    body.append(formatWriteRateCfgKeepingTermCode(packed))
     f.formatFn(
       "set_rate_cfg",
       body.toString,
@@ -1802,7 +1848,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * of reset, the table moves only the rate and these three are ignored.
     *
     * Packed most significant first: coarse phase, delay taps, edge select, then
-    * the fields `set_rate_cfg` writes.
+    * the fields `set_rate_cfg` writes. The RX termination code above them keeps
+    * what it held, as in `set_rate_cfg`.
     */
   def formatSetRateCfgWithPhaseFn(): String = {
     val body = new StringBuilder
@@ -1813,13 +1860,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         s"(main_sel << ${f.formatConstantRef("rateCfgMainClkSelLsb")}) | " +
         s"(tx_div << ${f.formatConstantRef("rateCfgTxClkDivLsb")}) | " +
         s"pll_en)"
-    body.append(
-      f.formatWriteReg(
-        "regDrv",
-        s"${f.formatConstantRef("rateCfg")} + rate * ${f.formatConstantRef("rateCfgWidth")}",
-        packed
-      )
-    )
+    body.append(formatWriteRateCfgKeepingTermCode(packed))
     f.formatFn(
       "set_rate_cfg_with_phase",
       body.toString,
@@ -2839,42 +2880,6 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.toString
   }
 
-  /** Restarts the PSIJ tracker's reference divider with the RX clock running,
-    * through the raw reset override: its bit of `phyRstRawDivider` pulsed with
-    * the PHY's raw resets selected, then the select and that register put back
-    * as they were. The other raw resets apply while selected, so they must read
-    * as the link runs: released, their reset value.
-    */
-  private def formatPsijRestartRefDiv(): String = {
-    val bit = f.formatLong(1L << Codegen.psijRefDivRawBit)
-    val sb = new StringBuilder
-    sb.append(f.formatDeclare("sel0"))
-    sb.append(f.formatDeclare("div0"))
-    sb.append(
-      f.formatReadReg(
-        "regDrv",
-        "sel0",
-        f.formatConstantRef("rstRawSel"),
-        declareVar = false
-      )
-    )
-    sb.append(
-      f.formatReadReg(
-        "regDrv",
-        "div0",
-        f.formatConstantRef("phyRstRawDivider"),
-        declareVar = false
-      )
-    )
-    sb.append(formatWriteNamedReg("phyRstRawDivider", s"div0 & ~$bit"))
-    sb.append(formatWriteNamedReg("rstRawSel", s"sel0 | ${f.formatLong(1)}"))
-    sb.append(formatWriteNamedReg("phyRstRawDivider", s"div0 | $bit"))
-    sb.append(formatWriteNamedReg("phyRstRawDivider", s"div0 & ~$bit"))
-    sb.append(formatWriteNamedReg("rstRawSel", "sel0"))
-    sb.append(formatWriteNamedReg("phyRstRawDivider", "div0"))
-    f.formatBlock(sb.toString)
-  }
-
   /** Prints the PSIJ tracker's code as `psij_code <tag> <code>`, read until two
     * reads in a row agree (`Codegen.psijCodeReads` at most; `psij_code
     * unsettled <tag> <last read>` if none do). The code's bits cross to the
@@ -2907,26 +2912,28 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * RX clock running:
     *
     *   - Loop open, on `lane`'s `Dctrl` count, `Codegen.psijMidCode` taps.
+    *   - The reference divider on phase 0 and reset, for a known start.
     *   - `psijTrackerEarly` at 0 and 64 reference delay taps. If they agree,
-    *     neither edge of the replica's divided clock is in reach: restart the
-    *     reference divider and look again, up to `Codegen.psijRestarts` times.
+    *     neither edge of the replica's divided clock is in reach: step the
+    *     reference divider up one phase (half an RX clock period later) and
+    *     look again, through all `Codegen.psijRefPhases`.
     *   - Bisect for the tap where `early` flips. The sign is `early` at 0 taps:
     *     1 is the replica's falling edge.
     *   - With the loop still open, the reference delay on the first tap past
     *     the flip, the sign and `gain`; then the loop closed, and the code read
     *     until two reads agree.
     *
-    * Prints `psij_bring_up locked <restarts> <tap> <sign> <code>`, or
-    * `unsettled` for `locked` if no two code reads agreed. It prints
-    * `psij_bring_up FAIL ...` and leaves the loop open if `psijTrackerRst` is
-    * set or no edge came in reach; a link without the tracker reads `early` 0
+    * Prints `psij_bring_up locked <phase> <tap> <sign> <code>`, or `unsettled`
+    * for `locked` if no two code reads agreed. It prints `psij_bring_up FAIL
+    * ...` and leaves the loop open if `psijTrackerRst` is set or no phase
+    * brought an edge in reach; a link without the tracker reads `early` 0
     * throughout, so it ends there too.
     */
   def formatPsijBringUpFn(): String = {
     val zero = f.formatLong(0)
     val one = f.formatLong(1)
     val body = new StringBuilder
-    for (v <- Seq("held", "e0", "e64", "em", "a", "b", "mid", "tries", "found"))
+    for (v <- Seq("held", "e0", "e64", "em", "a", "b", "mid", "n", "found"))
       body.append(f.formatDeclare(v))
     for (v <- Seq("code", "ok")) body.append(f.formatDeclare(v))
     body.append(
@@ -2952,9 +2959,31 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         Seq("lane", f.formatLong(Codegen.psijMidCode.toLong))
       )
     )
-    run.append(f.formatAssign("tries", zero))
+    run.append(formatWriteNamedReg("psijTrackerRefDivSel", zero))
+    run.append(formatWriteNamedReg("psijTrackerRefDivRst", one))
+    run.append(formatWriteNamedReg("psijTrackerRefDivRst", zero))
     run.append(f.formatAssign("found", zero))
     val look = new StringBuilder
+    look.append(f.formatAssign("n", "k"))
+    look.append(
+      formatWriteNamedReg(
+        "psijTrackerRefDivSel",
+        s"n ^ (n >> ${f.formatLong(1)})"
+      )
+    )
+    look.append(f.formatWaitCycles(Codegen.psijPhaseSettleCycles))
+    look.append(
+      f.formatForLoop(
+        "r",
+        Codegen.psijPhaseSettleReads,
+        f.formatReadReg(
+          "regDrv",
+          "em",
+          f.formatConstantRef("psijTrackerEarly"),
+          declareVar = false
+        )
+      )
+    )
     look.append(formatPsijEarlyAt(zero, "e0"))
     look.append(formatPsijEarlyAt(f.formatLong(-1L), "e64"))
     look.append(
@@ -2963,19 +2992,12 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         f.formatAssign("found", one) + f.breakStmt()
       )
     )
-    look.append(
-      f.formatIfStmt(
-        s"k < ${Codegen.psijRestarts}",
-        formatPsijRestartRefDiv() + f.formatAssign("tries", s"tries + $one")
-      )
-    )
-    run.append(f.formatForLoop("k", Codegen.psijRestarts + 1, look.toString))
+    run.append(f.formatForLoop("k", Codegen.psijRefPhases, look.toString))
     run.append(
       f.formatIfStmt(
         s"found == $zero",
-        f.formatPrintValues(
-          "psij_bring_up FAIL: no replica edge in reach after restarts",
-          Seq("tries")
+        f.formatPrintStmt(
+          "psij_bring_up FAIL: no replica edge in reach at any reference phase"
         )
       )
     )
@@ -3000,7 +3022,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         "ok",
         f.formatPrintValues(
           "psij_bring_up locked",
-          Seq("tries", "b", "e0", "code")
+          Seq("n", "b", "e0", "code")
         )
       )
     )
@@ -3009,7 +3031,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         s"ok == $zero",
         f.formatPrintValues(
           "psij_bring_up unsettled",
-          Seq("tries", "b", "e0", "code")
+          Seq("n", "b", "e0", "code")
         )
       )
     )
@@ -4450,8 +4472,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       // per-rate table (`rx_term_at_rate`) sets their termination, unless
       // `ucieRxTermFromPhyTest` keeps these; out of reset it terminates every
       // rate, so the PhyTest steps below and the controller's run see the same
-      // termination. `VREF` doesn't follow that table: one that leaves the
-      // operating rate unterminated needs `set_rx_vref` to match.
+      // termination. `VREF` doesn't follow that table: at a rate it leaves
+      // unterminated the terminated code still slices inside the swing, low
+      // in it; `set_rx_vref` centres it.
       val rxLoopBody = new StringBuilder
       rxLoopBody.append(
         f.formatFnCall(
@@ -5583,16 +5606,19 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * termination code.
     *
     * PhyTest runs the lanes on these. The UCIe controller drives its enabled
-    * lanes at them too, but terminates a lane with every leg on unless
-    * `rxTermFromRateTable` is set: then it takes the rate table's code for the
-    * operating rate, which this fills at every rate. `ucieRxTermFromPhyTest`
-    * instead keeps PhyTest's `resOn`.
+    * lanes at them too, and terminates a lane with the rate table's code for
+    * the operating rate, which this fills at every rate and then selects by
+    * setting `rxTermFromRateTable` (out of reset the controller terminates with
+    * every leg on). `set_rate_cfg` and `set_rate_cfg_with_phase` keep an
+    * entry's code. `ucieRxTermFromPhyTest` instead keeps PhyTest's `resOn`.
+    *
+    * `VREF` stays where it is: the terminated code suits the calibrated
+    * termination as it does every leg.
     *
     * A driver that is off (every `ENP` and `ENN` bit clear) stays off, so
     * switch a lane on before applying the codes to it. `setup_ucie` and
-    * `setup_ucie_digital` drive every lane at full strength and termination,
-    * and `set_rate_cfg` writes a whole entry with a code of 0, so run this
-    * after them.
+    * `setup_ucie_digital` drive every lane at full strength and termination, so
+    * run this after them.
     */
   def formatZqApplyFn(): String = {
     val body = new StringBuilder
@@ -5664,6 +5690,8 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       )
     )
     body.append(f.formatForLoop("i", UcieClkRegs.rateCfgs, rate.toString))
+    // The controller takes the codes just written, not every leg
+    body.append(formatWriteNamedReg("rxTermFromRateTable", f.formatLong(1)))
     f.formatFn(
       "zq_apply",
       body.toString,
