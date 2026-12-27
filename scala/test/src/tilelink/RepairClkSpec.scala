@@ -161,7 +161,8 @@ class TwoDieTestHarness(
     psij: Boolean = false,
     sidebandParams: Option[SidebandParams] = None,
     splitChipClocks: Boolean = false,
-    writeBurst: Option[TwoDieWriteBurst] = None
+    writeBurst: Option[TwoDieWriteBurst] = None,
+    queueDepth: Option[Int] = None
 )(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
@@ -193,7 +194,10 @@ class TwoDieTestHarness(
           sim = sidebandParams.isEmpty,
           sidebandParams = sidebandParams.getOrElse(SidebandParams()),
           maxInflight = 1,
-          psijTrackerLane = Option.when(psij)(4)
+          psijTrackerLane = Option.when(psij)(4),
+          queueParams = queueDepth.fold(UcieTLParams().queueParams)(d =>
+            UcieTLParams().queueParams.copy(depth = d)
+          )
         ),
         Seq(AddressSet(0x0, 0xffffL)),
         TestHarness.beatBytes,
@@ -402,6 +406,39 @@ abstract class TwoDieTestDriver extends TestDriver {
     */
   def writeBurstA: Option[TwoDieWriteBurst] = None
 
+  /** Whether the PLL reference runs. Without it the pin is held low on both
+    * dies, as on a board whose reference is missing or with both PLLs dead:
+    * only the bypass pins clock the chips.
+    */
+  def refClockRunning: Boolean = true
+
+  /** Whether the board drives the three bypass clock pins (the main clock's,
+    * the PHY test clock's and the sideband clock's). Without them each pin is
+    * held low on both dies, and the PLLs are the only clocks.
+    */
+  def bypassClocksDriven: Boolean = true
+
+  /** Whether the sideband bypass pin runs on both dies. Held low, there is no
+    * sideband clock (the PLLs' sideband dividers aside), so the UCIe controller
+    * never leaves reset and nothing may touch its window.
+    */
+  def sidebandBypassRunning: Boolean = true
+
+  /** Half period of die B's PHY test clock bypass pin, in ps: die A's unless a
+    * board gives each chip its own generator.
+    */
+  def digitalBypassHalfPeriodPsB: Double = digitalBypassHalfPeriodPs
+
+  /** Every mainband queue's depth on both dies, or `UcieTLParams`' default. */
+  def queueDepth: Option[Int] = None
+
+  /** When each pin starts toggling on both dies, in ps from time zero, by pin:
+    * "bypass", "digital", "sideband" or "ref". Until then the pin is held low,
+    * as on a board whose generator starts late, so the domains it clocks keep
+    * their power-up state through the chip reset. Unlisted pins start at zero.
+    */
+  def clockStartPs: Map[String, Double] = Map.empty
+
   val tltRegA = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltMbA = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltRegB = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
@@ -428,12 +465,37 @@ abstract class TwoDieTestDriver extends TestDriver {
   /** Die B's version of a clock with half period `halfPs`: die A's, started
     * `dieBPhasePs` later.
     */
-  private def dieBClock(name: String, halfPs: Double): String =
-    s"""  initial begin
+  private def dieBClock(
+      name: String,
+      halfPs: String,
+      held: Boolean = false,
+      startPs: Double = 0.0
+  ): String =
+    if (held) s"  initial $name = 1'b0;"
+    else
+      s"""  initial begin
        |    $name = 1'b0;
-       |    #($dieBPhasePs);
+       |    #(${dieBPhasePs + startPs});
        |    forever #($halfPs) $name = ~$name;
        |  end""".stripMargin
+
+  /** Die A's clock: toggles every `halfPs`, from `startPs`, unless `held` low.
+    */
+  private def dieAClock(
+      name: String,
+      halfPs: String,
+      held: Boolean,
+      startPs: Double = 0.0
+  ): String =
+    if (held) s"// $name held low"
+    else if (startPs == 0.0) s"always #($halfPs) $name = ~$name;"
+    else s"initial begin #($startPs); forever #($halfPs) $name = ~$name; end"
+
+  private def startPs(pin: String): Double = clockStartPs.getOrElse(pin, 0.0)
+
+  /** Whether the sideband bypass pins run. */
+  private def sbClockRunning: Boolean =
+    bypassClocksDriven && sidebandBypassRunning
 
   private def busPorts(bus: String): String =
     s"""  output reg [63:0] ${bus}_req_bits_addr,
@@ -562,20 +624,68 @@ ${Codegen.indent(topItems)}
         )(h => s"${1e6 / (2 * h)} MHz")}.
   initial digitalClockB = 1'b0;
   always #${chipBHalfPeriodPs.getOrElse(1000.0)} digitalClockB = ~digitalClockB;
-  // Die A's analog bypass: the main clock it divides. 8 GHz unless the driver
+${
+          if (bypassClocksDriven)
+            s"""  // Die A's analog bypass: the main clock it divides. 8 GHz unless the driver
   // says otherwise.
-  always #${bypassHalfPeriodPs} ucieBypassClock = ~ucieBypassClock;
-  always #${digitalBypassHalfPeriodPs} ucieDigitalBypassClock = ~ucieDigitalBypassClock;
-  always #625 ucieSidebandBypassClock = ~ucieSidebandBypassClock;
-  always #${refHalfPeriodPs} ucieRefClock = ~ucieRefClock;
+  ${dieAClock(
+                "ucieBypassClock",
+                bypassHalfPeriodPs.toString,
+                false,
+                startPs("bypass")
+              )}"""
+          else "  // No bypass clocks: the three pins stay low on both dies."
+        }
+  // Each die's PHY test clock bypass pin, whose half period a stimulus may
+  // change while it runs, as the lab turns a generator's frequency.
+  real dig_half_ps_a = ${digitalBypassHalfPeriodPs};
+  real dig_half_ps_b = ${digitalBypassHalfPeriodPsB};
+  ${dieAClock(
+          "ucieDigitalBypassClock",
+          "dig_half_ps_a",
+          !bypassClocksDriven,
+          startPs("digital")
+        )}
+  ${dieAClock(
+          "ucieSidebandBypassClock",
+          "625.0",
+          !sbClockRunning,
+          startPs("sideband")
+        )}
+  ${dieAClock(
+          "ucieRefClock",
+          refHalfPeriodPs.toString,
+          !refClockRunning,
+          startPs("ref")
+        )}
   // Die B's clocks: the same, ${
           if (dieBPhasePs == 0.0) "in step with die A's"
           else s"$dieBPhasePs ps behind die A's"
         }.
-${dieBClock("ucieBypassClockB", bypassHalfPeriodPs)}
-${dieBClock("ucieDigitalBypassClockB", digitalBypassHalfPeriodPs)}
-${dieBClock("ucieSidebandBypassClockB", 625.0)}
-${dieBClock("ucieRefClockB", refHalfPeriodPs)}
+${dieBClock(
+          "ucieBypassClockB",
+          bypassHalfPeriodPs.toString,
+          !bypassClocksDriven,
+          startPs("bypass")
+        )}
+${dieBClock(
+          "ucieDigitalBypassClockB",
+          "dig_half_ps_b",
+          !bypassClocksDriven,
+          startPs("digital")
+        )}
+${dieBClock(
+          "ucieSidebandBypassClockB",
+          "625.0",
+          !sbClockRunning,
+          startPs("sideband")
+        )}
+${dieBClock(
+          "ucieRefClockB",
+          refHalfPeriodPs.toString,
+          !refClockRunning,
+          startPs("ref")
+        )}
 
 
   initial begin
@@ -818,7 +928,8 @@ class TwoDieSimTop[T <: TwoDieTestDriver](
           psij,
           sidebandParams,
           splitChipClocks = drv.chipBHalfPeriodPs.isDefined,
-          writeBurst = drv.writeBurstA
+          writeBurst = drv.writeBurstA,
+          queueDepth = drv.queueDepth
         )
       ).module
     )

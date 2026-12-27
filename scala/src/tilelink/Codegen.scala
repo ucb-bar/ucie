@@ -2529,8 +2529,47 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     f.formatBlock(wait.toString)
   }
 
+  /** Prints `phy_test_clock_slow <who> <PHY test meter> <divided meter>` if the
+    * PHY test clock is not at least about 3 % faster than the divided clock
+    * `meter` names (bring-up guide 1.3): PhyTest then loses words, which read
+    * as bit errors. A sending die's lost words show only in its own
+    * `txTestFifoUnderflow`, which the partner's report can't see, so each die
+    * checks its own clock before a run. Both meters are in the clock register
+    * block, which always answers. A stopped divided clock passes here; the wait
+    * that follows reports it.
+    */
+  private def formatPhyTestClockCheck(who: String, meter: String): String = {
+    val sb = new StringBuilder
+    sb.append(f.formatDeclare("ck_pt"))
+    sb.append(f.formatDeclare("ck_div"))
+    sb.append(
+      f.formatReadReg(
+        "regDrv",
+        "ck_pt",
+        f.formatConstantRef("clkMeterPhyTest"),
+        declareVar = false
+      )
+    )
+    sb.append(
+      f.formatReadReg(
+        "regDrv",
+        "ck_div",
+        f.formatConstantRef(meter),
+        declareVar = false
+      )
+    )
+    sb.append(
+      f.formatIfStmt(
+        s"ck_pt * ${f.formatLong(32)} <= ck_div * ${f.formatLong(33)}",
+        f.formatPrintValues(s"phy_test_clock_slow $who", Seq("ck_pt", "ck_div"))
+      )
+    )
+    f.formatBlock(sb.toString)
+  }
+
   def formatRunLfsrFn(): String = {
     val body = new StringBuilder
+    body.append(formatPhyTestClockCheck("run_lfsr", "clkMeterTxDiv"))
     // The target and modes before `reset_fsms`, whose datapath reset a target
     // change needs.
     body.append(
@@ -2583,6 +2622,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     */
   def formatRxArmLfsrFn(): String = {
     val body = new StringBuilder
+    body.append(formatPhyTestClockCheck("rx_arm_lfsr", "clkMeterRxDiv"))
     body.append(
       formatWriteNamedReg(
         "testTarget",
@@ -2613,6 +2653,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     */
   def formatTxSendLfsrFn(): String = {
     val body = new StringBuilder
+    body.append(formatPhyTestClockCheck("tx_send_lfsr", "clkMeterTxDiv"))
     body.append(
       formatWriteNamedReg(
         "testTarget",
@@ -2809,6 +2850,39 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     f.formatFn(
       "rx_report_errors",
       body.toString,
+      args = Seq(Arg("tag", Datatype.Long))
+    )
+  }
+
+  /** The sending die's counterpart of `rx_report_errors`: one `tx_report <tag>
+    * <packets sent> <TX underflow>` line. The underflow flag is sticky since
+    * this die's last TX datapath reset (`reset_fsms`, `reset_datapath`); a 1
+    * means a run's queue ran dry mid-run, and its partner scored idle words
+    * instead, which its own report can't tell from bit errors.
+    */
+  def formatTxReportFn(): String = {
+    val body = new StringBuilder
+    for (v <- Seq("sent", "unf")) body.append(f.formatDeclare(v))
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "sent",
+        f.formatConstantRef("txPacketsSent"),
+        declareVar = false
+      )
+    )
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "unf",
+        f.formatConstantRef("txTestFifoUnderflow"),
+        declareVar = false
+      )
+    )
+    body.append(f.formatPrintValues("tx_report", Seq("tag", "sent", "unf")))
+    f.formatFn(
+      "tx_report",
+      f.formatBlock(body.toString),
       args = Seq(Arg("tag", Datatype.Long))
     )
   }
@@ -3156,6 +3230,18 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     */
   def formatGateCheckTxSendFn(): String = {
     val body = new StringBuilder
+    // The TX underflow flag before the run, so a run that sets it can be told
+    // from one an earlier run left set.
+    body.append(f.formatDeclare("unf0"))
+    body.append(formatPhyTestClockCheck("gate_check_tx_send", "clkMeterTxDiv"))
+    body.append(
+      f.formatReadReg(
+        "regDrv",
+        "unf0",
+        f.formatConstantRef("txTestFifoUnderflow"),
+        declareVar = false
+      )
+    )
     body.append(
       formatWriteNamedReg(
         "testTarget",
@@ -3230,6 +3316,24 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         f.formatIfStmt(
           s"st != ${f.formatConstantRef("txTestStateDone")}",
           f.formatPrintStmt("gate_check_tx_send: the TX never finished")
+        )
+      )
+      // A queue that ran dry split a burst, which the partner's report can't
+      // see.
+      done.append(
+        f.formatReadReg(
+          "regDrv",
+          "st",
+          f.formatConstantRef("txTestFifoUnderflow"),
+          declareVar = false
+        )
+      )
+      done.append(
+        f.formatIfStmt(
+          s"st != ${f.formatLong(0)} && unf0 == ${f.formatLong(0)}",
+          f.formatPrintStmt(
+            "gate_check_tx_send: the TX queue ran dry mid-run (PHY test clock too slow, or txQueueLimit too low)"
+          )
         )
       )
     }
@@ -4622,12 +4726,13 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
 
     // The dividers reset with both clocks gated, so every lane, clock lanes
     // included, restarts on the same edge. The global delay stays where the
-    // caller trained it.
+    // caller trained it. The clocks stay gated until the controller has the
+    // lanes: the lane drivers turn on below, and off again as the controller
+    // takes them, and with the TX clock running either would cut the
+    // forwarded clock mid-pulse, a runt into the partner's RX dividers.
     body.append(f.formatFnCall("set_clk_en", args = Seq(f.formatLong(0))))
     body.append(f.formatFnCall("set_rx_clk_en", args = Seq(f.formatLong(0))))
     body.append(f.formatFnCall("reset_dividers"))
-    body.append(f.formatFnCall("set_clk_en", args = Seq(f.formatLong(1))))
-    body.append(f.formatFnCall("set_rx_clk_en", args = Seq(f.formatLong(1))))
 
     {
       // Phy.scala's lane order: numLanes data lanes, valid, track, then the
@@ -4720,6 +4825,11 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     )
     // Then empty the mainband queues of whatever PhyTest left in them.
     body.append(f.formatFnCall("reset_datapath"))
+
+    // The controller holds its lanes low or tri-stated in reset, so the
+    // clocks start with no forwarded clock edge on the bumps.
+    body.append(f.formatFnCall("set_clk_en", args = Seq(f.formatLong(1))))
+    body.append(f.formatFnCall("set_rx_clk_en", args = Seq(f.formatLong(1))))
 
     // The controller stays in reset (`ucieControllerRst`) until everything
     // below is written, then starts from reset on its own lanes. Its
@@ -6257,6 +6367,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatRxWaitPacketsFn())
     sb.append(formatRxWaitRunFn())
     sb.append(formatRxReportErrorsFn())
+    sb.append(formatTxReportFn())
     sb.append(formatScreenClassFn())
     sb.append(formatReportTrackFn())
     sb.append(formatPsijReadCodeFn())
@@ -6398,6 +6509,7 @@ object GenUcieHeader {
     sb.append(cg.formatRxWaitPacketsFn())
     sb.append(cg.formatRxWaitRunFn())
     sb.append(cg.formatRxReportErrorsFn())
+    sb.append(cg.formatTxReportFn())
     sb.append(cg.formatScreenClassFn())
     sb.append(cg.formatReportTrackFn())
     // The PSIJ tracker's bring-up (after `set_rx_delay`, which it calls)

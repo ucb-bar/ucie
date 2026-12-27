@@ -189,12 +189,20 @@ If the next data word isn't queued in time, `TxClkGater` sends an idle word inst
 forwarded clock running, the run gets an extra idle word, and the RX still takes a word every packet
 clock, faster than PhyTest drains it. With the clock gated, the burst splits in two, each part with
 its own postamble. A looped-back link then shows both flags = 1, with both packet clocks metering the
-same. Between two dies, the RX flag sets on the die with the slower PHY test clock, whichever die
-sends.
+same. Between two dies, the flags set on the die with the slower PHY test clock, whichever die
+sends: its RX flag while the partner's forwarded clock runs, and its TX flag when it sends. When
+that die sends, the receiving die's report shows neither: its RX scores the idle words as bit
+errors, about half of every lane, with its own flag 0. So read both dies' flags (`tx_report` on
+the sender). `rx_arm_lfsr`, `tx_send_lfsr`, `run_lfsr` and `gate_check_tx_send` also compare the
+clock meters first and print `phy_test_clock_slow` when this die's PHY test clock is not about 3 %
+faster than the packet clock.
 
-Equal nominal rates are safe only when both clocks come from one source. With two unlocked
-generators at ~100 ppm, a 32-entry queue drifts into underflow or overflow in under a millisecond
-(inference). At 32 GT/s the packet clock is 1 GHz, so a 1 GHz PHY test clock has no margin.
+Equal nominal rates are safe only when both clocks come from one source. The meters can't tell
+the sources apart, so the helpers print `phy_test_clock_slow` at equal rates either way; when both
+clocks come from one source, that message is expected and the run is valid. In simulation, a PHY
+test clock 1000 ppm under the packet clock ran its TX queue dry within 3 µs and overflowed a
+16-entry RX queue within 15 µs; the times scale with 1/ppm (about 30 and 150 µs at 100 ppm). At
+32 GT/s the packet clock is 1 GHz, so a 1 GHz PHY test clock has no margin.
 
 PHY test clock choices from the PLLs:
 
@@ -832,6 +840,10 @@ use_internal_clk(base, 0, 4);  // PHY test: PLL8 /8 = 1 GHz. Turns on PLL8 (and 
 Write each PLL's loop settings (`UCIE_PLL8_*`, `UCIE_PLL12_*`) before enabling it, or in the same
 apply. Keep a PLL enabled while the PHY test or sideband clock divides it (section 1.4).
 
+The UCIe controller's sideband domain resets asynchronously, with `ucieRst`, so it asks for 4 GT/s
+from chip reset even while the sideband clock is stopped (`sidebandBypassClk` undriven, before
+Option B starts a PLL), and the first apply latches that rate (limitation 24).
+
 The PLL cells have no lock output, so the tile ties lock high. The
 `pllLock` ungate source then opens the gate when the apply's dwell ends, while the loop is still
 settling, starting from `UCIE_PLL*_CODE_INIT`: about 10 µs for PLL8 and 5 to 55 µs for PLL12 in
@@ -1050,6 +1062,10 @@ The wait loop is the testbench's `wait_for_packets` in C. It is not in the gener
 
 R's `rxLfsrSeed_l` must equal T's `txLfsrSeed_l`, and R's `rxValid` must equal T's `txValid`. Don't
 call `run_lfsr` on both dies. Each call resets its own TX and RX, and the two calls race.
+
+Read T's `UCIE_TX_TEST_FIFO_UNDERFLOW` as well as R's `UCIE_RX_TEST_FIFO_OVERFLOW`. If T's PHY test
+clock is slower than its packet clock, T's queue runs dry mid-run and R scores the idle words it
+gets instead as bit errors, about half of every lane, with R's own flag 0.
 
 **A clean run:** `UCIE_TX_PACKETS_SENT` = `UCIE_RX_PACKETS_RECEIVED` = N. Nominal errors are 0 on
 lanes 0 to 17 (data, valid, track). Both FIFO flags are 0.
@@ -1344,14 +1360,16 @@ procedure. `ControllerResetClockingSpec` runs this at the reset clocking with th
 16 GT/s, 34 taps, edge select 1.
 
 In order, it:
-1. Writes `ucieRst` = 0. With both clocks gated, runs `reset_dividers`, then ungates the clocks.
-   The global delay stays where you set it.
+1. Writes `ucieRst` = 0. With both clocks gated, runs `reset_dividers`, and leaves the clocks
+   gated until item 4. The global delay stays where you set it.
 2. Turns on every TX lane's driver segments (`UCIE_ENABLE_TX_CTL`, keeping each lane's `Dctrl`),
    and terminates every RX lane, the clock lanes too, with `set_rx_termination`, which moves
    `VREF` to `UCIE_RX_VREF_TERMINATED`.
 3. Sets `UCIE_TX_CLK_POSTAMBLE` to three packets (step 11).
 4. Writes `controllerSel` = UCIe (this also gives the controller the sideband bumps), runs
-   `reset_datapath`, bypasses MBINIT.REPAIRCLK (`UCIE_REPAIR_CLK_BYPASS` = 1; section 8.5 has why,
+   `reset_datapath`, then ungates both clocks: the controller holds its lanes low or tri-stated in
+   reset, so the drivers switching in items 2 and 4 cut no forwarded clock pulse into the
+   partner's RX dividers. It bypasses MBINIT.REPAIRCLK (`UCIE_REPAIR_CLK_BYPASS` = 1; section 8.5 has why,
    and the clock-lane check to run before this instead), allows the most training retries
    (`UCIE_RETRY_TRAINING_AMT` = `0x3FF`), and writes `UCIE_CONTROLLER_RST` = 0. The controller
    starts from reset on lanes it now owns.
@@ -1446,7 +1464,10 @@ out three times (its timers scaled down, as only the 8 ms residency is a registe
 
 To line the RX words up with the partner's TX as well (section 8.4), which the controller doesn't
 need, do it by hand from software that reaches both dies, one direction at a time:
-1. On both dies: items 1 and 2 above, at the trained delay, then `align_rx_words_setup`.
+1. On both dies: items 1 and 2 above, at the trained delay, then both clocks on (`set_clk_en(1)`,
+   `set_rx_clk_en(1)`), then `align_rx_words_setup`. The hand-over in 3 then switches the lane
+   drivers with the clocks running, which item 4 alone avoids; the controller's lane checks in
+   training follow it.
 2. For each direction in turn, with receiving die R and transmitting die T: on R
    `rx_arm_lfsr(UCIE_ALIGN_RX_PACKETS)`, then on T `tx_send_lfsr` with the same count, then on R
    `rx_wait_packets` and `align_rx_words_apply`. Each RX is reset only while neither die sends.
@@ -1734,7 +1755,7 @@ only the count of ones in `Dctrl` matters (step 9, per-lane trims).
 | `set_ungate_src`, `release_clk_gate`, `set_rate_cfg(rate, main_sel, tx_div, pll_en)`, `set_rate_cfg_with_phase(..., tx_phase, delay_taps, edge_sel)`, `set_freq_sel_auto`, `set_clk_manual` | Clock-register fields | Neither masks its arguments. The phase applies only with `UCIE_CLK_PHASE_FROM_TABLE` (section 1.4). |
 | `setup_ucie` | Section 4, step 4 | Leaves `clkEn` = `rxClkEn` = 1, both observation muxes on select 0, the TX debug lane's driver off, and the global delay as it was. |
 | `seed_lfsrs` | Every lane's own default seed, TX and RX | |
-| `run_lfsr(n)` | Target and modes, `reset_fsms`, a settle wait (up to 4096 reads), a finite LFSR run, a packet wait that ends when the count stops climbing | Prints if short. Correct only for TX looped to RX. |
+| `run_lfsr(n)` | Target and modes, `reset_fsms`, a settle wait (up to 4096 reads), a finite LFSR run, a packet wait that ends when the count stops climbing | Prints if short. Correct only for TX looped to RX. Prints `phy_test_clock_slow` first if the PHY test clock is not about 3 % faster than the TX divided clock (section 1.3). |
 | `align_rx_words` | `align_rx_words_setup`, `run_lfsr(UCIE_ALIGN_RX_PACKETS)`, `align_rx_words_apply` (section 8.4) | Loopback only. Leaves PhyTest owning the mainband. |
 | `align_rx_words_setup`, `align_rx_words_apply` | PhyTest on the mainband with the default clock and valid waveforms, every `rxUiDelay_l` = 0, the LFSRs seeded; then every `rxUiDelay_l` from `UCIE_RX_FRAME_OFFSET` | Between two dies, around each direction's run (step 12, "Two dies"). `align_rx_words_apply` prints if the RX framed nothing. |
 | `set_strobe_in_active(words)` | `ucieRst` = 0; the controller's TX postamble in ACTIVE (`remote_rx_postamble_words` = `words`); Rx Clock Mode Support 00b and Select 0, so this die asks its partner for strobe mode | An option for two dies of this design, both calling it before `setup_ucie_digital*` with `UCIE_STROBE_POSTAMBLE_WORDS` (section 8.3). Out of reset neither runs it. |
@@ -2017,15 +2038,29 @@ their pins are checked with the rest.
     For such traffic keep each die's chip clock above line rate / 32 by more than the clocks'
     tolerance (`UCIE_CLK_METER_RX_DIV` well below `UCIE_CLK_METER_WINDOW_CYCLES`, section 5), or
     run both dies' chip clocks from one reference at the same rate, which leaves only the backlog
-    bursts above 16 GT/s. 16 GT/s at 500 MHz needs the second. A lost frame
+    bursts above 16 GT/s. 16 GT/s at 500 MHz needs the second, which the meter can't confirm: one
+    count is about 0.1 %. A lost frame
     breaks the TileLink state, so the controller reports it as Uncorrectable Error Status bit 2,
     delivers no frame after it, and takes the link down until its reset (`UCIE_CONTROLLER_RST`).
     Requests whose frames were lost never complete, so the clean way back is a chip reset on both
     dies. In simulation an assertion fires. PhyTest is unaffected. There is no matching TX flag: the
     controller queues only real words, so an empty TX queue between them is normal and can't be told
     from a lost word. (PhyTest's TX flag works because each PhyTest word says whether more of its
-    run follows.) The TileLink path's RX queue drains on the chip clock, so it overflows above
-    16 GT/s at a 500 MHz chip clock. `UCIE_TL_RX_FIFO_OVERFLOW` flags it.
+    run follows.) PhyTest's TileLink path (`mainbandMode` = `tl`) is different: its RX queue takes
+    every word the RX hands over, idle ones included, and drains on the chip clock, so it loses
+    words whenever the RX divided clock runs faster than this die's chip clock, by any amount, with
+    or without traffic. `UCIE_TL_RX_FIFO_OVERFLOW` reports it: it arms once `tl` is seen selected
+    after the datapath reset, sets on the first word the queue refuses, and clears with the RX
+    datapath reset. A word lost inside a frame breaks the TileLink state (item 23), so prevent it
+    too: before selecting `tl`, read `UCIE_CLK_METER_RX_DIV` on both dies with the partner's
+    forwarded clock running at the rate, and use `tl` only if it reads at least 4 below
+    `UCIE_CLK_METER_WINDOW_CYCLES` (0.4 %, past the meter's resolution and the clocks'
+    tolerance). At a 500 MHz chip clock that is 8 GT/s and below. 16 GT/s needs a faster chip
+    clock, or this die's chip clock and the partner's main clock from one reference, which the
+    meter can't confirm. In simulation at 16 GT/s with a chip clock 0.5 % slow, the queue refused
+    18 words in 10 µs and a TileLink read then never completed; 0.05 % slow, it refused its first
+    word 33 µs after the select while the meter read 1024, the same as equal clocks (one count is
+    about 0.1 %).
 15. **The behavioral models** (`scala/resources/vsrc`) don't model analog behavior, wake-up after a
     clock restart, or lock loss. One exception: the main clock's duty-cycle corrector in
     `main_clk_sel_core.v` (PLL sources at ÷1) models its duty correction, its start-up settling
@@ -2082,6 +2117,12 @@ their pins are checked with the rest.
     the frames in flight while the link returns to ACTIVE by itself (only the correctable error
     log shows it). Either can leave a requester hung or the credits short. After any retrain,
     error log entry or LinkError seen during traffic, reset the controllers on both dies.
+24. **The UCIe controller's sideband domain resets asynchronously.** It takes `ucieRst` (and
+    `UCIE_CONTROLLER_RST`) at once, clock or no clock, so it asks for 4 GT/s from chip reset even
+    with `sidebandBypassClk` undriven, before software starts its clock from a PLL. Releasing the
+    reset still waits for that clock, as any reset does. The rate table's applies choose which
+    clock gates to shut from the entry for the rate they move to, so an entry left at reset for a
+    rate training never asks for shuts nothing.
 
 ---
 
@@ -2401,6 +2442,16 @@ die-to-die offset. Check the clock lanes from the host instead, under PhyTest, b
 `UCIE_REPAIR_CLK_BYPASS` = 0 and each die's `UCIE_REPAIR_CLK_PHASE` from that check, both written
 before `UCIE_CONTROLLER_RST` = 0 (step 12, "Two dies").
 
+The controller's switch back onto the forwarded clock, as REPAIRCLK ends, moves the RX clock mux
+with this die's TX clock and the RX dividers running (the switch onto the TX clock gates them;
+the way back does not). In simulation off 8 GHz it cut a 50 to 65 ps pulse into both dies' RX
+dividers, before MBINIT.REPAIRVAL. A divider that counts it differently from the others fails its
+lane in the checks that follow, and the link comes up narrower or not at all. The `repairclk_*`
+helpers switch through the RX gate after the mux, with the TX gate shut too, and no pulse reached
+the RX dividers there, with the partner's forwarded clock running. So prefer the check under
+PhyTest. `UCIE_REPAIR_CLK_BYPASS` returns to 0 with every UCIe reset, so a hand-written hand-over
+that should bypass REPAIRCLK writes it every time.
+
 **The check under PhyTest.** One die's part, generated in C and SystemVerilog:
 
 | Helper | Does |
@@ -2536,11 +2587,12 @@ software over the sideband) sequences them; `BringupMeasurementSpec` does that f
 
 | Helper | Does |
 |---|---|
-| `rx_arm_lfsr(base, packets)` | The receiving die's half of an LFSR run: mainband target, `packets` to score (0: until stopped), RX datapath and FSM reset, then waits until the RX hands over words. |
-| `tx_send_lfsr(base, packets)` | The sending die's half: `packets` of each lane's LFSR (0: until `UCIE_TX_FSM_RST`). Arm the receiver first. |
+| `rx_arm_lfsr(base, packets)` | The receiving die's half of an LFSR run: mainband target, `packets` to score (0: until stopped), RX datapath and FSM reset, then waits until the RX hands over words. First prints `phy_test_clock_slow rx_arm_lfsr <PHY test meter> <RX divided meter>` if this die's PHY test clock is not about 3 % faster than its RX divided clock (section 1.3). |
+| `tx_send_lfsr(base, packets)` | The sending die's half: `packets` of each lane's LFSR (0: until `UCIE_TX_FSM_RST`). Arm the receiver first. First prints `phy_test_clock_slow tx_send_lfsr <PHY test meter> <TX divided meter>` the same way: a sending die's starved queue shows only in its own `UCIE_TX_TEST_FIFO_UNDERFLOW`, while the partner's report shows bit errors with its RX overflow 0. |
 | `rx_wait_packets(base, packets)` | Waits, bounded, while the received count climbs. Gives up after 1024 reads (about 14 us), which cuts a run longer than that short. |
 | `rx_wait_run(base, packets)` | The same for a run of any length: the 1024 reads bound only the wait for the first packet. |
 | `rx_report_errors(base, tag)` | Under `UCIE_RX_PAUSE_COUNTERS`: one `rx_report <tag> <packets> <RX overflow>` line, then `rx_lane <tag> <lane> <nominal> <early> <late>` per lane. |
+| `tx_report(base, tag)` | The sending die's counterpart of `rx_report_errors`: `tx_report <tag> <packets sent> <TX underflow>`. The flag is sticky since this die's last TX datapath reset (`reset_fsms`, `reset_datapath`), so a 1 there with a clean flag before means a run's queue ran dry. |
 | `report_track(base, tag)` | `track <tag> <ones> <zeros> <ones on even UIs>` under `UCIE_TRACK_CNT_HOLD`, then clears the counters. |
 | `repairclk_report(base, tag)` | The clock-lane check's capture: `repairclk <tag> <words>`, then `repairclk_lane <tag> <lane> <run>` for track and the P clock lane (section 8.5). |
 | `psij_bring_up(base, lane, gain)` | The PSIJ tracker's bring-up on RX lane `lane`, steps 1 to 4 of PSIJ tracking (below), closing the loop at `gain`: `psij_bring_up locked <restarts> <reference tap> <sign> <code>`, or `unsettled` for `locked` if no two code reads agreed. On a `psij_bring_up FAIL` line the loop stays open. |
@@ -2551,7 +2603,7 @@ software over the sideband) sequences them; `BringupMeasurementSpec` does that f
 | `phase_sweep_code(i, segments, div)` | The coarse code of the `i`-th segment a stitched sweep visits: even codes first, then odd. No register access, no `base`. |
 | `set_fwd_clk_phase(base, edge_sel, coarse, taps)` | Step 11's candidate: both clocks gated, `clkGateEdgeSel`, `txClkPhase`, `clkPhaseSel`, one apply, `reset_dividers`, clocks back on, as the hand-over leaves them. Each call makes the TX gate's pulse choice afresh. |
 | `gate_check_rx_arm(base, packets)` | The receiving die's half of a gated-clock check: burst mode on, then `rx_arm_lfsr`. Arm while the partner's clock runs. |
-| `gate_check_tx_send(base, packets, gating)` | The sending die's half: `packets` LFSR packets in bursts of 2 with 4 idle packets between, no preamble, three packets of postamble; `gating` 1 parks low between bursts (training), 2 parks high and low in turn (ACTIVE in strobe mode), 0 keeps the clock running. Parks the clock before the first burst, then waits for the TX to finish. |
+| `gate_check_tx_send(base, packets, gating)` | The sending die's half: `packets` LFSR packets in bursts of 2 with 4 idle packets between, no preamble, three packets of postamble; `gating` 1 parks low between bursts (training), 2 parks high and low in turn (ACTIVE in strobe mode), 0 keeps the clock running. Parks the clock before the first burst, then waits for the TX to finish. Checks the PHY test clock first, as `tx_send_lfsr` does, and prints if its queue ran dry during the run. |
 | `gate_check_report(base, tag, packets)` | `gate_check <tag> <whole> <packets> <lanes with errors> <RX overflow>` over the data lanes, valid and track, then burst mode off. `whole` is 1 when every burst arrived whole. Call after the partner's `gate_check_tx_send` returns. |
 | `gate_check_tx_done(base)` | The sending die's clock running again, bursts off. |
 | `gate_check(base, tag, packets, gating)` | All four on one die, its TX looped to its own RX. |

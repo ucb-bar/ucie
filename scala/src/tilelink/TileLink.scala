@@ -367,7 +367,12 @@ class UcieTL(
     phyTestClockNode.out(0)._1.clock := phy.io.clkRst.phyTestClk
     phyTestClockNode.out(0)._1.reset := phy.io.clkRst.phyTestRst.asAsyncReset
     sidebandClockNode.out(0)._1.clock := phy.io.clkRst.sbClk
-    sidebandClockNode.out(0)._1.reset := phy.io.clkRst.sbRst
+    // Asynchronous, as the PHY test domain's: the controller's flops take the
+    // UCIe reset before the sideband clock runs, so what it drives out of its
+    // domain (the rate it asks the clock register block for) never starts
+    // from a power-up value.
+    val sbRst = phy.io.clkRst.sbRst.asAsyncReset
+    sidebandClockNode.out(0)._1.reset := sbRst
     phy.io.regs <> regs.module.io.phy
 
     // TEST HARNESS
@@ -522,8 +527,13 @@ class UcieTL(
 
     // Each select starts at a PhyTest clock flop, as a glitch of the selMbTl
     // decode could reach a divided clock. Both take one, so they stay in step.
+    // Asynchronous reset, so both read 0 from reset, before the PHY test clock
+    // runs.
     def regClockFlop(sel: Bool): Bool =
-      withClockAndReset(phy.io.clkRst.phyTestClk, phy.io.clkRst.phyTestRst) {
+      withClockAndReset(
+        phy.io.clkRst.phyTestClk,
+        phy.io.clkRst.phyTestRst.asAsyncReset
+      ) {
         RegNext(sel, false.B)
       }
     val selUcieFlop = regClockFlop(selUcie)
@@ -531,31 +541,32 @@ class UcieTL(
     // The controller select and mainband mode change only during configuration
     // but qualify words in the divided-clock domains. A level synchroniser is
     // the whole crossing, and it is required, as a select decides a 32 UI word.
+    // Reset asynchronously, as the flops above.
     val txSelUcie =
       withClockAndReset(
         phy.io.clkRst.txDivClk,
-        phy.io.clkRst.txDatapathRstSync
+        phy.io.clkRst.txDatapathRstSync.asAsyncReset
       ) {
         Sync3(selUcieFlop)
       }
     val txSelMbTl =
       withClockAndReset(
         phy.io.clkRst.txDivClk,
-        phy.io.clkRst.txDatapathRstSync
+        phy.io.clkRst.txDatapathRstSync.asAsyncReset
       ) {
         Sync3(selMbTlFlop)
       }
     val rxSelUcie =
       withClockAndReset(
         phy.io.clkRst.rxDivClk,
-        phy.io.clkRst.rxDatapathRstSync
+        phy.io.clkRst.rxDatapathRstSync.asAsyncReset
       ) {
         Sync3(selUcieFlop)
       }
     val rxSelMbTl =
       withClockAndReset(
         phy.io.clkRst.rxDivClk,
-        phy.io.clkRst.rxDatapathRstSync
+        phy.io.clkRst.rxDatapathRstSync.asAsyncReset
       ) {
         Sync3(selMbTlFlop)
       }
@@ -610,13 +621,13 @@ class UcieTL(
     clkRegs.module.io.rxClkFromTxQReq := signals.io.rxClkFromTxQReq
     clkRegs.module.io.rxClkFromTxQAllowed := selUcieFlop
     signals.io.rxClkFromTxQAck :=
-      withClockAndReset(phy.io.clkRst.sbClk, phy.io.clkRst.sbRst) {
+      withClockAndReset(phy.io.clkRst.sbClk, sbRst) {
         Sync3(clkRegs.module.io.rxClkFromTxQAck)
       }
     // The clock register block reports lock and ungated status in place of a
     // PHY. Lock drops the cycle the requested rate changes, as the old rate's
     // answer is still crossing, and counts only after `lockHoldCycles` held.
-    withClockAndReset(phy.io.clkRst.sbClk, phy.io.clkRst.sbRst) {
+    withClockAndReset(phy.io.clkRst.sbClk, sbRst) {
       val lockHoldCycles = 4
       val ready = Sync3(clkRegs.module.io.clksReady)
       // From a flop; ready, the rate match and the hold keep a torn word out.
@@ -654,7 +665,8 @@ class UcieTL(
     signals.io.phyRx := phyRxForDigital
     digiToPhyRx.bits := signals.io.mbRx
     signals.io.rxClock := phy.io.clkRst.rxDivClk
-    signals.io.rxReset := phy.io.clkRst.rxDatapathRstSync
+    // Asynchronous, so the clock-lane detectors reset with no RX divided clock
+    signals.io.rxReset := phy.io.clkRst.rxDatapathRstSync.asAsyncReset
     // One word per rxDivClk edge, as the PHY delivers. It has no valid of its
     // own, and a parked clock produces no edges.
     digiToPhyRx.valid := rxSelUcie
@@ -887,19 +899,24 @@ class UcieTL(
       rxTlFifo.io.deq_reset := childReset
       // The PHY can't be held off, so a full queue loses a word. That
       // happens when the RX divided clock outruns the chip clock (above
-      // 16 GT/s at 500 MHz). Armed as the controller's flag is: by a datapath
-      // reset with `tl` selected, and once the queue is first ready.
+      // 16 GT/s at 500 MHz). Armed once `tl` has been seen selected since the
+      // datapath reset (the select's synchronizer reads 0 for its first edges
+      // after that reset) and the queue first ready; a deselect disarms it
+      // until the next datapath reset.
       regs.module.io.tlRxFifoOverflow := withClockAndReset(
         phy.io.clkRst.rxDivClk,
         phy.io.clkRst.rxDatapathRstSync.asAsyncReset
       ) {
-        val selectedSinceReset = RegInit(true.B)
-        when(!rxSelMbTl) { selectedSinceReset := false.B }
+        val selected = RegInit(false.B)
+        val deselected = RegInit(false.B)
+        when(rxSelMbTl) { selected := true.B }
+        when(selected && !rxSelMbTl) { deselected := true.B }
         val primed = RegInit(false.B)
         when(rxTlFifo.io.enq.ready) { primed := true.B }
         val flag = RegInit(false.B)
         when(
-          rxSelMbTl && selectedSinceReset && primed && !rxTlFifo.io.enq.ready
+          rxSelMbTl && selected && !deselected && primed &&
+            !rxTlFifo.io.enq.ready
         ) {
           flag := true.B
         }
@@ -946,7 +963,7 @@ class UcieTL(
       rxAQ.io.enq.valid := ucieDigital.io.chipFacingIo.mainbandRx.valid &&
         rxSelUcie && !rxAQOverflow
       ucieDigital.io.chipFacingIo.rxOverflow :=
-        withClockAndReset(phy.io.clkRst.sbClk, phy.io.clkRst.sbRst) {
+        withClockAndReset(phy.io.clkRst.sbClk, sbRst) {
           Sync3(rxAQOverflow)
         }
       rxAQ.io.enq_clock := digitalClkRst.rxDivClk

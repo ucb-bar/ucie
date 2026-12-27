@@ -196,8 +196,119 @@ case class TwoDieBringup(
     // the link must come back once both controllers restart. The bench lets
     // the simulation run past that assertion, and no other, from the start
     // of the stream to the restart.
-    expectRxOverflowB: Boolean = false
+    expectRxOverflowB: Boolean = false,
+    // The PLL reference held low on both dies, as on a board without one.
+    // Every other field's clocking comes from the bypass pins with both PLLs
+    // off, so none of it needs the reference; the bench also fails if either
+    // die ever turns a PLL on.
+    refClkStopped: Boolean = false,
+    // No clock on any of the three bypass pins of either die (main, PHY test,
+    // sideband): the PLLs are the only clocks, and until software moves the
+    // PHY test and sideband clocks onto one, neither register window answers.
+    noBypassClocks: Boolean = false,
+    // Both dies' PLL8 gives no clock, as on a part whose oscillator never
+    // starts: the model's start-up bias (`DBIAS_MIN`) is set past the top of
+    // `Dbias`, so the loop never sees a feedback edge and its code climbs to
+    // the top rail. PLL8's X2 clock and the PHY test and sideband dividers'
+    // PLL8 inputs are dead with it.
+    pll8Dead: Boolean = false,
+    // PLL8's coarse band, written on both dies before the first apply that
+    // turns it on. 0x3f (every bit) puts the fine range above 8 GHz, so the
+    // loop code falls to its bottom rail, as on a part faster than the model.
+    pll8Dcoarse: Option[Int] = None,
+    // Each die's software first moves the main clock onto PLL8 / 4 with
+    // software lock detection, as a bring-up program would, must see it
+    // refused, and then takes the clocks elsewhere ([[ClockFallback]]).
+    pll8Fallback: Option[ClockFallback] = None,
+    // The main clock dividers' power-up states ([[DivPowerUp]]), on a test
+    // copy of the clock generator's model that takes them.
+    divPowerUp: Option[DivPowerUp] = None,
+    // Rate table entry 0's coarse phase (4 GT/s, /4 off the 8 GHz bypass
+    // pin), in main clock half periods. 2 starts the TX quadrature clock a
+    // main clock period earlier, which undoes one step of its dividers'
+    // power-up state.
+    div4Coarse: Int = 0,
+    // Waveforms of every signal, into the work directory.
+    dumpWaves: Boolean = true,
+    // Bench code run once both dies are prepared, before the hand-over (the
+    // explicit steps only), once the traffic rounds are done (with the
+    // clock running in ACTIVE only), and at the end of every scenario; and
+    // items for the top module.
+    beforeHandover: String = "",
+    afterTraffic: String = "",
+    atEnd: String = "",
+    extraTopItems: String = "",
+    // Half the bypass clock's period, in ps, when not the 8 GHz one. A little
+    // off 8 GHz, the 2 ns chip clock is not a whole number of its periods, so
+    // register writes land at changing phases of the clocks it makes.
+    bypassHalfPs: Option[Double] = None,
+    // Power-up: every register without a reset value starts from this seed
+    // (the simulator's `$urandom` stream) instead of the one fixed `$random`
+    // pattern every other run shares.
+    seed: Option[Int] = None,
+    // When each pin starts on both dies, in ps (`TwoDieTestDriver.clockStartPs`).
+    clockStartPs: Map[String, Double] = Map.empty,
+    // Each die's software reads its sideband clock meter until it is nonzero
+    // before it touches the clocking: the controller, whose rate request the
+    // rate table follows, resets only on that clock's edges.
+    waitSidebandMeter: Boolean = false,
+    // The check that the rate table's first apply left entry 0 on the tiles
+    // moves to the end, where the trained rate's entry is checked anyway.
+    firstApplyCheckAtEnd: Boolean = false
 )
+
+/** The test copy of the clock generator's model that takes its dividers'
+  * power-up states ([[DivPowerUp]]), in `scala/test/resources/clk_power_up`.
+  * Every other run keeps `scala/resources/vsrc/main_clk_sel_core.v`.
+  */
+object ClockPowerUpModel {
+  val dir = Utils.root / "test" / "resources" / "clk_power_up"
+  val swapModels = Map("main_clk_sel_core.v" -> dir / "main_clk_sel_core.v")
+}
+
+/** Where software takes the clocks after it refuses PLL8. */
+sealed trait ClockFallback
+
+object ClockFallback {
+
+  /** Back to the bypass pins, as out of reset: the main clock from its 8 GHz
+    * pin into the rate table every bypass scenario uses (4 GT/s for MBINIT, 16
+    * GT/s trained), the PHY test and sideband clocks left on theirs.
+    */
+  case object BypassPins extends ClockFallback
+
+  /** PLL12 alone, for a board with no bypass clocks: the PHY test and sideband
+    * clocks onto PLL12 / 15 (800 MHz each) in the apply that moves the main
+    * clock onto PLL12 / 4, and every rate table entry on PLL12 with PLL8 off.
+    * Entry 0, where MBINIT runs, is PLL12 / 4: 6 GT/s under the 4 GT/s code.
+    * Codes 1 and 2 are PLL12 / 2 (12 GT/s). MBINIT runs at `coarse` and `taps`
+    * from the direct registers. With `fillAll` the codes above 2, which
+    * training never asks for here, get code 2's entry too, so every entry keeps
+    * the same PLLs on; without it they stay at reset (all zero: PLL8, no PLL
+    * on). With `reapply`, one more apply once both clocks run, before the table
+    * takes charge.
+    */
+  case class Pll12Only(
+      coarse: Int,
+      taps: Int,
+      fillAll: Boolean = true,
+      reapply: Boolean = false
+  ) extends ClockFallback
+}
+
+/** The main clock dividers' power-up states. The clock generator's dividers
+  * have no reset, so each powers up in any state, and the TX quadrature
+  * dividers' state against the TX data dividers' sets TxClkQ's lead in whole
+  * main clock periods. `q4` is how many main clock periods the quadrature /4
+  * counter starts ahead (0 to 3), `q2` the /2's (0 or 1), the same on both
+  * dies. 0 and 0 are the model's own.
+  */
+case class DivPowerUp(q4: Int, q2: Int) {
+  require(q4 >= 0 && q4 < 4 && q2 >= 0 && q2 < 2)
+  def plusargs: Seq[String] =
+    for (die <- Seq("dieA", "dieB"); (n, k) <- Seq("q4" -> q4, "q2" -> q2))
+      yield s"+mcs_${n}_$die=$k"
+}
 
 /** The stimulus for one [[TwoDieBringup]]. Every step is a task on the die
   * module, so the top module runs the two dies together or apart as the
@@ -207,11 +318,16 @@ class ControllerTwoDieTestDriver(cfg: TwoDieBringup) extends TwoDieTestDriver {
   override def desiredName: String = s"ControllerTwoDie_${cfg.name}"
   override def timeoutCycles: Int = cfg.timeoutCycles
   override def dieBPhasePs: Double = cfg.dieBPhasePs
+  override def bypassHalfPeriodPs: Double =
+    cfg.bypassHalfPs.getOrElse(super.bypassHalfPeriodPs)
   override def refHalfPeriodPs: Double = 5.0e5 / cfg.refMhz
   override def chipBHalfPeriodPs: Option[Double] =
     cfg.dieBChipMhz.map(5.0e5 / _)
   override def writeBurstA: Option[TwoDieWriteBurst] =
     cfg.writeBurst.map(n => TwoDieWriteBurst(writes = n))
+  override def refClockRunning: Boolean = !cfg.refClkStopped
+  override def bypassClocksDriven: Boolean = !cfg.noBypassClocks
+  override def clockStartPs: Map[String, Double] = cfg.clockStartPs
 
   val numLanes = UcieTLParams().numLanes
   val uiPs = bypassHalfPeriodPs
@@ -220,12 +336,183 @@ class ControllerTwoDieTestDriver(cfg: TwoDieBringup) extends TwoDieTestDriver {
     s"ControllerTwoDie_${cfg.name}",
     ControllerTwoDieTestDriver.body(cfg, uiPs),
     dieItems = ControllerTwoDieTestDriver.dieItems(numLanes) +
-      RepairClkDriverOffTestDriver.dieItems,
-    topItems = ControllerTwoDieTestDriver.topItems(numLanes, cfg.refMhz)
+      RepairClkDriverOffTestDriver.dieItems +
+      ControllerTwoDieTestDriver.srcDieItems,
+    topItems = ControllerTwoDieTestDriver.topItems(numLanes, cfg.refMhz) +
+      ControllerTwoDieTestDriver.srcTopItems(cfg) +
+      cfg.extraTopItems
   )
 }
 
 object ControllerTwoDieTestDriver {
+
+  /** Per die: software's way off a PLL8 it refuses, and the clocking it falls
+    * back to ([[ClockFallback]]).
+    */
+  val srcDieItems: String = """
+// PLL8's coarse band for the attempt, or -1 to leave its reset.
+int pll8_dcoarse = -1;
+// This die's software moves the main clock onto PLL8 / 4 with software lock
+// detection, as a bring-up program would first. `refused`: the apply still
+// waits with its gate shut, because PLL8 never locked.
+task automatic ctrl_pll8_attempt(output bit refused);
+  reg [63:0] busy;
+  if (pll8_dcoarse >= 0) `WRITE_UCIE(regDrv, `PLL8_DCOARSE, 64'(pll8_dcoarse));
+  set_main_clk_locked(64'd0, 64'd2);
+  `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
+  refused = busy != 0;
+endtask
+
+// The way back from a refused PLL8, before anything runs on it: the waiting
+// apply let finish (its gate opens onto a clock nothing uses: `clkEn` keeps
+// the TX gate shut, and the PHY test and sideband clocks keep their own
+// sources), PLL8's enable off for the next apply, and the ungate source back
+// to its reset.
+task automatic ctrl_pll8_give_up();
+  reg [63:0] busy;
+  release_clk_gate();
+  busy = 1;
+  for (int i = 0; i < 1024 && busy != 0; i++) `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
+  if (busy != 0) $fatal(1, "the refused apply never finished");
+  `WRITE_UCIE(regDrv, `PLL8_EN, 64'h0);
+  set_ungate_src(`CLK_UNGATE_SRC_PLL_LOCK, 64'd1024);
+endtask
+
+// This die's clocking off PLL12 alone, for a board with no bypass clocks:
+// MBINIT's phase into the direct registers, the PHY test and sideband clocks
+// onto PLL12 / 15 (800 MHz), all in the apply that turns PLL12 on and moves
+// the main clock onto PLL12 / 4, which software opens once it sees PLL12 lock;
+// both clocks metered before either window is touched; then every rate
+// table entry on PLL12 with PLL8 off, and the table in charge. Software
+// training owns the phase at the trained rate.
+task automatic ctrl_clocking_pll12(input [63:0] coarse, input [63:0] taps, input bit fill_all,
+                                   input bit reapply);
+  reg [63:0] busy, pt, sbm;
+  `WRITE_UCIE(regDrv, `CLK_GATE_EDGE_SEL, 64'h1);
+  `WRITE_UCIE(regDrv, `TX_CLK_PHASE, coarse);
+  `WRITE_UCIE(regDrv, `CLK_PHASE_SEL, (64'h1 << taps) - 64'h1);
+  `WRITE_UCIE(regDrv, `PHY_TEST_CLK_SRC_SEL, 64'h1);
+  `WRITE_UCIE(regDrv, `PHY_TEST_CLK_DIV, 64'd6);
+  `WRITE_UCIE(regDrv, `PHY_TEST_CLK_BYPASS_EN, 64'h0);
+  `WRITE_UCIE(regDrv, `SB_CLK_SRC_SEL, 64'h1);
+  `WRITE_UCIE(regDrv, `SB_CLK_DIV, 64'd3);
+  `WRITE_UCIE(regDrv, `SB_CLK_BYPASS_EN, 64'h0);
+  set_main_clk_locked(64'd1, 64'd2);
+  `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
+  if (busy != 0) $fatal(1, "software refused PLL12 too");
+  // Two meter windows after the clocks opened
+  repeat (2 * `CLK_METER_WINDOW_CYCLES + 16) @(posedge digitalClock);
+  `READ_UCIE(regDrv, `CLK_METER_PHY_TEST, pt);
+  `READ_UCIE(regDrv, `CLK_METER_SB, sbm);
+  $display("  PHY test clock meter %0d, sideband %0d (800 MHz reads 1638 at a 500 MHz chip clock)", pt, sbm);
+  if (pt < 1600 || pt > 1680 || sbm < 1600 || sbm > 1680)
+    $fatal(1, "the PHY test or sideband clock is not at 800 MHz on PLL12");
+  // The controller, now clocked and in reset, asks for rate 0; an apply now
+  // takes that rate, as the next one would.
+  if (reapply) apply_clk_cfg();
+  set_rate_cfg(64'd0, 64'd1, 64'd2, 64'd1);
+  set_rate_cfg(64'd1, 64'd1, 64'd1, 64'd1);
+  set_rate_cfg(64'd2, 64'd1, 64'd1, 64'd1);
+  if (fill_all)
+    for (int r = 3; r < 8; r++) set_rate_cfg(64'(r), 64'd1, 64'd1, 64'd1);
+  set_freq_sel_auto(64'd1);
+  #10000;
+  busy = 1;
+  for (int i = 0; i < 1024 && busy != 0; i++) `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
+  if (busy != 0) $fatal(1, "the rate table's first apply never finished");
+endtask
+"""
+
+  /** The top module's items for the clock source scenarios: PLL8 dead, no PLL
+    * ever on without a reference, and the fallbacks after PLL8 is refused.
+    */
+  def srcTopItems(cfg: TwoDieBringup): String = {
+    val sb = new StringBuilder
+    if (cfg.pll8Dead)
+      sb.append("""
+// PLL8's oscillator never starts on either die: its start-up bias is past
+// the top of `Dbias`.
+defparam TwoDieSimTop.harness.dieA_ucieTL.phy.clkTile.pll8.DBIAS_MIN = 512;
+defparam TwoDieSimTop.harness.dieB_ucieTL.phy.clkTile.pll8.DBIAS_MIN = 512;
+""")
+    if (cfg.refClkStopped)
+      sb.append("""
+// With no reference no PLL may ever be turned on, and the PHY test and
+// sideband clocks stay on their pins.
+always @(posedge `TILE_A.Pll8En or posedge `TILE_A.Pll12En or
+         posedge `TILE_B.Pll8En or posedge `TILE_B.Pll12En)
+  if ($realtime > 0) $fatal(1, "a PLL was turned on with no reference clock");
+always @(negedge `TILE_A.PhyTestClkBypassEn or negedge `TILE_A.SbClkBypassEn or
+         negedge `TILE_B.PhyTestClkBypassEn or negedge `TILE_B.SbClkBypassEn)
+  if ($realtime > 0) $fatal(1, "a PHY test or sideband clock left its bypass pin");
+""")
+    if (cfg.div4Coarse != 0)
+      sb.append(s"""
+initial begin
+  dieA.ctrl_div4_coarse = ${cfg.div4Coarse};
+  dieB.ctrl_div4_coarse = ${cfg.div4Coarse};
+end
+""")
+    for (dc <- cfg.pll8Dcoarse)
+      sb.append(s"""
+initial begin
+  dieA.pll8_dcoarse = $dc;
+  dieB.pll8_dcoarse = $dc;
+end
+""")
+    if (cfg.pll8Fallback.isDefined)
+      sb.append("""
+// Both dies' software tries PLL8 first, as a bring-up program would, and must
+// be refused. Each then lets the refused apply finish and turns PLL8 off.
+task automatic pll8_refused();
+  bit ra, rb;
+  fork
+    dieA.ctrl_pll8_attempt(ra);
+    dieB.ctrl_pll8_attempt(rb);
+  join
+  $display("  PLL8 refused: A %0d (code %0d), B %0d (code %0d)", ra, `TILE_A.Pll8CodeInt, rb, `TILE_B.Pll8CodeInt);
+  if (!ra || !rb) $fatal(1, "software opened the main clock onto PLL8");
+  fork
+    dieA.ctrl_pll8_give_up();
+    dieB.ctrl_pll8_give_up();
+  join
+endtask
+
+// The fallback to the bypass pins: the main clock back on its pin, PLL8 off,
+// then the rate table every bypass scenario uses.
+task automatic set_clocking_bypass_fallback();
+  pll8_refused();
+  fork
+    dieA.set_main_clk(64'd3, 64'd2);
+    dieB.set_main_clk(64'd3, 64'd2);
+  join
+  if (`TILE_A.Pll8En !== 1'b0 || `TILE_B.Pll8En !== 1'b0) $fatal(1, "PLL8 stayed on after the fallback");
+  set_clocking(1'b0);
+endtask
+
+// The fallback to PLL12 alone, then entry 0 (PLL12 divided by 4, PLL8 off)
+// and the PHY test and sideband clocks on PLL12 checked on both tiles.
+task automatic set_clocking_pll12_fallback(input [63:0] coarse, input [63:0] taps, input bit fill_all,
+                                           input bit reapply);
+  pll8_refused();
+  fork
+    dieA.ctrl_clocking_pll12(coarse, taps, fill_all, reapply);
+    dieB.ctrl_clocking_pll12(coarse, taps, fill_all, reapply);
+  join
+  // The rate each die's last apply started on, which an apply's start reads
+  // the rate table at
+  $display("  last apply's rate: A %0d, B %0d", `CLKREGS_A.applyRate, `CLKREGS_B.applyRate);
+  if (`TILE_A.MainClkSel != 1 || `TILE_B.MainClkSel != 1 || `TILE_A.TxClkDiv != 2 || `TILE_B.TxClkDiv != 2 ||
+      `TILE_A.Pll8En !== 1'b0 || `TILE_B.Pll8En !== 1'b0)
+    $fatal(1, "the rate table's entry 0 (PLL12 divided by 4, PLL8 off) is not on the tiles");
+  if (`TILE_A.PhyTestClkBypassEn !== 1'b0 || `TILE_A.PhyTestClkSrcSel !== 1'b1 ||
+      `TILE_B.SbClkBypassEn !== 1'b0 || `TILE_B.SbClkSrcSel !== 1'b1)
+    $fatal(1, "the PHY test and sideband clocks are not on PLL12");
+  $display("  both dies on PLL12 alone: entry 0 at PLL12 / 4, PHY test and sideband clocks at PLL12 / 15");
+endtask
+""")
+    sb.toString
+  }
 
   /** Per die: the steps of `setup_ucie_digital`, cut where two dies must act
     * together, plus register and mainband access for the top module.
@@ -397,6 +684,8 @@ endtask
 //
 // The controller is in reset, so it asks for rate 0, and the table's first
 // apply puts entry 0 on the tile; this waits it out.
+// Entry 0's coarse phase (`div4Coarse`).
+int ctrl_div4_coarse = 0;
 task automatic ctrl_clocking(input bit manual);
   reg [63:0] busy;
   if (manual) begin
@@ -406,7 +695,7 @@ task automatic ctrl_clocking(input bit manual);
     set_rate_cfg_with_phase(64'd3, 64'd3, 64'd0, 64'd0, 64'd0, 64'd0, 64'd0);
   end else begin
     `WRITE_UCIE(regDrv, `CLK_PHASE_FROM_TABLE, 64'h1);
-    set_rate_cfg_with_phase(64'd0, 64'd3, 64'd2, 64'd0, 64'd0, 64'd25, 64'd1);
+    set_rate_cfg_with_phase(64'd0, 64'd3, 64'd2, 64'd0, 64'(ctrl_div4_coarse), 64'd25, 64'd1);
     set_rate_cfg_with_phase(64'd3, 64'd3, 64'd0, 64'd0, 64'd0,
                             64'd${Codegen.digitalGlobalDelayTaps}, 64'd${Codegen.digitalClkGateEdgeSel});
   end
@@ -534,6 +823,18 @@ task automatic read_reg(input [63:0] addr, output reg [63:0] v);
   `READ_UCIE(regDrv, addr, v);
 endtask
 
+// Until this die's sideband clock meter reads nonzero (two meter windows a try)
+task automatic wait_sideband_meter();
+  reg [63:0] m;
+  m = 0;
+  for (int i = 0; i < 1000 && m == 0; i++) begin
+    repeat (2 * `CLK_METER_WINDOW_CYCLES) @(posedge digitalClock);
+    `READ_UCIE(regDrv, `CLK_METER_SB, m);
+  end
+  if (m == 0) $$fatal(1, "the sideband clock never ran");
+  $$display("  sideband clock meter %0d at %0t", m, $$realtime);
+endtask
+
 task automatic write_reg(input [63:0] addr, input [63:0] v);
   `WRITE_UCIE(regDrv, addr, v);
 endtask
@@ -608,12 +909,16 @@ always @(negedge `CLKREGS_B.cfgGate)
 // Both dies' clocking (`ctrl_clocking`), then entry 0, 4 GT/s, checked on
 // both tiles: divided by 4 at edge select 1, at 25 taps (the entry's phase,
 // or with `manual` the direct registers').
+bit first_apply_check_at_end = 1'b0;
 task automatic set_clocking(input bit manual);
   fork
     dieA.ctrl_clocking(manual);
     dieB.ctrl_clocking(manual);
   join
-  expect_tiles(4'd0, manual, "the rate table's first apply");
+  if (first_apply_check_at_end)
+    $display("  the rate table's first apply: A /%0d, B /%0d (checked at the end instead)",
+              1 << `TILE_A.TxClkDiv, 1 << `TILE_B.TxClkDiv);
+  else expect_tiles(4'd0, manual, "the rate table's first apply");
 endtask
 
 // The tiles' division and forwarded clock phase on both dies, as the rate
@@ -622,7 +927,7 @@ endtask
 task automatic expect_tiles(input [3:0] code, input bit manual, input string what);
   int div, coarse, taps;
   div = code == 4'd3 ? 0 : 2;
-  coarse = 0;
+  coarse = (code == 4'd0 && !manual) ? dieA.ctrl_div4_coarse : 0;
   taps = (code == 4'd3 && !manual) ? 34 : 25;
   $display("  %s: A /%0d phase %0d %0d taps edge %0d, B /%0d phase %0d %0d taps edge %0d", what,
            1 << `TILE_A.TxClkDiv, `TILE_A.TxClkPhase, $countones(`TILE_A.PhaseSel), `TILE_A.ClkGateEdgeSel,
@@ -1151,7 +1456,8 @@ task automatic check_fwd_clock(input bit strobe, input bit both_sent = 1'b1);
     $fatal(1, "a forwarded clock parked high with tx_clk_park_low set");
   if (strobe && both_sent && !expect_park_low_only && (fwd_high_parks_ab == 0 || fwd_high_parks_ba == 0))
     $fatal(1, "a forwarded clock never parked high: the parks don't alternate");
-  if (!strobe && (ab == 0 || ba == 0)) $fatal(1, "a forwarded clock stopped in continuous mode");
+  // A's P clock trace to B, when the bench opens it, carries nothing
+  if (!strobe && ((ab == 0 && !clkPBrokenAtoB) || ba == 0)) $fatal(1, "a forwarded clock stopped in continuous mode");
 endtask
 
 // One TileLink access from die `b` (0 A, 1 B) to the partner's RAM, given
@@ -1351,7 +1657,40 @@ begin : controller_two_die
     dieB.write_reg(`$reg, 64'd$value);
   join
 """)
-    if (cfg.swTrainRate.isDefined)
+    if (cfg.firstApplyCheckAtEnd)
+      sb.append("""
+  first_apply_check_at_end = 1'b1;
+""")
+    if (cfg.waitSidebandMeter)
+      sb.append("""
+  // The sideband clock has run, so the controller asks for rate 0
+  fork
+    dieA.wait_sideband_meter();
+    dieB.wait_sideband_meter();
+  join
+""")
+    cfg.pll8Fallback match {
+      case Some(ClockFallback.BypassPins) =>
+        sb.append(s"""
+  // PLL8 refused, and the clocks back on the bypass pins: the rate table
+  // carries the rate and the phase, as in every bypass scenario.
+  set_clocking_bypass_fallback();
+  dieA.ctrl_full_rate = $fullRate;
+  dieB.ctrl_full_rate = $fullRate;
+""")
+      case Some(ClockFallback.Pll12Only(coarse, taps, fillAll, reapply)) =>
+        sb.append(s"""
+  // PLL8 refused, and every clock onto PLL12; the software trainer owns the
+  // phase at the trained rate.
+  set_clocking_pll12_fallback(64'd$coarse, 64'd$taps, ${
+            if (fillAll) 1 else 0
+          }, ${if (reapply) 1 else 0});
+  hold_data_check_in_sweep = 1'b1;
+""")
+      case None =>
+    }
+    if (cfg.pll8Fallback.isDefined) ()
+    else if (cfg.swTrainRate.isDefined)
       sb.append(s"""
   // The clocking as each die's software sets it off the PLLs: the rate table
   // carries every rate, and the software trainer owns the phase.
@@ -1480,6 +1819,7 @@ begin : controller_two_die
   join
   status("prepared");
 """)
+      sb.append(cfg.beforeHandover)
       if (cfg.alignWords)
         sb.append(s"""
   // The RX words lined up by hand, one direction at a time: each RX armed
@@ -1596,7 +1936,7 @@ begin : controller_two_die
   for (int round = 0; round < ${cfg.trafficRounds}; round++)
     traffic(${cfg.trafficWords}, 64'ha000_0000_0000_0000 + (round << 32), 64'hb000_0000_0000_0000 + (round << 32));
   check_fwd_clock(0);
-""")
+""" + cfg.afterTraffic)
       else if (cfg.expectStuck)
         sb.append(s"""
   // Die A's write, alone on the link: its burst's tail waits in B's receive
@@ -1899,6 +2239,7 @@ $writes  join
   traffic(${cfg.trafficWords}, 64'h1000_0000_0000_0000, 64'h2000_0000_0000_0000);
 """)
     }
+    sb.append(cfg.atEnd)
     sb.append("end\n")
     sb.toString.trim
   }
@@ -2180,6 +2521,143 @@ object ControllerTwoDieSpec {
       logMustContain = Some("pll_lock unlocked: PLL12 on its top rail"),
       linkUpUs = 2400.0,
       timeoutCycles = 5000000
+    ),
+    // A board with no PLL reference: the bypass pins alone (main 8 GHz, PHY
+    // test and sideband 800 MHz) train both dies to 16 GT/s and carry
+    // traffic, with no PLL ever on.
+    TwoDieBringup(
+      "train_on_the_bypass_pins_with_no_reference_clock",
+      refClkStopped = true,
+      dumpWaves = false
+    ),
+    // A PLL8 whose loop rails (its coarse band above 8 GHz): software refuses
+    // it, lets the waiting apply finish, turns it off, and puts the main clock
+    // back on its bypass pin, then trains as every bypass scenario does.
+    TwoDieBringup(
+      "fall_back_to_the_bypass_pins_when_PLL8_rails",
+      pll8Dcoarse = Some(0x3f),
+      pll8Fallback = Some(ClockFallback.BypassPins),
+      logMustContain = Some("pll_lock unlocked: PLL8 on its bottom rail"),
+      timeoutCycles = 5000000,
+      dumpWaves = false
+    ),
+    // A PLL8 that gives no clock at all, on a board with no bypass clocks:
+    // after the refusal everything moves onto PLL12. MBINIT then runs on
+    // PLL12 / 4 (6 GT/s, which both controllers take for 4 GT/s), at a phase
+    // a quarter UI from the data edges in either half of the /4 uncertainty
+    // there (lag 80.7 ps + 1.6 ps a tap, modulo the 166.7 ps UI, as the
+    // guide's step 5 adds it up), and the software trainer trains to code 2
+    // on PLL12 / 2 (12 GT/s).
+    TwoDieBringup(
+      "train_on_PLL12_alone_with_PLL8_dead_and_no_bypass_clocks",
+      pll8Dead = true,
+      noBypassClocks = true,
+      pll8Fallback = Some(ClockFallback.Pll12Only(coarse = 0, taps = 28)),
+      swTrainRate = Some(2),
+      swPllLock = true,
+      logMustContain = Some("pll_lock unlocked: PLL8 on its top rail"),
+      linkUpUs = 2400.0,
+      timeoutCycles = 5000000,
+      dumpWaves = false
+    ),
+    // The same with the rate table's unused codes (3 to 7) left at reset.
+    // Before the PHY test and sideband clocks run, each die's controller is
+    // unclocked. Its sideband domain resets asynchronously, so its rate
+    // request is 4 GT/s anyway, and the apply that starts the clocks latches
+    // that (the bench prints it). Applies also choose their gates from the
+    // entry for the rate they move to, so an empty entry for a rate training
+    // never asks for can't shut the PHY test and sideband gates while software,
+    // waiting for link-up, reads the controller on the sideband clock.
+    TwoDieBringup(
+      "train_on_PLL12_alone_with_the_unused_rate_entries_left_at_reset",
+      pll8Dead = true,
+      noBypassClocks = true,
+      pll8Fallback = Some(
+        ClockFallback.Pll12Only(coarse = 0, taps = 28, fillAll = false)
+      ),
+      swTrainRate = Some(2),
+      swPllLock = true,
+      logMustContain = Some("pll_lock unlocked: PLL8 on its top rail"),
+      linkUpUs = 2400.0,
+      timeoutCycles = 5000000,
+      dumpWaves = false
+    ),
+    // The same, with one more apply once the PHY test and sideband clocks
+    // run, before the table takes charge: the controller asks for rate 0 by
+    // then, so the apply leaves entry 0, which software then fills, as the
+    // one the next apply starts from.
+    TwoDieBringup(
+      "train_on_PLL12_alone_with_the_unused_rate_entries_left_at_reset_after_one_more_apply",
+      pll8Dead = true,
+      noBypassClocks = true,
+      pll8Fallback = Some(
+        ClockFallback.Pll12Only(
+          coarse = 0,
+          taps = 28,
+          fillAll = false,
+          reapply = true
+        )
+      ),
+      swTrainRate = Some(2),
+      swPllLock = true,
+      logMustContain = Some("pll_lock unlocked: PLL8 on its top rail"),
+      linkUpUs = 2400.0,
+      timeoutCycles = 5000000,
+      dumpWaves = false
+    ),
+    // The main clock dividers powered up out of the model's step: the TX
+    // quadrature /4 1, 2 and 3 main clock periods ahead of the TX data /4 on
+    // both dies (0 is every other scenario). MBINIT runs at /4 off the 8 GHz
+    // bypass pin at the rate table's fixed phase, as every bypass scenario.
+    TwoDieBringup(
+      "train_with_the_TX_quadrature_div_4_powered_up_1_period_ahead",
+      divPowerUp = Some(DivPowerUp(q4 = 1, q2 = 0)),
+      dumpWaves = false
+    ),
+    TwoDieBringup(
+      "train_with_the_TX_quadrature_div_4_powered_up_2_periods_ahead",
+      divPowerUp = Some(DivPowerUp(q4 = 2, q2 = 0)),
+      dumpWaves = false
+    ),
+    // This state fails MBINIT at the fixed phase: every REPAIRMB point test
+    // fails on every lane, though every sample sits 46 ps from its data
+    // edges. It and the 1 period state sample at the same point and differ
+    // by a whole UI, which moves where each gated burst's first clock edge
+    // falls. The guide's gated-clock alignment, rerun after each power-up,
+    // finds a phase that works.
+    TwoDieBringup(
+      "train_with_the_TX_quadrature_div_4_powered_up_3_periods_ahead",
+      divPowerUp = Some(DivPowerUp(q4 = 3, q2 = 0)),
+      dumpWaves = false,
+      pendingBecause = Some(
+        "MBINIT's fixed /4 phase fails in this power-up state; the phase is found per power-up"
+      )
+    ),
+    // Software's way round a power-up state that MBINIT fails on: entry 0's
+    // coarse phase a main clock period earlier (2).
+    TwoDieBringup(
+      "train_with_the_TX_quadrature_div_4_powered_up_3_periods_ahead_at_coarse_phase_2",
+      divPowerUp = Some(DivPowerUp(q4 = 3, q2 = 0)),
+      div4Coarse = 2,
+      dumpWaves = false
+    ),
+    // And the coarse phase that rescues one state fails another.
+    TwoDieBringup(
+      "train_with_the_TX_quadrature_div_4_powered_up_2_periods_ahead_at_coarse_phase_2",
+      divPowerUp = Some(DivPowerUp(q4 = 2, q2 = 0)),
+      div4Coarse = 2,
+      dumpWaves = false,
+      pendingBecause = Some(
+        "MBINIT's fixed /4 phase fails in this power-up state; the phase is found per power-up"
+      )
+    ),
+    // The same for the /2, at the one rate that divides by 2: the software
+    // trainer to 8 GT/s off PLL8.
+    TwoDieBringup(
+      "train_at_8_GT_s_with_the_TX_quadrature_div_2_powered_up_a_period_ahead",
+      swTrainRate = Some(1),
+      divPowerUp = Some(DivPowerUp(q4 = 0, q2 = 1)),
+      dumpWaves = false
     )
   )
 
@@ -2212,10 +2690,12 @@ object ControllerTwoDieSpec {
     os.makeDir.all(workDir)
     os.write.over(
       probe,
-      s"""database -open waves -into waves.shm -default
-         |probe -create -database waves -all -depth all
-         |run ${cfg.timeoutCycles.toLong * 2000 + 1000000}
-         |""".stripMargin
+      (if (cfg.dumpWaves)
+         """database -open waves -into waves.shm -default
+           |probe -create -database waves -all -depth all
+           |""".stripMargin
+       else "") +
+        s"run ${cfg.timeoutCycles.toLong * 2000 + 1000000}\n"
     )
     def run(): Unit = Utils.simulate(
       new TwoDieSimTop(
@@ -2231,9 +2711,14 @@ object ControllerTwoDieSpec {
          else Seq.empty) ++
           (if (cfg.expectRxOverflowB)
              Seq("STOP_COND=!TwoDieSimTop.drv.rx_overflow_allowed")
-           else Seq.empty)
+           else Seq.empty),
+        cfg.divPowerUp.toSeq.flatMap(_.plusargs) ++
+          cfg.seed.toSeq.flatMap(PowerUpSeeds.randomInit(workDir, _))
       ),
-      workDir
+      workDir,
+      swapModels =
+        if (cfg.divPowerUp.isDefined) ClockPowerUpModel.swapModels
+        else Map.empty
     )
     // The expected assertion is an error to the simulator, which then exits
     // 1, so this run's log decides.

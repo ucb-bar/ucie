@@ -239,6 +239,13 @@ abstract class SVTestDriver extends TestDriver {
     */
   def refClockRunning: Boolean = true
 
+  /** Whether the stimulus can stop and restart the three bypass clocks, as a
+    * board's generators are switched off and on: `bypass_run`, `dig_bypass_run`
+    * and `sb_bypass_run`, each 1 out of reset. A stopped pin holds the level it
+    * stopped at.
+    */
+  def stoppableBypassClocks: Boolean = false
+
   val tltReg = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltMb = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
 
@@ -313,10 +320,19 @@ ${Codegen.indent(moduleItems)}
   initial ucieSidebandBypassClock = 1'b0;
   initial ucieRefClock = 1'b0;
   always #1000 digitalClock = ~digitalClock;
-  always #${bypassHalfPeriodPs} ucieBypassClock = ~ucieBypassClock;
+${
+          if (stoppableBypassClocks)
+            s"""  bit bypass_run = 1'b1, dig_bypass_run = 1'b1, sb_bypass_run = 1'b1;
+  always #${bypassHalfPeriodPs} if (bypass_run) ucieBypassClock = ~ucieBypassClock;
+  always #${digitalBypassHalfPeriodPs} if (dig_bypass_run) ucieDigitalBypassClock = ~ucieDigitalBypassClock;
+  // 800 MHz sideband bypass.
+  always #625 if (sb_bypass_run) ucieSidebandBypassClock = ~ucieSidebandBypassClock;"""
+          else
+            s"""  always #${bypassHalfPeriodPs} ucieBypassClock = ~ucieBypassClock;
   always #${digitalBypassHalfPeriodPs} ucieDigitalBypassClock = ~ucieDigitalBypassClock;
   // 800 MHz sideband bypass.
-  always #625 ucieSidebandBypassClock = ~ucieSidebandBypassClock;
+  always #625 ucieSidebandBypassClock = ~ucieSidebandBypassClock;"""
+        }
 ${
           if (refClockRunning)
             "  // 100 MHz: the PLL multiplies this by 80 to reach 8 GHz.\n  always #5000 ucieRefClock = ~ucieRefClock;"

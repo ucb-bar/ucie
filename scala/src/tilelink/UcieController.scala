@@ -99,7 +99,9 @@ class UcieController(
       // UCIe reset; `setup_ucie_digital` clears it once the controller owns
       // the lanes.
       val controllerRst = RegInit(true.B)
-      top.reset := reset.asBool || controllerRst
+      // Asynchronous, as this domain's reset is, so the controller's flops
+      // reset before its clock runs
+      top.reset := (reset.asBool || controllerRst).asAsyncReset
 
       // MBINIT.REPAIRCLK reports every clock lane as passing without looking,
       // and asks the clock register block for no clock-detect switch, so the

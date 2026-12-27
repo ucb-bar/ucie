@@ -223,18 +223,15 @@ class UcieClkRegs(
 
     // `freqSel` crosses from the sideband clock. It changes only in SPEEDIDLE
     // and is then held, so a word crossing is sound. The bits can skew for a
-    // cycle while it settles, and the table is read only after it stops.
-    val freqSelSync = withClockAndReset(clock, reset) {
-      Sync3.word(io.freqSel)
-    }
+    // cycle while it settles, and the table is read only after it stops. On
+    // the implicit asynchronous reset, as every register here.
+    val freqSelSync = Sync3.word(io.freqSel)
     val selected = rateCfg(freqSelSync(2, 0))
 
     // Lock crosses from the tile's own timing rather than any clock here. Each
     // bit is an independent level that settles once per wake-up, so a per-bit
     // synchronizer is the whole crossing.
-    val pllLockSync = withClockAndReset(clock, reset) {
-      Sync3.word(io.pllLock)
-    }
+    val pllLockSync = Sync3.word(io.pllLock)
 
     // CLOCK METERS
     //
@@ -407,9 +404,14 @@ class UcieClkRegs(
 
     // The table entry an apply copies: the one for `freqSel` as the apply
     // started, when it had settled. `freqSel` read at the copy, 32 cycles
-    // later, could be mid-change.
+    // later, could be mid-change. While idle it is the entry an apply would
+    // start on, so the gates an apply shuts as it starts are for the rate it
+    // moves to, not the last apply's.
     val applyRate = RegInit(0.U(3.W))
-    val applyEntry = rateCfg(applyRate)
+    val applyState = RegInit(ClkApplyState.idle)
+    val applyEntry = rateCfg(
+      Mux(applyState === ClkApplyState.idle, freqSelSync(2, 0), applyRate)
+    )
     val pending = Wire(new ClkRateCfgIO)
     pending.mainClkSel := Mux(freqSelAutoEn, applyEntry.mainClkSel, mainClkSel)
     pending.txClkDiv := Mux(freqSelAutoEn, applyEntry.txClkDiv, txClkDiv)
@@ -610,7 +612,6 @@ class UcieClkRegs(
     val phyTestLocked = !cfgGatePhyTest || livePhyTestBypass ||
       srcLocked(livePhyTestSrc)
     val sbLocked = !cfgGateSb || liveSbBypass || srcLocked(liveSbSrc)
-    val applyState = RegInit(ClkApplyState.idle)
 
     // `>=` rather than `===` so that a delay shortened mid-wait still ends it,
     // and a delay of zero releases the gate the cycle it is reached.

@@ -347,6 +347,14 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
   // The spec lets the Track Receiver stay disabled
   io.mbLaneCtrlIo.rxTrackEn := false.B
 
+  // Every Transmitter driving, for a state between two that drive them all
+  def driveTxLanes(): Unit = {
+    io.mbLaneCtrlIo.txDataEn.foreach(_ := true.B)
+    io.mbLaneCtrlIo.txClkEn := true.B
+    io.mbLaneCtrlIo.txValidEn := true.B
+    io.mbLaneCtrlIo.txTrackEn := true.B
+  }
+
   io.txPtTestReqIntfIo.start := false.B
   io.txPtTestReqIntfIo.patternType := PatternSelect.VALTRAIN
   io.txPtTestReqIntfIo.linkTrainingParameters.clockPhase := 0.U
@@ -1568,6 +1576,9 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
       }
     }
     is(MBTrainState.sTOPHYRETRAIN) {
+      // PHYRETRAIN drives every Transmitter too. A cycle tri-stated here
+      // would cut a running forwarded clock short.
+      driveTxLanes()
       nextSubstate := MBTrainSubstate.s0
       when(io.goToState.valid) {
         prevState := 2.U
@@ -1586,6 +1597,10 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
       }
     }
     is(MBTrainState.sTOLINKINIT) {
+      // As LINKSPEED before and LINKINIT after: a cycle tri-stated here cut
+      // the free running forwarded clock short, and the partner's RX
+      // dividers took the runt after the last per-lane check.
+      driveTxLanes()
       io.done := true.B
       when(io.goToState.valid) {
         // We answer every PM request with PMNAK, so the link never enters
