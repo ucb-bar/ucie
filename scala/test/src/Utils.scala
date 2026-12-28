@@ -234,6 +234,9 @@ fi
     * `probe.tcl` dumps every signal and stops at 200 us; a longer test passes
     * its own. `defines` are passed to the compile as `-define`s, `plusargs`
     * (each with its `+`) to the run.
+    *
+    * xrun exits with 0 when a time limit stops it, so the script fails unless
+    * the test reached its `$finish`.
     */
   def writeXrunSimScriptWith(
       input: Path,
@@ -282,6 +285,10 @@ ${if (clkSkew) "  -define UCIE_CLK_SKEW \\\n" else ""}${defines
           .map(a => s"  $a \\\n")
           .mkString}  -f ${sourceFilesList.toString} \\
   > >(tee -a xrun.out | printable) 2> >(tee -a xrun.err | printable >&2)
+grep -a -q -F 'Simulation complete via $$finish' xrun.log || {
+  echo 'the simulation stopped before the test called $$finish' >&2
+  exit 1
+}
 """
     )
     path.toIO.setExecutable(true)

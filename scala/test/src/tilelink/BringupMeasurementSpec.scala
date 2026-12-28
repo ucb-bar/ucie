@@ -2050,6 +2050,7 @@ class Eye2DTestDriver(
     codeStep: Int = 32,
     packets: Int = 8
 ) extends SVTestDriver {
+  override def timeoutCycles: Int = Eye2DTestDriver.timeoutCycles
   private val taps = (0 until 64 by tapStep)
   private val mid = Codegen.rxVrefTerminated.toInt
   private val codes = (Codegen.trainVrefTop to 0 by -codeStep)
@@ -2191,6 +2192,11 @@ task automatic min_errors(output longint total, output longint pk);
 endtask
 """
   )
+}
+
+object Eye2DTestDriver {
+  // A point takes about 1.7 us, so the default 200 us runs out on the last one.
+  val timeoutCycles: Int = 150000
 }
 
 object BathtubTestDriver {
@@ -2789,6 +2795,22 @@ object BringupRateTestDriver {
 class BringupMeasurementSpec extends AnyFunSpec {
   implicit val p: Parameters = Parameters.empty
 
+  /** Writes the Tcl that runs a simulation in `workDir` for `timeoutCycles`
+    * chip clock cycles and a little more, so that the driver's own limit ends a
+    * run that hangs. No waveforms: the runs are long, and a failure is rerun
+    * with them.
+    */
+  def writeProbe(workDir: os.Path, timeoutCycles: Long): os.Path = {
+    val probe = workDir / "probe.tcl"
+    os.makeDir.all(workDir)
+    os.write.over(
+      probe,
+      s"""run ${timeoutCycles * 2000 + 1000000}
+         |""".stripMargin
+    )
+    probe
+  }
+
   /** Runs `driver` for at most `timeoutCycles` chip clock cycles (its own
     * `timeoutCycles`, which a driver can be read for only while it is built).
     */
@@ -2800,14 +2822,7 @@ class BringupMeasurementSpec extends AnyFunSpec {
       psij: Boolean = false
   ): os.Path = {
     val workDir = Utils.buildRoot / name
-    val probe = workDir / "probe.tcl"
-    os.makeDir.all(workDir)
-    // No waveforms: the runs are long, and a failure is rerun with them.
-    os.write.over(
-      probe,
-      s"""run ${timeoutCycles * 2000 + 1000000}
-         |""".stripMargin
-    )
+    val probe = writeProbe(workDir, timeoutCycles)
     Utils.simulate(
       new TwoDieSimTop(
         driver,
@@ -3392,10 +3407,12 @@ class BringupMeasurementSpec extends AnyFunSpec {
       "should measure the eye in phase and VREF, bounded on every side, using Xcelium with PHY analog models"
     ) {
       implicit val includeDefaultModels: Boolean = false
+      val workDir = Utils.buildRoot / "Eye2D_16"
+      val probe = writeProbe(workDir, Eye2DTestDriver.timeoutCycles)
       Utils.simulate(
         new SimTop(new Eye2DTestDriver),
-        Utils.writeXrunSimScript,
-        Utils.buildRoot / "Eye2D_16",
+        Utils.writeXrunSimScriptWith(probe),
+        workDir,
         amsLevel = Some(AmsLevel.Eye)
       )
     }
