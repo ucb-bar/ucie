@@ -1,0 +1,19 @@
+// The TX tile's output driver supply, VDDQ, which sits below the core supply.
+//
+// A tile's supplies reach its model through `txdata_tile_intf`, and an
+// interface can only carry them as logic levels, which the connect modules
+// turn into the core supply. So the tile makes its driver's rail here, from
+// whether its `vddq` is on: `VDDQ` while `en` is high, VSS while it is low. The
+// net between this and the driver is analog throughout, so no connect module
+// sits on it. Level independent: both levels' drivers take their rail from it.
+module vddq_supply (
+    input en,
+    output vddq,
+    inout vss
+);
+    electrical vddq, vss;
+
+    analog begin
+        V(vddq, vss) <+ `VDDQ * transition(en ? 1.0 : 0.0, 0, `T_RISE_FALL_DEFAULT * 1p);
+    end
+endmodule

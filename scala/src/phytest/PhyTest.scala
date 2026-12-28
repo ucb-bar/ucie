@@ -334,9 +334,10 @@ class PhyTestRegsIO(
   // (its own word's even UIs, whatever the framing). `Fall`: the odd UIs.
   // `One`: ones read as zeros. `Zero`: zeros read as ones. Errors mostly on
   // one edge point at the clock duty cycle or one comparator phase; mostly
-  // on one value, at a threshold (`vrefSel`) off the eye centre. Paused with
-  // the other counts and cleared by the RX FSM reset, but not by changing the
-  // lane: reset the RX FSM after changing it.
+  // on one value, at a threshold (`VREF`) off the eye centre: ones read as
+  // zeros, a threshold too high, which a higher code lowers; zeros read as
+  // ones, too low. Paused with the other counts and cleared by the RX FSM
+  // reset, but not by changing the lane: reset the RX FSM after changing it.
   val rxErrClassLane =
     Input(UInt(log2Ceil(PhyTest.numTestLanes(numLanes)).W))
   // The PHY's `rxUiDelay`, which moves a lane's UI that far against its

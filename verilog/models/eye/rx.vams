@@ -98,10 +98,11 @@ module rx_afe (
     );
 endmodule
 
-// Bump termination: `TERMINATION_SEGMENTS - TERMINATION_CTL_BITS` segments that
-// are on whenever the termination is enabled, plus `TERMINATION_CTL_BITS` more
-// that `zctl` switches in. Same resistances as `models/circuit`; what is not
-// modelled at either level is the pad capacitance the termination sits on.
+// Bump termination: legs to `vss` in `TERMINATION_CTL_BITS` binary weighted
+// groups, as on the tile, `zctl` bit k switching in 2**k legs but the top bit,
+// which switches in one more. `en` enables them. Same resistances as
+// `models/circuit`; what is not modelled at either level is the pad
+// capacitance the termination sits on.
 module termination (
     input vin,
     input en,
@@ -110,26 +111,21 @@ module termination (
 );
     electrical vin, vss;
 
-    integer i, num_on;
+    integer i, legs;
     real on;
     analog begin
-        num_on = 0;
+        legs = 0;
         for (i = 0; i < `TERMINATION_CTL_BITS; i=i+1) begin
             if (zctl[i])
-                num_on = num_on + 1;
+                legs = legs + (1 << i) + ((i == `TERMINATION_CTL_BITS - 1) ? 1 : 0);
         end
-        on = transition(en, 0, `T_RISE_FALL_DEFAULT * 1p);
+        on = transition(en, 0, `T_RISE_FALL_DEFAULT * 1p)
+            * transition(legs, 0, `T_RISE_FALL_DEFAULT * 1p);
 
-        I(vin, vss) <+ V(vin, vss) * on
-            * (`TERMINATION_SEGMENTS - `TERMINATION_CTL_BITS
-               + transition(num_on, 0, `T_RISE_FALL_DEFAULT * 1p))
-            / `TERMINATION_R_SEGMENT;
-        // Leakage through the segments that are off, and through all of them
+        I(vin, vss) <+ V(vin, vss) * on / `TERMINATION_R_SEGMENT;
+        // Leakage through the legs that are off, and through all of them
         // while the termination is disabled.
-        I(vin, vss) <+ V(vin, vss)
-            * (`TERMINATION_SEGMENTS
-               - on * (`TERMINATION_SEGMENTS - `TERMINATION_CTL_BITS
-                       + transition(num_on, 0, `T_RISE_FALL_DEFAULT * 1p)))
+        I(vin, vss) <+ V(vin, vss) * (`TERMINATION_SEGMENTS - on)
             / `TERMINATION_R_OFF_SEGMENT;
     end
 endmodule
