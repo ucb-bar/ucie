@@ -73,8 +73,10 @@ UCIe port has its own seven, PLLs included.
 - `main_clk_sel_core` has no reset, so `txClkGenRstb` reaches nothing. The main clock dividers run
   whenever the main clock does, so `TxClkQ`'s lead is `txClkPhase` give or take whole
   main-clock periods. `txClkPhase`'s low bit picks the edge the `TxClkQ` divider counts on, and
-  changing it can slip that divider a period, so sweep the even codes, then the odd. Every code
-  is then reached; which phase each gives is only known by measuring.
+  each change of it always moves `TxClkQ` half a period earlier: there and back is a whole period,
+  half a UI at 4 GT/s. So sweep the even codes, then the odd, keep every rate entry and
+  `UCIE_REPAIR_CLK_PHASE` on one parity, and check the phase again after any sweep that changed it.
+  Every code is then reached; which phase each gives is only known by measuring.
 - The PLLs have no lock output, so `ClockingTile` ties lock high: an apply waiting on lock ends
   at once. To wait for a PLL, see step 2.
 - Each PLL's loop settings (`kp`, `ki`, `code_init`, `code_byp`, `auto_en`), its RDAC code
@@ -330,6 +332,9 @@ above every other field): the legs the UCIe controller gives a lane it terminate
 `UCIE_RX_TERM_FROM_RATE_TABLE` = 1 (section 6.10). It is not clocking: no apply compares or moves
 it, so writing it never starts one, with or without `freqSelAutoEn`. `set_rate_cfg` and
 `set_rate_cfg_with_phase` write the clocking fields and keep the code (read-modify-write). `zq_apply`
+and the bring-ups' `_zq` variants fill the code of every entry, keep the rest, and set
+`UCIE_RX_TERM_FROM_RATE_TABLE`; the plain bring-ups clear it.
+
 **Divided by 4, the forwarded clock's phase is known only to half a UI.** The main clock dividers
 that make TxClk and TxClkQ have no reset, so TxClkQ's lead is the requested phase give or take
 whole main clock periods (`set_tx_phase` in `Codegen.scala`). At ÷1 and ÷2 a main clock period is a
@@ -851,8 +856,11 @@ read `UCIE_PLL8_CODE_INT` / `UCIE_PLL12_CODE_INT` until it stops drifting (it th
 ±Kp codes), and then call `release_clk_gate(base)`. PLL12's reset `Dbias` (142) puts its oscillator
 at the knee of its bias curve, where the fine range (about 11.9–12.4 GHz in the models) covers
 120 × 100 MHz; it locks near code 40. There `Dbias` acts as a coarse tune, up to about 0.2 GHz a
-step, so on silicon check that the lock code sits inside 0–143 and move `Dbias` by one or two if
-it parks at either end.
+step, so only about eight codes (138–145) reach 12 GHz in the models at the typical corner, and a
+part away from it can need a code well outside them. On silicon, step `Dbias` until the lock code
+sits well inside 0–143: up if it parks at the top, down if at the bottom. Keep each PLL's `kp` at
+half a code (2048) or more while using `pll_lock_ungate`: it takes a loop whose integer code never
+moves as one that isn't running.
 
 To inspect a clock before it is released, call `set_ungate_src(base, UCIE_CLK_UNGATE_SRC_MMIO, 0)`
 first and `release_clk_gate(base)` after.
@@ -913,6 +921,9 @@ setup_ucie(base);
 - Turns on the TX and RX clocks (`clkEn` = `rxClkEn` = 1).
 - Sets PhyTest and manual on both bands, and runs `reset_fsms`, which asserts idle and zero counts.
 
+**Before relying on the lanes,** put step 3's ZQ codes on them: `zq_apply` right after
+`setup_ucie`, which turns on every segment and all six `RES_ON` bits, every leg (64) (section 6.10).
+Then calibrate the duty-cycle correctors (section 6.9).
 
 **To scope the TX divided clock,** briefly select it on an observation bump:
 1. `reg_write64(base + UCIE_DEBUG_MUX_SEL, UCIE_DEBUG_MUX_TX_DIV_CLK)` (on `mux0`).
@@ -1393,6 +1404,16 @@ It runs no PhyTest with the partner, and leaves every `rxUiDelay_l` as it finds 
 so whole-UI deskew set beforehand stays): the controller's aligner finds the RX word boundary on
 every burst by itself (below). So the two dies' software need not be in step.
 
+**MBINIT without the gated clock.** The controller parks its forwarded clock between MBINIT's bursts,
+so MBINIT needs step 11's phase, found again after each power-up at ÷4: in one of the ÷4 dividers'
+four power-up states the model fails every REPAIRMB point test at step 5's fixed 4 GT/s phase.
+`UCIE_TX_CLK_DIRECT` = 1 on both dies, written after `UCIE_RST` = 0 and before the bring-up, keeps
+the clock running through training instead, so no first edge has to be placed: every power-up state
+trains at that phase (`ControllerTwoDieSpec`, "with the forwarded clock running"). The samples
+between the edges still have to sit inside the eye (section 1.4). Use it only between two dies of
+this design: UCIe has the Transmitter park the clock in MBINIT, and another partner may need the
+gaps. It also overrides `set_strobe_in_active`, and is tested only with MBINIT.REPAIRCLK bypassed.
+
 **Above 4 GT/s.** `setup_ucie_digital` leaves the controller's hardware tuner capped at 4 GT/s
 (section 1.4). With the rate table filled and in charge (`set_rate_cfg_with_phase` for every rate up
 to the one wanted, `UCIE_CLK_PHASE_FROM_TABLE` = 1, `set_freq_sel_auto(1)`):
@@ -1464,9 +1485,12 @@ controller's own check. Then run `setup_ucie_digital` on each die, in any order,
 apart: nothing in it waits for, or is disturbed by, what the partner is doing before training
 starts. A die whose partner hasn't started times out of SBINIT after 8 ms and retries (4 ms RESET,
 then SBINIT again), up to 1023 times (`UCIE_RETRY_TRAINING_AMT`), so it meets the partner's SBINIT
-whenever that starts in this window. Its own wait for link-up may give up sooner (2^24 polls, a few
-seconds from the core) and print that the link never came up, but the controller keeps retrying,
-so read LinkStatus again once the partner has run its bring-up. Past the window, restart the first
+whenever that starts in this window. Its own wait for link-up gives up sooner (2^24 polls, a few
+seconds from the core) and prints that the link is not up, while the controller keeps retrying.
+Reading LinkStatus later is not enough: with software training, or a rate change that waits on
+software for its clock, training stops without the wait's loop. Call `wait_link_training_sw(polls)`
+after `setup_ucie_digital_sw_trained*`, `wait_link_training(polls)` after the others, until the
+link is up. Past the window, restart the first
 die's controller: `UCIE_CONTROLLER_RST` = 1, `reset_datapath`, `UCIE_CONTROLLER_RST` = 0, then Start
 Link Training again. `ControllerTwoDieSpec` trains the generated bring-up on both dies at once, with
 die B's software 300 ns or 50 µs behind die A's, and with B's starting after A's SBINIT has timed
@@ -1506,7 +1530,7 @@ On an error, the controller logs the training state. State codes are `LTSMState`
 |---|---|
 | No link-up; Error Log 1 flags a sideband deserializer timeout, or Error Log 0 shows SBINIT | The partner not started yet, or the sideband (step 10). With `UCIE_RETRY_TRAINING_AMT` = 0 (its reset) a die whose partner starts more than 8 ms later stays in TRAINERROR: run the bring-ups within the retry window above, or restart this die's controller once the partner runs. Otherwise check `controllerSel` = UCIe on both dies; the sideband bumps follow it. |
 | Trains through MBINIT, fails in MBTRAIN (LINKSPEED, its first LFSR comparison) | Errors on the data lanes at the trained rate: the forwarded clock's phase for that rate (the rate table entry, section 1.2, or the software trainer's pick). Not the RX word boundary: the controller's aligner finds it on every burst. |
-| TRAINERROR straight from MBINIT.REPAIRMB, every lane failing its point test, after REPAIRCLK, REPAIRVAL and REVERSALMB passed | The forwarded clock's first edge after a park trails the burst, so every burst loses its first UI or two. REVERSALMB passes on 16 clean iterations in a row, but REPAIRMB's point test allows no error. With the clock running, the samples can still sit well inside each UI. Run step 11's procedure at MBINIT's rate and program its pick (section 1.2; step 5 on 34 taps). At some RX word boundaries REPAIRMB misses the lost UIs and the link trains anyway (step 5), so check this with step 11 whatever training does. |
+| TRAINERROR straight from MBINIT.REPAIRMB, every lane failing its point test, after REPAIRCLK, REPAIRVAL and REVERSALMB passed | The forwarded clock's first edge after a park trails the burst, so every burst loses its first UI or two. REVERSALMB passes on 16 clean iterations in a row, but REPAIRMB's point test allows no error. With the clock running, the samples can still sit well inside each UI. Run step 11's procedure at MBINIT's rate and program its pick (section 1.2; step 5 on 34 taps). At some RX word boundaries REPAIRMB misses the lost UIs and the link trains anyway (step 5), so check this with step 11 whatever training does. Or train with the clock running (`UCIE_TX_CLK_DIRECT`, above). |
 | Stays in MBINIT, Error Log shows REPAIRCLK (with `UCIE_REPAIR_CLK_BYPASS` = 0; the generated bring-ups set it to 1) | The partner's forwarded clock or track lane didn't reach this die's RX during the clock-detect window (section 8.5). Check `UCIE_RX_CLK_DETECT_STATUS` reached 0xD (acknowledged on the TX clock; 0x4D on REPAIRCLK's phase), then `UCIE_CLK_METER_RX_DIV` with the partner's clock running. A lane that fails with both dies' clocks running may be sampled on the partner's edges: set `UCIE_REPAIR_CLK_PHASE` from section 8.5's sweep. |
 | Up, then down under heavy traffic, with Uncorrectable Error Status bit 2 set | Frames reached the RX crossing faster than this die's chip clock takes them (limitation 14). Raise the chip clock or lower the rate. |
 | Up after `set_strobe_in_active`, then a transfer that never completes | The partner's TX postamble in ACTIVE is too short for this RX (section 8.3). Raise the partner's `remote_rx_postamble_words`, or leave strobe mode out. |
@@ -1591,7 +1615,7 @@ Codes past the last lane do this:
 | `UCIE_TX_CLK_P_FROM_SRAM` | Manual mode, mainband: data words take the P clock lane from SRAM slot 19 instead of `txClkP`. Between data words it still sends `txClkP`. | Patterns longer than a word, such as UCIe's clock repair pattern (section 8.5). |
 | `UCIE_RX_UI_DELAY` + lane × `UCIE_RX_UI_DELAY_WIDTH` | Delays an RX lane 0 to 64 whole UI, after the shuffler. 65 to 127 act as 64. Order: data lanes, valid, track. `align_rx_words_apply` sets each to 32 − `UCIE_RX_FRAME_OFFSET`, mod 32 (section 8.4). | Word alignment with the partner's TX, which the UCIe controller doesn't need; whole-UI lane skew. |
 | `UCIE_TX_UI_DELAY` + lane × `UCIE_TX_UI_DELAY_WIDTH` | Delays a TX lane 0 to 64 whole UI, before the shuffler, in `txctl` lane order. Not the tile's `Dctrl` (fractions of a UI). On lanes 18 and 19 (forwarded clock), an odd delay inverts the clock against the data. | Whole-UI lane skew. With gating, the postamble must cover the largest data-lane delay. |
-| `UCIE_TX_CLK_DIRECT` | Forwarded clock straight from the selected controller's `txClkP`/`txClkN`. Runs through empty queues and datapath resets. Overrides gating. | Keeps the partner clocked through resets or controller changes. |
+| `UCIE_TX_CLK_DIRECT` | Forwarded clock straight from the selected controller's `txClkP`/`txClkN`. Runs through empty queues and datapath resets. Overrides gating, the UCIe controller's too: with it on, the clock also runs between MBINIT's bursts. | Keeps the partner clocked through resets or controller changes. Training without the gated clock's first edge (step 12). |
 | Pattern SRAM: `UCIE_TX_DATA_LANE_GROUP` (groups of 4 test lanes; group 4 is valid/track/loopback/P clock), `UCIE_TX_DATA_OFFSET` (row 0 to `UCIE_SRAM_PACKETS` − 1), `UCIE_TX_DATA_CHUNK_IN0` (lanes 4g, 4g+1), `_IN1` (lanes 4g+2, 4g+3), `UCIE_TX_WRITE_CHUNK`; readback `UCIE_TX_DATA_CHUNK_OUT0/1` | Loads one row for four lanes. **Accepted only in idle.** Groups 5 to 7 are dropped. | Manual patterns. `txFsmRst` first. |
 | `UCIE_TX_MANUAL_REPEAT_PERIOD` | Rows per period. 0, or more than the SRAM depth: all rows. | Short repeating patterns. |
 | `UCIE_TX_BURST_PACKETS`, `UCIE_TX_IDLE_PACKETS` | Bursts with idle packets between (below). The pattern doesn't advance in gaps. Either at 0: no gaps. | Burst tests. RX needs `rxBurstMode`. Not on the loopback lane. |
@@ -1771,9 +1795,10 @@ only the count of ones in `Dctrl` matters (step 9, per-lane trims).
 | `align_rx_words_setup`, `align_rx_words_apply` | PhyTest on the mainband with the default clock and valid waveforms, every `rxUiDelay_l` = 0, the LFSRs seeded; then every `rxUiDelay_l` from `UCIE_RX_FRAME_OFFSET` | Between two dies, around each direction's run (step 12, "Two dies"). `align_rx_words_apply` prints if the RX framed nothing. |
 | `set_strobe_in_active(words)` | `ucieRst` = 0; the controller's TX postamble in ACTIVE (`remote_rx_postamble_words` = `words`); Rx Clock Mode Support 00b and Select 0, so this die asks its partner for strobe mode | An option for two dies of this design, both calling it before `setup_ucie_digital*` with `UCIE_STROBE_POSTAMBLE_WORDS` (section 8.3). Out of reset neither runs it. |
 | `set_tx_clk_park_low(on)` | `ucieRst` = 0; `tx_clk_park_low` = `on`: with 1, this die's TX parks its forwarded clock low in every gap in ACTIVE instead of alternating | A fallback if a high park misbehaves (section 8.3). Out of reset neither runs it; both park levels give a gap the same edges. |
-| `setup_ucie_digital` | UCIe digital stack bring-up (step 12) | Set the global delay first; it keeps the delay, the TX `Dctrl` trims and every `rxUiDelay_l`. Runs no PhyTest with the partner, so two dies can start it at any skew. Bypasses MBINIT.REPAIRCLK, as all three bring-ups do (section 8.5). Gives up on link-up after 2^24 reads, with a message. |
+| `setup_ucie_digital` | UCIe digital stack bring-up (step 12) | Set the global delay first; it keeps the delay, the TX `Dctrl` trims and every `rxUiDelay_l`. Runs no PhyTest with the partner, so two dies can start it at any skew. Bypasses MBINIT.REPAIRCLK, as all three bring-ups do (section 8.5). Gives up on link-up after 2^24 reads (`UCIE_LINK_UP_POLL_TRIES`), with a message; then `wait_link_training`. |
 | `setup_ucie_digital_at_rate(rate)` | The same, to DVSEC Target Link Speed `rate` with the hardware tuner (step 12) | For a rate table filled up to `rate` and in charge. |
 | `setup_ucie_digital_sw_trained(rate)` | The same, with the basic software trainer (step 12) | Leaves the trained global delay in the direct registers. Services the trainer only until link-up: a retrain afterwards runs with nothing to answer its calibrations. |
+| `wait_link_training(polls)`, `wait_link_training_sw(polls)` | The bring-ups' wait for link-up on its own: up to `polls` reads of LinkStatus, opening the clock gate for a rate change that waits on software meanwhile, and with `_sw` running the basic software trainer | For a partner that starts after the bring-up's own wait gave up (step 12, "Two dies"). Prints if the link is still down. |
 | `train_sw_center_tx(substate)` | One global delay sweep of Transmitter-initiated point tests in `substate` (step 12) | Only inside a Transmitter-initiated sub-state waiting for a job, with `UCIE_CLK_PHASE_AUTO_APPLY` = 1. |
 | `repairclk_setup`, `repairclk_phase`, `repairclk_arm`, `repairclk_send`, `repairclk_report(tag)`, `repairclk_restore` | The clock-lane check under PhyTest, one die's part (section 8.5) | Arm both dies before either sends. `repairclk_report` prints; the host sequences the two dies. |
 | `zq_calibrate(&done, &sat, &res_on, &enp, &enn)` | `UCIE_ZQ_MANUAL_EN` = 0, `UCIE_ZQ_CAL_START` 0 then 1, up to 65536 reads of `_DONE`, the results, `_START` = 0 (section 6.10) | Only on the link with the ZQ calibration. Prints if it never finishes, or if a code is too low for a fitted resistor. |
@@ -1956,6 +1981,11 @@ if (done && zq_bad_steps(sat, res_on, enp, enn) == 0)
 starts polling only after the edge has reached the controller, which clears `_DONE` then.
 `zq_apply` keeps everything else in each word: `Dctrl` and EQ on TX, the clocking in each rate table
 entry. A driver that is off (every `ENP` and `ENN` bit clear) stays off, the TX data debug lane's
+too, so switch a lane on before applying the codes to it. It then sets
+`UCIE_RX_TERM_FROM_RATE_TABLE`, so the UCIe controller terminates with the calibrated code too.
+`VREF` stays where setup left it: `UCIE_RX_VREF_TERMINATED` suits the calibrated termination as it
+does every leg. Recalibrate after a large temperature or supply change, with the link idle.
+
 **Manual mode.** `UCIE_ZQ_MANUAL_EN` = 1 holds the controller's search idle (a start is ignored; the
 results and `_DONE` keep their values) and drives the macro from `UCIE_ZQ_MANUAL_*`. The replica
 codes reach the macro through one flop, and the strobe and swap through the flops that drive them
@@ -1965,7 +1995,6 @@ step `i`'s comparator, 1 for its node above its reference, inverted while `_SWAP
 `zq_calibrate_manual` runs the controller's search this way and finds its codes. C has no timer,
 so it waits `UCIE_ZQ_SETTLE_READS` (100) register reads, each at least a chip cycle. Leaving manual
 mode, the controller clears the strobe and swap and waits for a start.
-
 
 **Per-rate termination under the UCIe controller.** Out of reset the controller terminates a lane
 with every leg on (about 42 ohm in the models), a lower resistance than 50 ohm. With

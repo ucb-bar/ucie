@@ -727,7 +727,9 @@ object Codegen {
     */
   val packetStallReads: Int = 32
 
-  /** Reads `setup_ucie_digital` waits for the link to come up. */
+  /** Reads `setup_ucie_digital*` wait for the link to come up: a few seconds on
+    * a core, less than the retries last (`trainingRetries`).
+    */
   val linkUpPollTries: Int = 1 << 24
 
   /** Training retries `setup_ucie_digital*` allow (`ucieRetryTrainingAmt`), the
@@ -1543,6 +1545,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         ("trainVrefCodes", BigInt(Codegen.trainVrefCodes)),
         ("trainVrefStep", BigInt(Codegen.trainVrefStep)),
         ("trainVrefTop", BigInt(Codegen.trainVrefTop)),
+        ("linkUpPollTries", BigInt(Codegen.linkUpPollTries)),
         ("screenClean", BigInt(Codegen.screenClean)),
         ("screenSlipped", BigInt(Codegen.screenSlipped)),
         ("screenMisstart", BigInt(Codegen.screenMisstart)),
@@ -4707,8 +4710,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * `reset_fsms`), which the digital controller neither reads nor is reset by.
     * It runs no PhyTest exchange with the partner, so the two dies' software
     * need not be in step: each die can start it at any time, up to some 12 s
-    * after the other (`Codegen.trainingRetries`), though the first one's wait
-    * may end sooner (`Codegen.linkUpPollTries`).
+    * after the other (`Codegen.trainingRetries`). The first one's wait may end
+    * sooner (`Codegen.linkUpPollTries`): it then calls `wait_link_training`, or
+    * `wait_link_training_sw` with software training, until the link is up.
     *
     * Returns only after DVSEC `LinkStatus` reports link-up, so the caller can
     * use the link at once. `setup_ucie` gives PhyTest callers the same
@@ -4744,8 +4748,10 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * resistor fitted, say) are not used: it prints that and runs as the plain
     * helper does, at full strength and every leg, with `rxTermFromRateTable`
     * cleared. It sees neither `done` nor `sat`, so call it only if the
-    * calibration finished with no step saturated. Fill the rate table before
-    * calling it: `set_rate_cfg` writes a code of 0.
+    * calibration finished with no step saturated.
+    *
+    * The plain helpers clear `rxTermFromRateTable`, so codes an earlier `_zq`
+    * bring-up or `zq_apply` left in the table are not used.
     */
   def formatSetupUcieDigitalFn(
       atRate: Boolean = false,
@@ -4811,6 +4817,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     // forwarded clock mid-pulse, a runt into the partner's RX dividers.
     body.append(f.formatFnCall("set_clk_en", args = Seq(f.formatLong(0))))
     body.append(f.formatFnCall("set_rx_clk_en", args = Seq(f.formatLong(0))))
+    // Out of the UCIe reset the controller is already in its own. Called
+    // again, with the controller running, this restarts it.
+    body.append(formatWriteNamedReg("ucieControllerRst", f.formatLong(1)))
     body.append(f.formatFnCall("reset_dividers"))
 
     {
@@ -4897,6 +4906,9 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       )
       body.append(f.formatForLoop("i", UcieClkRegs.rateCfgs, rate.toString))
       body.append(formatWriteNamedReg("rxTermFromRateTable", "good"))
+    } else {
+      // Every leg, whatever codes an earlier bring-up left in the table
+      body.append(formatWriteNamedReg("rxTermFromRateTable", f.formatLong(0)))
     }
 
     // No `align_rx_words`: the controller's aligner finds the word boundary
@@ -5069,10 +5081,53 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     // Only now release the controller: see above.
     body.append(formatWriteNamedReg("ucieControllerRst", f.formatLong(0)))
 
-    // Block until training completes. LinkStatus is the upper half of the
-    // pair that starts at LinkControl (`rawFormatEnable`, 8-byte aligned),
-    // and link_status is bit `Codegen.linkStatusLinkUpBit` of it (named
-    // after its first packed field, raw_format_enabled).
+    // Block until training completes, or the wait gives up
+    body.append(
+      f.formatFnCall(
+        if (swTrained) "wait_link_training_sw" else "wait_link_training",
+        args = Seq(f.formatConstantRef("linkUpPollTries"))
+      )
+    )
+
+    val suffix = if (zq) "_zq" else ""
+    val codes =
+      if (zq) Seq("res_on", "enp", "enn").map(Arg(_, Datatype.Long))
+      else Seq.empty
+    if (atRate)
+      sb.append(
+        f.formatFn(
+          (if (swTrained) "setup_ucie_digital_sw_trained"
+           else "setup_ucie_digital_at_rate") + suffix,
+          body.toString,
+          args = Arg("rate", Datatype.Long) +: codes
+        )
+      )
+    else
+      sb.append(f.formatFn("setup_ucie_digital" + suffix, body.toString, codes))
+    sb.toString
+  }
+
+  /** Waits for the UCIe controller's link to come up, for at most `polls` reads
+    * of LinkStatus, and meanwhile does what training needs of software: opens
+    * the clock gate for a rate change that waits on it (`clkUngateSrcMmio`)
+    * once the PLLs hold, and with `swTrained` runs the software trainer. Prints
+    * if the link is not up by then; LinkStatus says so too.
+    *
+    * The generated bring-ups end with it. The controller goes on retrying after
+    * their wait has given up (`Codegen.trainingRetries`), but nothing then
+    * serves the trainer or the clock gate, so a partner that starts late cannot
+    * train: call this again, `wait_link_training_sw` after
+    * `setup_ucie_digital_sw_trained*` and `wait_link_training` after the
+    * others, for as long as the partner may still start.
+    */
+  def formatWaitLinkTrainingFn(swTrained: Boolean = false): String = {
+    val name =
+      if (swTrained) "wait_link_training_sw" else "wait_link_training"
+    val body = new StringBuilder
+    // LinkStatus is the upper half of the pair that starts at LinkControl
+    // (`rawFormatEnable`, 8-byte aligned), and link_status is bit
+    // `Codegen.linkStatusLinkUpBit` of it (named after its first packed
+    // field, raw_format_enabled).
     val linkUpBit: Int =
       Codegen.linkStatusWordShift + Codegen.linkStatusLinkUpBit
     locally {
@@ -5120,7 +5175,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         val refused = new StringBuilder
         refused.append(
           f.formatPrintStmt(
-            "setup_ucie_digital: a rate change waits on a PLL that never " +
+            s"$name: a rate change waits on a PLL that never " +
               "locked; giving up with the clock gate shut"
           )
         )
@@ -5146,6 +5201,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       }
       val wait = new StringBuilder
       wait.append(f.formatDeclare("linkStatus"))
+      wait.append(f.formatDeclare("w"))
       wait.append(f.formatDeclare("cfgBusy"))
       wait.append(f.formatDeclare("cfgSrc"))
       if (swTrained)
@@ -5156,41 +5212,30 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
         wait.append(f.formatAssign("lastSub", f.formatLong(0xff)))
         wait.append(f.formatAssign("handled", f.formatLong(0xff)))
       }
-      wait.append(
-        f.formatForLoop("w", Codegen.linkUpPollTries, whileBody.toString)
-      )
+      whileBody.append(f.formatAssign("w", s"w + ${f.formatLong(1)}"))
+      wait.append(f.formatAssign("w", f.formatLong(0)))
+      wait.append(f.formatWhileLoop("w < polls", whileBody.toString))
       wait.append(
         f.formatIfStmt(
           s"((linkStatus >> ${f.formatLong(linkUpBit.toLong)}) & ${f
               .formatLong(1)}) == 0",
           f.formatPrintStmt(
-            "setup_ucie_digital: link training never brought the link up"
+            s"$name: the link is not up; the controller may still be " +
+              "retrying, so call this again once the partner has started"
           )
         )
       )
       body.append(f.formatBlock(wait.toString))
     }
-
-    val suffix = if (zq) "_zq" else ""
-    val codes =
-      if (zq) Seq("res_on", "enp", "enn").map(Arg(_, Datatype.Long))
-      else Seq.empty
-    if (atRate)
-      sb.append(
-        f.formatFn(
-          (if (swTrained) "setup_ucie_digital_sw_trained"
-           else "setup_ucie_digital_at_rate") + suffix,
-          body.toString,
-          args = Arg("rate", Datatype.Long) +: codes
-        )
-      )
-    else
-      sb.append(f.formatFn("setup_ucie_digital" + suffix, body.toString, codes))
-    sb.toString
+    f.formatFn(
+      name,
+      body.toString,
+      args = Seq(Arg("polls", Datatype.Long))
+    )
   }
 
-  /** One pass of the software trainer, inside `setup_ucie_digital_sw_trained`'s
-    * wait for link-up (its `sts`, `cal`, `sub`, `lastSub` and `handled`).
+  /** One pass of the software trainer, inside `wait_link_training_sw`'s loop
+    * (its `sts`, `cal`, `sub`, `lastSub` and `handled`).
     *
     * A basic trainer. It completes every calibration at once, sets no clock
     * phase the partner's Receiver-initiated point test asks for (the tile has
@@ -6475,9 +6520,11 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     sb.append(formatSetupUcieFn())
     sb.append(formatSetStrobeInActiveFn())
     sb.append(formatSetTxClkParkLowFn())
+    sb.append(formatWaitLinkTrainingFn())
     sb.append(formatSetupUcieDigitalFn())
     sb.append(formatSetupUcieDigitalFn(atRate = true))
     sb.append(formatTrainSwCenterTxFn())
+    sb.append(formatWaitLinkTrainingFn(swTrained = true))
     sb.append(formatSetupUcieDigitalFn(atRate = true, swTrained = true))
     sb.append(formatSeedLfsrsFn())
     sb.append(formatRunLfsrFn())
@@ -6668,12 +6715,15 @@ object GenUcieHeader {
     sb.append(cg.formatSetStrobeInActiveFn())
     sb.append(cg.formatSetTxClkParkLowFn())
     sb.append("\n")
+    sb.append(cg.formatWaitLinkTrainingFn())
+    sb.append("\n")
     sb.append(cg.formatSetupUcieDigitalFn())
     sb.append("\n")
     sb.append(cg.formatSetupUcieDigitalFn(atRate = true))
     sb.append("\n")
-    // `setup_ucie_digital_sw_trained` calls it
+    // `setup_ucie_digital_sw_trained` calls these
     sb.append(cg.formatTrainSwCenterTxFn())
+    sb.append(cg.formatWaitLinkTrainingFn(swTrained = true))
     sb.append("\n")
     sb.append(cg.formatSetupUcieDigitalFn(atRate = true, swTrained = true))
     sb.append("\n")

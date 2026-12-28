@@ -228,6 +228,15 @@ case class TwoDieBringup(
     // main clock period earlier, which undoes one step of its dividers'
     // power-up state.
     div4Coarse: Int = 0,
+    // Die B's, when not die A's.
+    div4CoarseB: Option[Int] = None,
+    // Both dies' forwarded clocks run from before the hand-over on, through
+    // MBINIT's bursts too (`txClkDirect`), instead of parking between them.
+    txClkDirect: Boolean = false,
+    // Die A's software gives up waiting for link-up after this many reads,
+    // well before die B starts, and once B has started calls
+    // `wait_link_training_sw` again. With `swTrainRate`.
+    giveUpPollsA: Option[Int] = None,
     // Waveforms of every signal, into the work directory.
     dumpWaves: Boolean = true,
     // Bench code run once both dies are prepared, before the hand-over (the
@@ -307,13 +316,16 @@ object ClockFallback {
   * have no reset, so each powers up in any state, and the TX quadrature
   * dividers' state against the TX data dividers' sets TxClkQ's lead in whole
   * main clock periods. `q4` is how many main clock periods the quadrature /4
-  * counter starts ahead (0 to 3), `q2` the /2's (0 or 1), the same on both
-  * dies. 0 and 0 are the model's own.
+  * counter starts ahead (0 to 3), `q2` the /2's (0 or 1), the same on both dies
+  * unless `q4B` gives die B's /4. 0 and 0 are the model's own.
   */
-case class DivPowerUp(q4: Int, q2: Int) {
-  require(q4 >= 0 && q4 < 4 && q2 >= 0 && q2 < 2)
+case class DivPowerUp(q4: Int, q2: Int, q4B: Option[Int] = None) {
+  require((q4 +: q4B.toSeq).forall(q => q >= 0 && q < 4) && q2 >= 0 && q2 < 2)
   def plusargs: Seq[String] =
-    for (die <- Seq("dieA", "dieB"); (n, k) <- Seq("q4" -> q4, "q2" -> q2))
+    for (
+      (die, q) <- Seq("dieA" -> q4, "dieB" -> q4B.getOrElse(q4));
+      (n, k) <- Seq("q4" -> q, "q2" -> q2)
+    )
       yield s"+mcs_${n}_$die=$k"
 }
 
@@ -344,7 +356,10 @@ class ControllerTwoDieTestDriver(cfg: TwoDieBringup) extends TwoDieTestDriver {
     ControllerTwoDieTestDriver.body(cfg, uiPs),
     dieItems = ControllerTwoDieTestDriver.dieItems(numLanes) +
       RepairClkDriverOffTestDriver.dieItems +
-      ControllerTwoDieTestDriver.srcDieItems,
+      ControllerTwoDieTestDriver.srcDieItems +
+      cfg.giveUpPollsA
+        .map(ControllerTwoDieTestDriver.givesUp(codegen, _))
+        .getOrElse(""),
     topItems = ControllerTwoDieTestDriver.topItems(numLanes, cfg.refMhz) +
       ControllerTwoDieTestDriver.srcTopItems(cfg) +
       cfg.extraTopItems
@@ -453,11 +468,11 @@ always @(negedge `TILE_A.PhyTestClkBypassEn or negedge `TILE_A.SbClkBypassEn or
          negedge `TILE_B.PhyTestClkBypassEn or negedge `TILE_B.SbClkBypassEn)
   if ($realtime > 0) $fatal(1, "a PHY test or sideband clock left its bypass pin");
 """)
-    if (cfg.div4Coarse != 0)
+    if (cfg.div4Coarse != 0 || cfg.div4CoarseB.isDefined)
       sb.append(s"""
 initial begin
   dieA.ctrl_div4_coarse = ${cfg.div4Coarse};
-  dieB.ctrl_div4_coarse = ${cfg.div4Coarse};
+  dieB.ctrl_div4_coarse = ${cfg.div4CoarseB.getOrElse(cfg.div4Coarse)};
 end
 """)
     for (dc <- cfg.pll8Dcoarse)
@@ -519,6 +534,28 @@ task automatic set_clocking_pll12_fallback(input [63:0] coarse, input [63:0] tap
 endtask
 """)
     sb.toString
+  }
+
+  /** Both dies' forwarded clocks run whatever the controller sends
+    * (`txClkDirect`), written with the lanes still PhyTest's.
+    */
+  val directClk: String = """
+  fork
+    begin `WRITE_UCIE(dieA.regDrv, `UCIE_RST, 64'h0); `WRITE_UCIE(dieA.regDrv, `TX_CLK_DIRECT, 64'h1); end
+    begin `WRITE_UCIE(dieB.regDrv, `UCIE_RST, 64'h0); `WRITE_UCIE(dieB.regDrv, `TX_CLK_DIRECT, 64'h1); end
+  join
+"""
+
+  /** `setup_gives_up(rate)`: the generated `setup_ucie_digital_sw_trained` with
+    * its wait for link-up cut to `polls` reads.
+    */
+  def givesUp(codegen: Codegen, polls: Int): String = {
+    val fn = codegen.formatSetupUcieDigitalFn(atRate = true, swTrained = true)
+    val wait = "wait_link_training_sw("
+    val at = fn.indexOf(wait) + wait.length
+    require(at >= wait.length && fn.indexOf(wait, at) < 0, "one wait expected")
+    (fn.substring(0, at) + s"64'd$polls" + fn.substring(fn.indexOf(")", at)))
+      .replace("task setup_ucie_digital_sw_trained(", "task setup_gives_up(")
   }
 
   /** Per die: the steps of `setup_ucie_digital`, cut where two dies must act
@@ -932,9 +969,10 @@ endtask
 // table's entry for rate `code` (0 or 3) sets them, or the direct registers
 // with `manual`, which hold the 4 GT/s phase.
 task automatic expect_tiles(input [3:0] code, input bit manual, input string what);
-  int div, coarse, taps;
+  int div, coarse, coarse_b, taps;
   div = code == 4'd3 ? 0 : 2;
   coarse = (code == 4'd0 && !manual) ? dieA.ctrl_div4_coarse : 0;
+  coarse_b = (code == 4'd0 && !manual) ? dieB.ctrl_div4_coarse : 0;
   taps = (code == 4'd3 && !manual) ? 34 : 25;
   $display("  %s: A /%0d phase %0d %0d taps edge %0d, B /%0d phase %0d %0d taps edge %0d", what,
            1 << `TILE_A.TxClkDiv, `TILE_A.TxClkPhase, $countones(`TILE_A.PhaseSel), `TILE_A.ClkGateEdgeSel,
@@ -944,8 +982,8 @@ task automatic expect_tiles(input [3:0] code, input bit manual, input string wha
   if (`TILE_A.ClkGateEdgeSel !== 1'b1 || `TILE_B.ClkGateEdgeSel !== 1'b1)
     $fatal(1, "%s: the tiles are not at edge select 1", what);
   if (`TILE_A.TxClkPhase != coarse || $countones(`TILE_A.PhaseSel) != taps ||
-      `TILE_B.TxClkPhase != coarse || $countones(`TILE_B.PhaseSel) != taps)
-    $fatal(1, "%s: the tiles are not at coarse phase %0d and %0d taps", what, coarse, taps);
+      `TILE_B.TxClkPhase != coarse_b || $countones(`TILE_B.PhaseSel) != taps)
+    $fatal(1, "%s: the tiles are not at coarse phase %0d (A), %0d (B) and %0d taps", what, coarse, coarse_b, taps);
 endtask
 
 // PLL8's edges on each die, for `wait_plls`.
@@ -1778,6 +1816,7 @@ begin : controller_two_die
     dieB.set_ungate_src(`CLK_UNGATE_SRC_MMIO, 64'd0);
   join
 """)
+      if (cfg.txClkDirect) sb.append(ControllerTwoDieTestDriver.directClk)
       if (cfg.dieBRegAccessNs > 0)
         sb.append(s"""
   dieB.regDrv.access_delay = ${cfg.dieBRegAccessNs}ns;
@@ -1789,10 +1828,24 @@ begin : controller_two_die
           .getOrElse("") +
           (if (cfg.parkLowOnly) s"die$die.set_tx_clk_park_low(64'd1); "
            else "") + s"die$die.$setup;"
+      // Die A's software gives up before die B starts, and waits again after
+      val aRun = cfg.giveUpPollsA match {
+        case Some(_) =>
+          s"""dieA.setup_gives_up(64'd${cfg.swTrainRate.get});
+      dieA.read_link_status(v[31:0]);
+      if (link_up(v[31:0])) $$fatal(1, "the link came up before die B started");
+      $$display("  %0.3f us: die A's software gave up, LTSM 0x%0h", $$realtime / 1e6, `LTSM_A.io_currentState);
+      #${cfg.dieBStartNs}ns;
+      $$display("  %0.3f us: die A's software waits again", $$realtime / 1e6);
+      dieA.wait_link_training_sw(`LINK_UP_POLL_TRIES);"""
+        case None => run("A")
+      }
       sb.append(s"""
   // Both chips' software at once, each polling its own link-up.
   fork
-    begin ${run("A")} end
+    begin
+      $aRun
+    end
     begin ${if (cfg.dieBStartNs > 0) s"#${cfg.dieBStartNs}ns; " else ""}${run(
           "B"
         )} end
@@ -1842,6 +1895,7 @@ begin : controller_two_die
   join
   status("prepared");
 """)
+      if (cfg.txClkDirect) sb.append(ControllerTwoDieTestDriver.directClk)
       sb.append(cfg.beforeHandover)
       if (cfg.alignWords)
         sb.append(s"""
@@ -2326,6 +2380,16 @@ object ControllerTwoDieSpec {
       scaledTimeoutUs = Some(20.0),
       timeoutCycles = 500000
     ),
+    // Software training with die A's software done waiting before die B
+    // starts: nothing then answers A's trainer, so training stops in
+    // MBINIT.CAL until A's software calls the wait again.
+    TwoDieBringup(
+      "train_in_software_once_die_A_waits_again_for_a_late_die_B",
+      swTrainRate = Some(3),
+      dieBStartNs = 70000,
+      giveUpPollsA = Some(64),
+      dumpWaves = false
+    ),
     TwoDieBringup("retrain_from_LinkControl_while_up", retrain = true),
     // Software changes Runtime Link Test Control during the retrain, so
     // LINKSPEED asks for PHYRETRAIN again before the link comes up. The bench
@@ -2673,6 +2737,32 @@ object ControllerTwoDieSpec {
       pendingBecause = Some(
         "MBINIT's fixed /4 phase fails in this power-up state; the phase is found per power-up"
       )
+    ),
+    // The dies' states need not match, and each die's coarse phase answers
+    // only for its own: a state each phase fails on, each on the other phase.
+    TwoDieBringup(
+      "train_with_die_A_3_periods_ahead_at_coarse_phase_2_and_die_B_2_ahead_at_0",
+      divPowerUp = Some(DivPowerUp(q4 = 3, q2 = 0, q4B = Some(2))),
+      div4Coarse = 2,
+      div4CoarseB = Some(0),
+      dumpWaves = false
+    ),
+    // With the forwarded clock running between MBINIT's bursts there is no
+    // first edge to misplace, so the state that fails above trains at the
+    // fixed phase, under the hardware tuner and the software trainer.
+    TwoDieBringup(
+      "train_with_the_forwarded_clock_running_and_the_div_4_powered_up_3_periods_ahead",
+      divPowerUp = Some(DivPowerUp(q4 = 3, q2 = 0)),
+      txClkDirect = true,
+      repairClkBypass = true,
+      dumpWaves = false
+    ),
+    TwoDieBringup(
+      "train_in_software_with_the_forwarded_clock_running_and_the_div_4_powered_up_3_periods_ahead",
+      swTrainRate = Some(3),
+      divPowerUp = Some(DivPowerUp(q4 = 3, q2 = 0)),
+      txClkDirect = true,
+      dumpWaves = false
     ),
     // The same for the /2, at the one rate that divides by 2: the software
     // trainer to 8 GT/s off PLL8.
