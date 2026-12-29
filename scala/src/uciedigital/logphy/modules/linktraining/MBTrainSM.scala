@@ -347,6 +347,14 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
   // The spec lets the Track Receiver stay disabled
   io.mbLaneCtrlIo.rxTrackEn := false.B
 
+  // Every Transmitter driving, for a state between two that drive them all
+  def driveTxLanes(): Unit = {
+    io.mbLaneCtrlIo.txDataEn.foreach(_ := true.B)
+    io.mbLaneCtrlIo.txClkEn := true.B
+    io.mbLaneCtrlIo.txValidEn := true.B
+    io.mbLaneCtrlIo.txTrackEn := true.B
+  }
+
   io.txPtTestReqIntfIo.start := false.B
   io.txPtTestReqIntfIo.patternType := PatternSelect.VALTRAIN
   io.txPtTestReqIntfIo.linkTrainingParameters.clockPhase := 0.U
@@ -495,8 +503,9 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
 
   val applyDegrade = WireInit(false.B)
 
-  // LINKSPEED abandons our messages once the remote asks for PHYRETRAIN, so
-  // none goes out after its req
+  // The remote's exit to PHY retrain req does not cancel our first LINKSPEED
+  // req, as the remote's responder waits for one. Ours goes out, then we
+  // follow the remote to PHYRETRAIN.
   val remoteRetrain = io.remoteExitingToPhyretrain || io.remotePhyRetrainReq
 
   // REPAIR names its Transmitter Lanes once, as it starts. Software may
@@ -1347,9 +1356,9 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
             completedLinkspeedStep1And2Flag := true.B
           }
 
-          when(io.txPtTestReqIntfIo.done && remoteRetrain) {
-            nextSubstate := MBTrainSubstate.s7
-          }.elsewhen(io.txPtTestReqIntfIo.done && laneHasErrors) {
+          // On to our first req, even after the remote's exit to PHY retrain
+          // req (see remoteRetrain)
+          when(io.txPtTestReqIntfIo.done && laneHasErrors) {
             nextSubstate := MBTrainSubstate.s2
           }.elsewhen(io.txPtTestReqIntfIo.done && !laneHasErrors) {
             nextSubstate := MBTrainSubstate.s5
@@ -1358,7 +1367,7 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
         is(MBTrainSubstate.s2) { // ERRORS FOUND
           io.doElectricalIdleTx := true.B
 
-          sbMsgExchanger.io.req.valid := !remoteRetrain
+          sbMsgExchanger.io.req.valid := true.B
           sbMsgExchanger.io.req.bits := PhyLinkMsg.create(
             SBM.MBTRAIN_LINKSPEED_ERROR_REQ
           )
@@ -1376,7 +1385,7 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
             }.elsewhen(!isWidthDegradePossible) {
               nextSubstate := MBTrainSubstate.s4 // EXIT TO SPEED DEGRADE
             }
-          }.elsewhen(remoteRetrain) {
+          }.elsewhen(remoteRetrain && sbMsgExchanger.io.msgSent) {
             nextSubstate := MBTrainSubstate.s7 // SYNC STATE
           }
         }
@@ -1392,8 +1401,9 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
           sbMsgExchanger.io.rxRefBitPattern.valid := sbMsgExchanger.io.msgSent
           sbMsgExchanger.io.rxRefBitPattern.bits := SBM.MBTRAIN_LINKSPEED_EXIT_TO_REPAIR_RESP
 
-          // The remote's speed degrade takes priority
-          when(io.remoteExitingToSpeedDegrade) {
+          // The remote's speed degrade takes priority, once our req is out,
+          // as the remote's responder waits for it
+          when(io.remoteExitingToSpeedDegrade && sbMsgExchanger.io.msgSent) {
             nextSubstate := MBTrainSubstate.s9 // SYNC STATE
           }.elsewhen(sbMsgExchanger.io.msgReceived) {
             requesterRdy := true.B
@@ -1427,7 +1437,8 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
           when(io.phyInRetrain) {
             when(io.changeInRuntimeLinkCtrlRegs || linkCtrlChangeSeen) {
               linkCtrlChangeSeen := true.B
-              sbMsgExchanger.io.req.valid := !remoteRetrain
+              // Sent even after the remote's own, which it answers
+              sbMsgExchanger.io.req.valid := true.B
               sbMsgExchanger.io.req.bits := PhyLinkMsg.create(
                 SBM.MBTRAIN_LINKSPEED_EXIT_TO_PHY_RETRAIN_REQ
               )
@@ -1437,9 +1448,7 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
               sbMsgExchanger.io.rxRefBitPattern.bits := SBM.MBTRAIN_LINKSPEED_EXIT_TO_PHY_RETRAIN_RESP
 
               requesterRdy := sbMsgExchanger.io.exchDone
-              when(remoteRetrain && !sbMsgExchanger.io.msgSent) {
-                nextSubstate := MBTrainSubstate.s7
-              }.elsewhen(io.requesterRdy && io.responderRdy) {
+              when(io.requesterRdy && io.responderRdy) {
                 nextSubstate := MBTrainSubstate.s0
                 nextState := MBTrainState.sTOPHYRETRAIN
               }
@@ -1453,7 +1462,7 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
           }
         }
         is(MBTrainSubstate.s6) { // DONE
-          sbMsgExchanger.io.req.valid := !remoteRetrain
+          sbMsgExchanger.io.req.valid := true.B
           sbMsgExchanger.io.req.bits := PhyLinkMsg.create(
             SBM.MBTRAIN_LINKSPEED_DONE_REQ
           )
@@ -1467,7 +1476,7 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
             !io.remoteErrorInLinkspeed &&
             !stallPending && !linkspeedDoneRespIsStall
 
-          when(io.remoteExitingToPhyretrain) {
+          when(io.remoteExitingToPhyretrain && sbMsgExchanger.io.msgSent) {
             nextSubstate := MBTrainSubstate.s7
           }.elsewhen(io.remoteExitingToRepair) {
             nextSubstate := MBTrainSubstate.s8
@@ -1567,6 +1576,9 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
       }
     }
     is(MBTrainState.sTOPHYRETRAIN) {
+      // PHYRETRAIN drives every Transmitter too. A cycle tri-stated here
+      // would cut a running forwarded clock short.
+      driveTxLanes()
       nextSubstate := MBTrainSubstate.s0
       when(io.goToState.valid) {
         prevState := 2.U
@@ -1585,6 +1597,10 @@ class MBTrainRequester(afeParams: AfeParams, sbParams: SidebandParams)
       }
     }
     is(MBTrainState.sTOLINKINIT) {
+      // As LINKSPEED before and LINKINIT after: a cycle tri-stated here cut
+      // the free running forwarded clock short, and the partner's RX
+      // dividers took the runt after the last per-lane check.
+      driveTxLanes()
       io.done := true.B
       when(io.goToState.valid) {
         // We answer every PM request with PMNAK, so the link never enters

@@ -224,18 +224,15 @@ class UcieClkRegs(
 
     // `freqSel` crosses from the sideband clock. It changes only in SPEEDIDLE
     // and is then held, so a word crossing is sound. The bits can skew for a
-    // cycle while it settles, and the table is read only after it stops.
-    val freqSelSync = withClockAndReset(clock, reset) {
-      Sync3.word(io.freqSel)
-    }
+    // cycle while it settles, and the table is read only after it stops. On
+    // the implicit asynchronous reset, as every register here.
+    val freqSelSync = Sync3.word(io.freqSel)
     val selected = rateCfg(freqSelSync(2, 0))
 
     // Lock crosses from the tile's own timing rather than any clock here. Each
     // bit is an independent level that settles once per wake-up, so a per-bit
     // synchronizer is the whole crossing.
-    val pllLockSync = withClockAndReset(clock, reset) {
-      Sync3.word(io.pllLock)
-    }
+    val pllLockSync = Sync3.word(io.pllLock)
 
     // CLOCK METERS
     //
@@ -408,9 +405,14 @@ class UcieClkRegs(
 
     // The table entry an apply copies: the one for `freqSel` as the apply
     // started, when it had settled. `freqSel` read at the copy, 32 cycles
-    // later, could be mid-change.
+    // later, could be mid-change. While idle it is the entry an apply would
+    // start on, so the gates an apply shuts as it starts are for the rate it
+    // moves to, not the last apply's.
     val applyRate = RegInit(0.U(3.W))
-    val applyEntry = rateCfg(applyRate)
+    val applyState = RegInit(ClkApplyState.idle)
+    val applyEntry = rateCfg(
+      Mux(applyState === ClkApplyState.idle, freqSelSync(2, 0), applyRate)
+    )
     val pending = Wire(new ClkRateCfgIO)
     pending.mainClkSel := Mux(freqSelAutoEn, applyEntry.mainClkSel, mainClkSel)
     pending.txClkDiv := Mux(freqSelAutoEn, applyEntry.txClkDiv, txClkDiv)
@@ -611,7 +613,6 @@ class UcieClkRegs(
     val phyTestLocked = !cfgGatePhyTest || livePhyTestBypass ||
       srcLocked(livePhyTestSrc)
     val sbLocked = !cfgGateSb || liveSbBypass || srcLocked(liveSbSrc)
-    val applyState = RegInit(ClkApplyState.idle)
 
     // `>=` rather than `===` so that a delay shortened mid-wait still ends it,
     // and a delay of zero releases the gate the cycle it is reached.
@@ -672,7 +673,9 @@ class UcieClkRegs(
       }.elsewhen(held =/= UcieClkRegs.freqSelSettleCycles.U) {
         held := held + 1.U
       }
-      held === UcieClkRegs.freqSelSettleCycles.U
+      // `held` clears only on the edge after a change, so the change itself
+      // must also hold it off
+      held === UcieClkRegs.freqSelSettleCycles.U && freqSelSync === last
     }
     val autoApply = freqSelAutoEn && freqSelSettled && !liveIsSelected
 
@@ -1096,7 +1099,9 @@ class UcieClkRegs(
       repairTxGating := false.B
     }
     io.rxClkFromTxQAck := repairAck
-    io.rxClkFromTxQ := rxClkFromTxQ || repairApplied
+    // Flopped like the selects below: software's bit and the sequencer meet
+    // here, and this is the RX clock mux's select
+    io.rxClkFromTxQ := flop(rxClkFromTxQ || repairApplied, false.B)
     repairDivRstWire := repairDivRst
     io.clkPhaseSel := flop(
       Mux(
@@ -1115,7 +1120,7 @@ class UcieClkRegs(
       ),
       false.B
     )
-    io.rxClkEn := rxClkEn && !repairGating
+    io.rxClkEn := flop(rxClkEn && !repairGating, false.B)
     io.phyTestClkEn := flop(Mux(manual, phyTestClkEn, fsmPhyTestClkEn), true.B)
     io.sbClkEn := flop(Mux(manual, sbClkEn, fsmSbClkEn), true.B)
     io.clksReady := flop(Mux(manual, manualClksReady, fsmClksReady), false.B)
@@ -1125,7 +1130,9 @@ class UcieClkRegs(
     )
 
     // Each PLL's loop state, through two flops per bit. The codes move while
-    // the PLL runs, so a read can mix two consecutive values.
+    // the PLL runs, the integer code every reference cycle, so a read can mix
+    // the bits of two values into a third, far from both. Software reads
+    // until two reads agree (`pll_lock_ungate`).
     def sync2(x: UInt): UInt = {
       val (stage0, stage1) =
         (RegInit(0.U(x.getWidth.W)), RegInit(0.U(x.getWidth.W)))

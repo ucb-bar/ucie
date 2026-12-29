@@ -13,6 +13,7 @@ import edu.berkeley.cs.chippy.{TLTester, TLTesterIO}
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.{Phy, PhyBumpsIO}
 import edu.berkeley.cs.uciedigital.phytest.PhyTest
+import edu.berkeley.cs.uciedigital.sideband.SidebandParams
 
 /** One direction of the package between two dies: every TX bump of one die to
   * the same RX bump of the other, through a transport delay. An undriven bump
@@ -146,16 +147,32 @@ class DieToDieChannel(numLanes: Int, delayPs: Double)
   * each other across two [[DieToDieChannel]]s. Each die has its own PHY clock
   * inputs (bypass, digital bypass, sideband bypass, reference), so a stimulus
   * can give die B a different phase or rate, as two chiplets with their own
-  * references have; die B also has its own chip reset. The chip clock is
-  * shared: no crossing joins the two dies' chip clocks, only each die's PHY
-  * clocks to the partner's.
+  * references have; die B also has its own chip reset. The chip clock is shared
+  * unless `splitChipClocks` gives die B its own (`clockB`), as two chips with
+  * their own clock pins have: then all of die B's chip domain, its testers and
+  * RAM included, runs on it. No crossing joins the two dies' chip clocks, only
+  * each die's PHY clocks to the partner's. `sidebandParams` builds both
+  * controllers with that sideband timing in place of `UcieTLParams.sim`'s.
+  * `writeBurst` puts a stream of writes beside die A's manager tester (see
+  * [[TwoDieWriteBurst]]).
   */
-class TwoDieTestHarness(channelDelayPs: Double, psij: Boolean = false)(implicit
+class TwoDieTestHarness(
+    channelDelayPs: Double,
+    psij: Boolean = false,
+    sidebandParams: Option[SidebandParams] = None,
+    splitChipClocks: Boolean = false,
+    writeBurst: Option[TwoDieWriteBurst] = None,
+    queueDepth: Option[Int] = None
+)(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
 ) extends LazyModule {
 
-  class Die(name: String) {
+  class Die(
+      name: String,
+      ownClock: Boolean = false,
+      writeBurst: Option[TwoDieWriteBurst] = None
+  ) {
     val clockNode = ClockSourceNode(Seq(ClockSourceParameters()))
     val tltReg = LazyModule(
       new TLTester(TestHarness.tltParams, TestHarness.beatBytes)
@@ -174,24 +191,55 @@ class TwoDieTestHarness(channelDelayPs: Double, psij: Boolean = false)(implicit
       new UcieTL(
         UcieTLParams(
           includeDefaultModels = includeDefaultModels,
-          sim = true,
+          sim = sidebandParams.isEmpty,
+          sidebandParams = sidebandParams.getOrElse(SidebandParams()),
           maxInflight = 1,
-          psijTrackerLane = Option.when(psij)(4)
+          psijTrackerLane = Option.when(psij)(4),
+          queueParams = queueDepth.fold(UcieTLParams().queueParams)(d =>
+            UcieTLParams().queueParams.copy(depth = d)
+          )
         ),
         Seq(AddressSet(0x0, 0xffffL)),
         TestHarness.beatBytes,
         TestHarness.beatBytes
       )
     ).suggestName(s"${name}_ucieTL")
+    val burst = writeBurst.map { b =>
+      LazyModule(
+        new UcieTLTrafficDriver(
+          s"${name}_burst",
+          b.requests(TestHarness.beatBytes),
+          b.sources,
+          TestHarness.beatBytes,
+          pausable = true
+        )
+      ).suggestName(s"${name}_burst")
+    }
+
+    // The harness's TileLink monitors run on its own clock, die A's, so a die
+    // on its own clock binds its ports without them. `UcieTL` still monitors
+    // its own nodes.
+    private def bind(body: Parameters => Unit): Unit =
+      if (ownClock) org.chipsalliance.diplomacy.DisableMonitors(body)
+      else body(p)
 
     ucieTL.digitalClockNode := clockNode
-    ucieTL.regNode := tltReg.node
-    tlRam.node := ucieTL.clientNode
-    ucieTL.managerNode := tltMb.node
+    bind { implicit p =>
+      ucieTL.regNode := tltReg.node
+      tlRam.node := ucieTL.clientNode
+      burst match {
+        case None => ucieTL.managerNode := tltMb.node
+        case Some(b) =>
+          val xbar = TLXbar()
+          xbar := tltMb.node
+          xbar := b.node
+          ucieTL.managerNode := xbar
+      }
+    }
   }
 
-  val dieA = new Die("dieA")
-  val dieB = new Die("dieB")
+  val dieA = new Die("dieA", writeBurst = writeBurst)
+  val dieB = new Die("dieB", ownClock = splitChipClocks)
 
   lazy val module = new Impl
   class Impl extends LazyModuleImp(this) {
@@ -218,15 +266,47 @@ class TwoDieTestHarness(channelDelayPs: Double, psij: Boolean = false)(implicit
       // Each forwarded clock as it reaches the far die's bump.
       val fwdClkAtoB = Output(Clock())
       val fwdClkBtoA = Output(Clock())
+      // Die B's chip clock, with `splitChipClocks`.
+      val clockB = Input(Clock())
+      // Die A's write stream, with `writeBurst`: run (it starts on the first
+      // rise and pauses while low), every response in, responses so far,
+      // whether one was wrong, and the first that was.
+      val burstStartA = Input(Bool())
+      val burstDoneA = Output(Bool())
+      val burstResponsesA = Output(UInt(32.W))
+      val burstErrorA = Output(Bool())
+      val burstErrorReqA = Output(UInt(32.W))
     })
 
     for (o <- dieA.clockNode.out) {
       o._1.clock := clock
       o._1.reset := reset
     }
+    val clockB = if (splitChipClocks) io.clockB else clock
     for (o <- dieB.clockNode.out) {
-      o._1.clock := clock
+      o._1.clock := clockB
       o._1.reset := io.resetB
+    }
+    // Die B's testers and RAM sit in its chip domain, reset with it.
+    if (splitChipClocks)
+      for (m <- Seq(dieB.tltReg.module, dieB.tltMb.module, dieB.tlRam.module)) {
+        m.clock := io.clockB
+        m.reset := io.resetB
+      }
+    dieA.burst match {
+      case Some(b) =>
+        b.module.io.start := io.burstStartA
+        b.module.io.pause.get := !io.burstStartA
+        b.module.io.dReady := true.B
+        io.burstDoneA := b.module.io.finished
+        io.burstResponsesA := b.module.io.responses
+        io.burstErrorA := b.module.io.error
+        io.burstErrorReqA := b.module.io.errorReq
+      case None =>
+        io.burstDoneA := false.B
+        io.burstResponsesA := 0.U
+        io.burstErrorA := false.B
+        io.burstErrorReqA := 0.U
     }
     io.regA <> dieA.tltReg.module.io
     io.mbA <> dieA.tltMb.module.io
@@ -263,6 +343,24 @@ class TwoDieTestHarness(channelDelayPs: Double, psij: Boolean = false)(implicit
   }
 }
 
+/** `writes` one-beat writes from die A into die B's RAM with up to `sources`
+  * outstanding, then the same words read back, as a DMA engine or several cores
+  * storing to the partner would load the link. Word i sits at byte 8i and holds
+  * `tag` plus i.
+  */
+case class TwoDieWriteBurst(
+    writes: Int = 512,
+    sources: Int = 128,
+    tag: BigInt = BigInt("5a5a000000000000", 16)
+) {
+  def requests(beatBytes: Int): Seq[UcieTLRequest] =
+    Seq.tabulate(writes)(i =>
+      UcieTLRequest(i * beatBytes, isWrite = true, data = tag + i)
+    ) ++ Seq.tabulate(writes)(i =>
+      UcieTLRequest(i * beatBytes, isWrite = false, data = tag + i)
+    )
+}
+
 /** A stimulus for [[TwoDieTestHarness]], in SystemVerilog. Each die gets a
   * module of its own holding its register drivers (`regDrv`, `mbDrv`) and every
   * `Codegen` sequence, so the stimulus calls `dieA.setup_ucie()` or
@@ -297,6 +395,50 @@ abstract class TwoDieTestDriver extends TestDriver {
     */
   def sampleFloorPs: Double = 20.0
 
+  /** Half period of die B's own chip clock, in ps, or none for die A's (1000,
+    * 500 MHz). Two chips each take their chip clock from a pin, so a board can
+    * run them at different rates.
+    */
+  def chipBHalfPeriodPs: Option[Double] = None
+
+  /** A stream of writes from die A into die B's RAM, which runs while
+    * `burstStartA` is high.
+    */
+  def writeBurstA: Option[TwoDieWriteBurst] = None
+
+  /** Whether the PLL reference runs. Without it the pin is held low on both
+    * dies, as on a board whose reference is missing or with both PLLs dead:
+    * only the bypass pins clock the chips.
+    */
+  def refClockRunning: Boolean = true
+
+  /** Whether the board drives the three bypass clock pins (the main clock's,
+    * the PHY test clock's and the sideband clock's). Without them each pin is
+    * held low on both dies, and the PLLs are the only clocks.
+    */
+  def bypassClocksDriven: Boolean = true
+
+  /** Whether the sideband bypass pin runs on both dies. Held low, there is no
+    * sideband clock (the PLLs' sideband dividers aside), so the UCIe controller
+    * never leaves reset and nothing may touch its window.
+    */
+  def sidebandBypassRunning: Boolean = true
+
+  /** Half period of die B's PHY test clock bypass pin, in ps: die A's unless a
+    * board gives each chip its own generator.
+    */
+  def digitalBypassHalfPeriodPsB: Double = digitalBypassHalfPeriodPs
+
+  /** Every mainband queue's depth on both dies, or `UcieTLParams`' default. */
+  def queueDepth: Option[Int] = None
+
+  /** When each pin starts toggling on both dies, in ps from time zero, by pin:
+    * "bypass", "digital", "sideband" or "ref". Until then the pin is held low,
+    * as on a board whose generator starts late, so the domains it clocks keep
+    * their power-up state through the chip reset. Unlisted pins start at zero.
+    */
+  def clockStartPs: Map[String, Double] = Map.empty
+
   val tltRegA = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltMbA = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
   val tltRegB = IO(Flipped(new TLTesterIO(TestHarness.tltParams)))
@@ -311,18 +453,49 @@ abstract class TwoDieTestDriver extends TestDriver {
   val faultValidAtoB = IO(Output(Bool()))
   val fwdClkAtoB = IO(Input(Clock()))
   val fwdClkBtoA = IO(Input(Clock()))
+  val digitalClockB = IO(Output(Clock()))
+  val burstStartA = IO(Output(Bool()))
+  val burstDoneA = IO(Input(Bool()))
+  val burstResponsesA = IO(Input(UInt(32.W)))
+  val burstErrorA = IO(Input(Bool()))
+  val burstErrorReqA = IO(Input(UInt(32.W)))
 
   val codegen = new Codegen(new SystemVerilogFormatter)
 
   /** Die B's version of a clock with half period `halfPs`: die A's, started
     * `dieBPhasePs` later.
     */
-  private def dieBClock(name: String, halfPs: Double): String =
-    s"""  initial begin
+  private def dieBClock(
+      name: String,
+      halfPs: String,
+      held: Boolean = false,
+      startPs: Double = 0.0
+  ): String =
+    if (held) s"  initial $name = 1'b0;"
+    else
+      s"""  initial begin
        |    $name = 1'b0;
-       |    #($dieBPhasePs);
+       |    #(${dieBPhasePs + startPs});
        |    forever #($halfPs) $name = ~$name;
        |  end""".stripMargin
+
+  /** Die A's clock: toggles every `halfPs`, from `startPs`, unless `held` low.
+    */
+  private def dieAClock(
+      name: String,
+      halfPs: String,
+      held: Boolean,
+      startPs: Double = 0.0
+  ): String =
+    if (held) s"// $name held low"
+    else if (startPs == 0.0) s"always #($halfPs) $name = ~$name;"
+    else s"initial begin #($startPs); forever #($halfPs) $name = ~$name; end"
+
+  private def startPs(pin: String): Double = clockStartPs.getOrElse(pin, 0.0)
+
+  /** Whether the sideband bypass pins run. */
+  private def sbClockRunning: Boolean =
+    bypassClocksDriven && sidebandBypassRunning
 
   private def busPorts(bus: String): String =
     s"""  output reg [63:0] ${bus}_req_bits_addr,
@@ -390,6 +563,12 @@ module ${name}(
   output reg faultValidAtoB,
   input fwdClkAtoB,
   input fwdClkBtoA,
+  output reg digitalClockB,
+  output reg burstStartA,
+  input burstDoneA,
+  input [31:0] burstResponsesA,
+  input burstErrorA,
+  input [31:0] burstErrorReqA,
 ${busPorts("tltRegA")},
 ${busPorts("tltMbA")},
 ${busPorts("tltRegB")},
@@ -400,7 +579,9 @@ ${busIntf("tltMbA")}
 ${busIntf("tltRegB")}
 ${busIntf("tltMbB")}
   ${name}_die dieA(.digitalClock(digitalClock), .regIntf(tltRegA), .mbIntf(tltMbA));
-  ${name}_die dieB(.digitalClock(digitalClock), .regIntf(tltRegB), .mbIntf(tltMbB));
+  ${name}_die dieB(.digitalClock(${
+          if (chipBHalfPeriodPs.isDefined) "digitalClockB" else "digitalClock"
+        }), .regIntf(tltRegB), .mbIntf(tltMbB));
   // The sampling checks first, since a stimulus may hold them.
 ${Codegen.indent(
           RepairSampleCheck.items(
@@ -436,21 +617,75 @@ ${Codegen.indent(topItems)}
   initial clkPBrokenAtoB = 1'b0;
   initial faultDataAtoB = '0;
   initial faultValidAtoB = 1'b0;
+  initial burstStartA = 1'b0;
   always #1000 digitalClock = ~digitalClock;
-  // Die A's analog bypass: the main clock it divides. 8 GHz unless the driver
+  // Die B's chip clock, ${chipBHalfPeriodPs.fold(
+          "unused: die B runs on die A's"
+        )(h => s"${1e6 / (2 * h)} MHz")}.
+  initial digitalClockB = 1'b0;
+  always #${chipBHalfPeriodPs.getOrElse(1000.0)} digitalClockB = ~digitalClockB;
+${
+          if (bypassClocksDriven)
+            s"""  // Die A's analog bypass: the main clock it divides. 8 GHz unless the driver
   // says otherwise.
-  always #${bypassHalfPeriodPs} ucieBypassClock = ~ucieBypassClock;
-  always #${digitalBypassHalfPeriodPs} ucieDigitalBypassClock = ~ucieDigitalBypassClock;
-  always #625 ucieSidebandBypassClock = ~ucieSidebandBypassClock;
-  always #${refHalfPeriodPs} ucieRefClock = ~ucieRefClock;
+  ${dieAClock(
+                "ucieBypassClock",
+                bypassHalfPeriodPs.toString,
+                false,
+                startPs("bypass")
+              )}"""
+          else "  // No bypass clocks: the three pins stay low on both dies."
+        }
+  // Each die's PHY test clock bypass pin, whose half period a stimulus may
+  // change while it runs, as the lab turns a generator's frequency.
+  real dig_half_ps_a = ${digitalBypassHalfPeriodPs};
+  real dig_half_ps_b = ${digitalBypassHalfPeriodPsB};
+  ${dieAClock(
+          "ucieDigitalBypassClock",
+          "dig_half_ps_a",
+          !bypassClocksDriven,
+          startPs("digital")
+        )}
+  ${dieAClock(
+          "ucieSidebandBypassClock",
+          "625.0",
+          !sbClockRunning,
+          startPs("sideband")
+        )}
+  ${dieAClock(
+          "ucieRefClock",
+          refHalfPeriodPs.toString,
+          !refClockRunning,
+          startPs("ref")
+        )}
   // Die B's clocks: the same, ${
           if (dieBPhasePs == 0.0) "in step with die A's"
           else s"$dieBPhasePs ps behind die A's"
         }.
-${dieBClock("ucieBypassClockB", bypassHalfPeriodPs)}
-${dieBClock("ucieDigitalBypassClockB", digitalBypassHalfPeriodPs)}
-${dieBClock("ucieSidebandBypassClockB", 625.0)}
-${dieBClock("ucieRefClockB", refHalfPeriodPs)}
+${dieBClock(
+          "ucieBypassClockB",
+          bypassHalfPeriodPs.toString,
+          !bypassClocksDriven,
+          startPs("bypass")
+        )}
+${dieBClock(
+          "ucieDigitalBypassClockB",
+          "dig_half_ps_b",
+          !bypassClocksDriven,
+          startPs("digital")
+        )}
+${dieBClock(
+          "ucieSidebandBypassClockB",
+          "625.0",
+          !sbClockRunning,
+          startPs("sideband")
+        )}
+${dieBClock(
+          "ucieRefClockB",
+          refHalfPeriodPs.toString,
+          !refClockRunning,
+          startPs("ref")
+        )}
 
 
   initial begin
@@ -470,7 +705,13 @@ ${dieBClock("ucieRefClockB", refHalfPeriodPs)}
     reset = 1'b1;
     resetB = 1'b1;
     repeat(5) @(posedge digitalClock);
-    reset = 1'b0;
+    reset = 1'b0;${
+          if (chipBHalfPeriodPs.isDefined)
+            """
+    // Off an edge of die B's own clock
+    @(negedge digitalClockB);"""
+          else ""
+        }
     resetB = 1'b0;
     repeat(5) @(posedge digitalClock);
 ${Codegen.indent(body, n = 2)}
@@ -665,12 +906,14 @@ object DataSampleCheck {
 }
 
 /** `driver` on a [[TwoDieTestHarness]]; `psij` puts the PSIJ tracker on RX data
-  * lane 4 of both dies.
+  * lane 4 of both dies, and `sidebandParams` sets both controllers' sideband
+  * timing.
   */
 class TwoDieSimTop[T <: TwoDieTestDriver](
     driver: => T,
     channelDelayPs: Double,
-    psij: Boolean = false
+    psij: Boolean = false,
+    sidebandParams: Option[SidebandParams] = None
 )(implicit
     p: Parameters,
     includeDefaultModels: Boolean = true
@@ -679,7 +922,16 @@ class TwoDieSimTop[T <: TwoDieTestDriver](
 
   withClockAndReset(drv.digitalClock, drv.reset) {
     val harness = Module(
-      LazyModule(new TwoDieTestHarness(channelDelayPs, psij)).module
+      LazyModule(
+        new TwoDieTestHarness(
+          channelDelayPs,
+          psij,
+          sidebandParams,
+          splitChipClocks = drv.chipBHalfPeriodPs.isDefined,
+          writeBurst = drv.writeBurstA,
+          queueDepth = drv.queueDepth
+        )
+      ).module
     )
     harness.io.ucieBypassClock := drv.ucieBypassClock
     harness.io.ucieDigitalBypassClock := drv.ucieDigitalBypassClock
@@ -699,6 +951,12 @@ class TwoDieSimTop[T <: TwoDieTestDriver](
     harness.io.faultValidAtoB := drv.faultValidAtoB
     drv.fwdClkAtoB := harness.io.fwdClkAtoB
     drv.fwdClkBtoA := harness.io.fwdClkBtoA
+    harness.io.clockB := drv.digitalClockB
+    harness.io.burstStartA := drv.burstStartA
+    drv.burstDoneA := harness.io.burstDoneA
+    drv.burstResponsesA := harness.io.burstResponsesA
+    drv.burstErrorA := harness.io.burstErrorA
+    drv.burstErrorReqA := harness.io.burstErrorReqA
   }
 }
 

@@ -35,8 +35,9 @@ import edu.berkeley.cs.uciedigital.phy.macros.clocking._
   * register bits that also move other pins is decoded or ganged. The test
   * writes the whole map, register bit to pins, next to the log.
   *
-  * The link under test has the PSIJ tracker and trainer PLL, so their pins are
-  * checked with the rest.
+  * The link under test has the PSIJ tracker and trainer PLL, and the ZQ
+  * calibration, so their pins are checked with the rest. The ZQ macro's pins
+  * are software's in manual mode (`zqManualEn`), which the test holds on.
   *
   * The pin list is only as complete as the blackboxes: a pin a macro has but
   * its blackbox leaves out is invisible here. Every blackbox the design
@@ -58,13 +59,19 @@ object ControlPins {
   // The blackboxes alone, for their ports
   private implicit val noModels: Boolean = false
 
-  /** The link under test: the default, with the PSIJ tracker and trainer PLL.
+  /** The link under test: the default, with the PSIJ tracker and trainer PLL,
+    * and the ZQ calibration, as the simulated harness has.
     */
   val params: UcieTLParams =
-    Codegen.ucieParams.copy(psijTrackerLane = Some(4), hasPsijPll = true)
+    Codegen.ucieParams.copy(
+      psijTrackerLane = Some(4),
+      hasPsijPll = true,
+      hasZqCal = true
+    )
 
-  /** Its register map. A link without the PSIJ macros has the same layout, but
-    * their fields there are read-only, so the flips come from this one.
+  /** Its register map. A link without the PSIJ macros or the ZQ calibration has
+    * the same layout, but their fields there are read-only, so the flips come
+    * from this one.
     */
   lazy val regmap = Codegen.regmapFor(params)
 
@@ -91,6 +98,8 @@ object ControlPins {
     ),
     Macro("psij_pll_top", () => new PsijPll),
     Macro("SIDEBAND_TX", () => new VerilogSbDriver, Set("EVEN", "ODD")),
+    // `IO_signal` is the ZQ bump, with the board's resistor on it
+    Macro("ZQ_CAL", () => new VerilogZqCal, Set("IO_signal")),
     Macro("sb_rx", () => new SbReceiver, Set("D2D_RX")),
     Macro("High_Speed_Driver", () => new VerilogPadDriver, Set("IN")),
     Macro("clock_receiver_v2", () => new ClkRx(ClkRxKind.HighSpeed)),
@@ -104,6 +113,7 @@ object ControlPins {
   val notAnalog: Map[String, String] = Map(
     "ucie_rst_sync" -> "a reset synchronizer: its only input past its clock is the UCIe reset",
     "dcc_cal" -> "a corrector's controller, digital; the tile pins it drives are checked",
+    "zq_cal_ctrl" -> "the ZQ calibration's controller, digital; the macro pins it drives are checked",
     "plusarg_reader" -> "a simulation utility"
   )
 
@@ -172,6 +182,8 @@ bind ${m.name} cpmon_${m.name} cpmon(.*);
     "psijPll(En|AutoEn|Kp|Ki|CodeInit|CodeByp|Dbias|Dcoarse)",
     "psijPll(LmsEn|TrnAuto|W0Manual|TrkEn|Freeze|PhisSel|MuSh0|MuSh1)",
     "psijPll(GearEn|TrkSel|ListenSel|ThrK|MonSel|MonHold)|txDebugClkFromPsijPll",
+    // The ZQ macro in manual mode, which the test holds
+    "zqManual(Clk|Swap|ResOnPad|ResOnInt|Enp|Enn)",
     // The raw overrides (`UcieAnalogRegs`)
     "(tx|rx)DccRaw_\\d+_(enN|enPB|misc)(_\\d+)?",
     "debugMuxRaw_\\d+",
@@ -420,6 +432,8 @@ begin : control_pins
   setup_ucie();
   // Every clock output straight from its register: no apply, no rate table
   `WRITE_UCIE(regDrv, `CLK_MANUAL_EN, 64'h1);
+  // The ZQ macro driven from its manual registers, not the controller's search
+  `WRITE_UCIE(regDrv, `ZQ_MANUAL_EN, 64'h1);
 ${
         if (raw)
           ControlPins.rawSelects

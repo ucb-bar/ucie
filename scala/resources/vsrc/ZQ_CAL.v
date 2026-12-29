@@ -25,6 +25,10 @@
 //
 // Plusargs: +ZQ_REXT=<ohm> (default 50), +ZQ_VOS_T/U/D=<fraction of VDDQ> comparator offsets
 // (default 0), +ZQ_SCALE_T/U/D=<factor> scale the termination / pull-up / pull-down.
+// +ZQ_FLOAT=<fraction of VDDQ>: a node that nothing conducts on floats there instead: the pad
+// with no resistor, no termination leg and no pull-down segment on, and the pull-up's node with
+// no load and no pull-up segment on. Which way a floating node goes is not known, so a test
+// tries both.
 //
 // The supplies VDD, VDDQ and VSS are not ports here. The probe pins PULL_UP_Voltage and
 // Vref1..3 are left out.
@@ -45,7 +49,8 @@ module ZQ_CAL (
   localparam real REF_T = 0.5, REF_U = 11.0 / 18.0, REF_D = 2.0 / 5.0;
   localparam real SETTLE_MIN_PS = 140000.0;
 
-  real rext, vos_t, vos_u, vos_d, scale_t, scale_u, scale_d;
+  real rext, vos_t, vos_u, vos_d, scale_t, scale_u, scale_d, v_float;
+  reg floats;
   // Termination: R = RU_TERM / legs. Pull-up and pull-down: R = A + B / segments, the pull-down
   // rising with its own voltage by KV_PD per VDDQ.
   real RU_TERM, A_PU, B_PU, A_PD, B_PD, KV_PD;
@@ -57,6 +62,8 @@ module ZQ_CAL (
     if (!$value$plusargs("ZQ_SCALE_T=%f", scale_t)) scale_t = 1.0;
     if (!$value$plusargs("ZQ_SCALE_U=%f", scale_u)) scale_u = 1.0;
     if (!$value$plusargs("ZQ_SCALE_D=%f", scale_d)) scale_d = 1.0;
+    floats = 1'b0;
+    if ($value$plusargs("ZQ_FLOAT=%f", v_float)) floats = 1'b1;
     RU_TERM = 2720.0 * scale_t;
     A_PU = 5.5 * scale_u;
     B_PU = 150.0 * scale_u;
@@ -88,10 +95,11 @@ module ZQ_CAL (
     r_pu = ones(ENP) == 0 ? ROFF : A_PU + B_PU / ones(ENP);
     // The pull-up's node: a divider, or VDDQ with nothing loading it.
     v_int = r_load >= ROFF ? 1.0 : r_load / (r_pu + r_load);
+    if (floats && r_load >= ROFF && r_pu >= ROFF) v_int = v_float;
     // The pad: the external resistor against the termination and the pull-down, which depends on
     // its own voltage, so iterate. VSS with no resistor.
     if (!IO_signal) begin
-      v_pad = 0.0;
+      v_pad = (floats && r_term >= ROFF && ones(ENN) == 0) ? v_float : 0.0;
     end else begin
       v_pad = 1.0;
       for (it = 0; it < 20; it = it + 1) begin

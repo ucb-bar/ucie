@@ -253,6 +253,23 @@ ${dccTxLanes.map(_.write(DccMode.Bypass)).mkString("\n")}
   expect_16gts("after a UCIe reset and a second bring-up");
   traffic(8, 64'h9999_0000_0000_0000);
 
+  // 6. The bring-up once more on the live link, with no reset. It must restart
+  // the controller itself: one left running would keep the link up, and the
+  // bring-up would return at once on the old training.
+  $$display("== a third setup_ucie_digital_at_rate on the live link");
+  t0 = $$time;
+  fork
+    setup_ucie_digital_at_rate(64'd3);
+    begin
+      wait (`LTSM.io_currentState == 0);
+      $$display("  the controller restarted %0d ns after the bring-up started", ($$time - t0) / 1000);
+    end
+  join
+  $$display("== link up again %0d ns after the third bring-up started", ($$time - t0) / 1000);
+  expect_up("after a bring-up on the live link");
+  expect_16gts("after a bring-up on the live link");
+  traffic(8, 64'haaaa_0000_0000_0000);
+
   check_repair_sampling();
   check_data_sampling();
   if (fails != 0) $$fatal(1, "%0d diagnostics checks failed", fails);

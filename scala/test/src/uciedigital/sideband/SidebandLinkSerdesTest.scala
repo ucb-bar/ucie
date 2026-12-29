@@ -1445,6 +1445,9 @@ class SidebandLinkSerdesTest
         val out = new Bundle {
           val bits = Output(UInt(sbLinkW.W))
           val fwClock = Output(Bool())
+          // The bumps as a receiver reads them, see [[SbBumpProbe]]
+          val rxPulse = Output(Bool())
+          val rxBit = Output(Bool())
         }
       }
       val deserializerIO = new Bundle {
@@ -1478,6 +1481,13 @@ class SidebandLinkSerdesTest
 
     io.serializerIO.out.bits := sbData
     io.serializerIO.out.fwClock := sbClk
+    val probe = Module(new SbBumpProbe)
+    probe.io.clock := clock
+    probe.io.reset := reset.asAsyncReset
+    probe.io.data := sbData
+    probe.io.fwClock := sbClk
+    io.serializerIO.out.rxPulse := probe.io.pulse
+    io.serializerIO.out.rxBit := probe.io.bit
 
     des.io.in.bits := sbData
     des.io.in.fwClock := sbClk
@@ -1648,9 +1658,6 @@ class SidebandLinkSerdesTest
           val secondWidth = bitWidthForOpcode(secondOpcode)
           val firstData = dataForOpcode(firstOpcode, firstWidth)
           val secondData = dataForOpcode(secondOpcode, secondWidth)
-          val cyclesToFinalWait =
-            firstWidth + (((firstWidth / 64) - 1) * 32) + 1
-          var acceptedSecond = false
 
           resetLoopback(c)
 
@@ -1660,26 +1667,50 @@ class SidebandLinkSerdesTest
           c.clock.step()
           c.io.serializerIO.in.msg.valid.poke(false.B)
 
-          c.clock.step(cyclesToFinalWait)
-
-          c.io.serializerIO.in.msg.bits.poke(secondData.U)
-          c.io.serializerIO.in.msg.valid.poke(true.B)
-          for (_ <- 0 until 32) {
-            c.io.serializerIO.out.bits.expect(0.U)
-            c.io.serializerIO.out.fwClock.expect(false.B)
-            acceptedSecond ||= c.io.serializerIO.in.msg.ready
-              .peek()
-              .litToBoolean
+          // Counts the forwarded clock pulses at the receiver, and the cycles
+          // with none between them, up to the second packet's first bit. The
+          // second packet is queued once the first is all out, while the
+          // serializer still waits.
+          var seen = 0
+          var idle = 0
+          var finalGap = 0
+          var offered = false
+          var acceptedSecond = false
+          var guard = 0
+          while (seen <= firstWidth) {
+            if (seen == firstWidth && !offered) {
+              c.io.serializerIO.in.msg.bits.poke(secondData.U)
+              c.io.serializerIO.in.msg.valid.poke(true.B)
+              offered = true
+            }
+            acceptedSecond ||= offered &&
+              c.io.serializerIO.in.msg.ready.peek().litToBoolean
             c.clock.step()
             if (acceptedSecond) {
               c.io.serializerIO.in.msg.valid.poke(false.B)
             }
+            if (c.io.serializerIO.out.rxPulse.peek().litToBoolean) {
+              if (seen == 64 && firstWidth == 128) {
+                assert(idle >= 32, s"only $idle UI between the beats")
+              }
+              if (seen == firstWidth) finalGap = idle
+              seen += 1
+              idle = 0
+            } else {
+              idle += 1
+              if (seen == firstWidth) {
+                c.io.serializerIO.out.bits.expect(0.U)
+              }
+            }
+            guard += 1
+            assert(guard < 1000, "The second packet never started")
           }
 
           assert(
             acceptedSecond,
             "Serializer did not accept the queued back-to-back packet"
           )
+          assert(finalGap >= 32, s"only $finalGap UI between the packets")
           expectLoopbackPacket(c, firstData, firstWidth)
           expectLoopbackPacket(c, secondData, secondWidth)
         }

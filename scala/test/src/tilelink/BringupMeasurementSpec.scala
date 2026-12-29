@@ -6,19 +6,21 @@ import edu.berkeley.cs.uciedigital.{AmsLevel, Utils}
 import edu.berkeley.cs.uciedigital.phy.Phy
 
 /** One line rate as bring-up software sets it with the direct registers:
-  * `mainClkSel` `src` (0 PLL8, 1 PLL12, 2 PLL8's X2 clock) divided by `div`
-  * (`txClkDiv`: 0 for /1, 1 for /2, 2 for /4), off a shared `refMhz` reference.
+  * `mainClkSel` `src` (0 PLL8, 1 PLL12, 2 PLL8's X2 clock, 3 the analog bypass
+  * pin at the two-die bench's 8 GHz) divided by `div` (`txClkDiv`: 0 for /1, 1
+  * for /2, 2 for /4), off a shared `refMhz` reference.
   */
 case class BringupRate(src: Int, div: Int, refMhz: Double = 100.0) {
-  require(src >= 0 && src <= 2 && div >= 0 && div <= 2)
+  require(src >= 0 && src <= 3 && div >= 0 && div <= 2)
   def mainGhz: Double = src match {
     case 0 => 0.08 * refMhz
     case 1 => 0.12 * refMhz
-    case _ => 0.16 * refMhz
+    case 2 => 0.16 * refMhz
+    case _ => 1000.0 / (2 * 62.5)
   }
   def gtps: Double = 2.0 * mainGhz / (1 << div)
   def uiPs: Double = 1000.0 / gtps
-  def source: String = Seq("PLL8", "PLL12", "PLL8_X2")(src)
+  def source: String = Seq("PLL8", "PLL12", "PLL8_X2", "bypass")(src)
   def name: String = f"${gtps}%.2f_GT_s_off_${source}_div_${1 << div}"
     .replace('.', 'p')
 
@@ -56,7 +58,8 @@ case class BringupRate(src: Int, div: Int, refMhz: Double = 100.0) {
     * in ps rms: the bathtubs' (1.4 at 24 and 32 GT/s, 1.8 below), as silicon
     * always has some.
     */
-  def sweepJitterPs: Double = if (div == 0 && src != 0) 1.4 else 1.8
+  def sweepJitterPs: Double =
+    if (div == 0 && (src == 1 || src == 2)) 1.4 else 1.8
 
   /** The nominal delay of a sweep point, in ps. */
   def delayPs(c: Int, t: Int): Double =
@@ -104,10 +107,12 @@ object BringupMeasurementDriver {
 localparam int SCORED_LANES = `TRACK_LANE + 1;
 
 // The rate, as software moves it onto a PLL with its own lock detection
-// (the generated `set_main_clk_locked`).
+// (the generated `set_main_clk_locked`), or onto the analog bypass pin (3),
+// which needs no PLL, with the plain apply (bring-up guide step 5).
 task automatic bm_set_rate(input [63:0] src, input [63:0] div);
   reg [63:0] busy;
-  set_main_clk_locked(src, div);
+  if (src == 3) set_main_clk(src, div);
+  else set_main_clk_locked(src, div);
   `READ_UCIE(regDrv, `CLK_CFG_BUSY, busy);
   if (busy != 0) $fatal(1, "the rate apply never finished: a PLL never locked");
 endtask
@@ -292,6 +297,127 @@ endtask
 """
 }
 
+/** What the lab board gives the two dies, for [[BringupRateTestDriver]]. The
+  * default is the bring-up benches' own: a 1.25 GHz PHY test clock on its
+  * bypass pin, the PLL reference and the sideband bypass running, and
+  * `UcieTLParams`' queue depth.
+  *
+  *   - `phyTestMhz`: both dies' PHY test clock bypass pin.
+  *   - `deadPlls`: no PLL reference, so only the bypass pins clock the dies.
+  *   - `deadSideband`: no sideband bypass clock, so the UCIe controller and its
+  *     window stay dead and only PhyTest runs.
+  *   - `queueDepth`: every mainband queue's depth (a chip may build fewer
+  *     entries than the default).
+  *   - `tlAfter`: once the run is done, TileLink both ways over PhyTest's own
+  *     mainband path (`mainbandMode` = tl), with no UCIe controller.
+  */
+case class BringupBoard(
+    phyTestMhz: Double = 1250.0,
+    deadPlls: Boolean = false,
+    deadSideband: Boolean = false,
+    queueDepth: Option[Int] = None,
+    tlAfter: Boolean = false,
+    tag: String = ""
+) {
+
+  /** With a board of its own, each die's PHY test clock against the pin. */
+  def meterChecks: String =
+    if (this == BringupBoard()) ""
+    else
+      s"""  dieA.bm_meter(`CLK_METER_PHY_TEST, meter);
+  $$display("  A PHY test meter: %0.1f MHz (pin ${phyTestMhz} MHz)", meter);
+  if (meter < ${phyTestMhz} * 0.98 || meter > ${phyTestMhz} * 1.02) $$fatal(1, "A's PHY test clock is not its bypass pin's");
+  dieB.bm_meter(`CLK_METER_PHY_TEST, meter);
+  $$display("  B PHY test meter: %0.1f MHz (pin ${phyTestMhz} MHz)", meter);
+  if (meter < ${phyTestMhz} * 0.98 || meter > ${phyTestMhz} * 1.02) $$fatal(1, "B's PHY test clock is not its bypass pin's");""" +
+        (if (deadSideband) s"""
+  dieA.bm_meter(`CLK_METER_SB, meter);
+  $$display("  A sideband meter: %0.1f MHz (no sideband clock)", meter);
+  if (meter != 0.0) $$fatal(1, "A's sideband clock runs");
+  dieB.bm_meter(`CLK_METER_SB, meter);
+  $$display("  B sideband meter: %0.1f MHz (no sideband clock)", meter);
+  if (meter != 0.0) $$fatal(1, "B's sideband clock runs");"""
+         else "")
+}
+
+object BringupBoard {
+
+  /** Each die's half of the switch to TileLink over PhyTest's mainband path. */
+  val tlDieItems: String = """
+// TileLink over PhyTest's own mainband path, with TileLink idle on both dies:
+// the select, then the datapath reset (bring-up guide 2.4).
+task automatic bm_tl_select();
+  `WRITE_UCIE(regDrv, `MAINBAND_MODE, `BAND_MODE_TL);
+  reset_datapath();
+endtask
+
+// The credit restart that follows a select change, on both dies.
+task automatic bm_tl_credits();
+  `WRITE_UCIE(regDrv, `CREDIT_FLOW_ENABLE, 64'h0);
+  `WRITE_UCIE(regDrv, `CREDIT_FLOW_ENABLE, 64'h1);
+endtask
+
+task automatic bm_mb_write(input [63:0] addr, input [63:0] data);
+  `WRITE(mbDrv, addr, data);
+endtask
+
+task automatic bm_mb_read(input [63:0] addr, output reg [63:0] data);
+  `READ(mbDrv, addr, data);
+endtask
+
+task automatic bm_tl_overflow(output reg [63:0] v);
+  `READ_UCIE(regDrv, `TL_RX_FIFO_OVERFLOW, v);
+endtask
+"""
+
+  /** TileLink both ways at the centred phase: each die writes 32 words into the
+    * partner's RAM and reads them back. No frame check covers this path, so the
+    * bench's own sampling check runs through it.
+    */
+  val tlTraffic: String = """
+  // No controller: TileLink over PhyTest's mainband path, at the centred
+  // phase, with no jitter.
+  TwoDieSimTop.harness.channelAtoB.data_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelAtoB.clk_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelBtoA.data_rj_ps = 0.0;
+  TwoDieSimTop.harness.channelBtoA.clk_rj_ps = 0.0;
+  data_sampling_hold = 1'b0;
+  fork
+    dieA.bm_tl_select();
+    dieB.bm_tl_select();
+  join
+  fork
+    dieA.bm_tl_credits();
+    dieB.bm_tl_credits();
+  join
+  fork
+    begin
+      reg [63:0] rd;
+      for (int i = 0; i < 32; i++) dieA.bm_mb_write(64'h8 * i, 64'ha5a5000000000000 + i);
+      for (int i = 0; i < 32; i++) begin
+        dieA.bm_mb_read(64'h8 * i, rd);
+        if (rd !== 64'ha5a5000000000000 + i) $fatal(1, "A read back %h from B's word %0d", rd, i);
+      end
+    end
+    begin
+      reg [63:0] rd;
+      for (int i = 0; i < 32; i++) dieB.bm_mb_write(64'h8 * i, 64'h5a5a000000000000 + i);
+      for (int i = 0; i < 32; i++) begin
+        dieB.bm_mb_read(64'h8 * i, rd);
+        if (rd !== 64'h5a5a000000000000 + i) $fatal(1, "B read back %h from A's word %0d", rd, i);
+      end
+    end
+  join
+  begin
+    reg [63:0] oa, ob;
+    dieA.bm_tl_overflow(oa);
+    dieB.bm_tl_overflow(ob);
+    $display("  TileLink over PhyTest's mainband, no controller: 32 words each way written and read back, TL RX overflow A %0d B %0d", oa, ob);
+    if (oa != 0 || ob != 0) $fatal(1, "a TileLink RX queue overflowed");
+  end
+"""
+}
+
 /** Each rate the clocking gives, brought up between two dies under PhyTest as
   * bring-up software would: clocks moved onto the PLL with software lock
   * detection and metered, the forwarded clock phase swept both ways at once
@@ -302,12 +428,17 @@ endtask
   * checked clean on every data lane, valid and track both ways, with the data
   * samples' margin to the pad edges checked by the bench.
   */
-class BringupRateTestDriver(r: BringupRate, val packets: Int = 16)
-    extends TwoDieTestDriver {
-  override def desiredName: String = s"BringupRate_${r.name}"
+class BringupRateTestDriver(
+    r: BringupRate,
+    val packets: Int = 16,
+    board: BringupBoard = BringupBoard()
+) extends TwoDieTestDriver {
+  override def desiredName: String = s"BringupRate_${r.name}${board.tag}"
   override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
-  // Faster than the 1 GHz packet clock at 32 GT/s (bring-up guide 1.3)
-  override def digitalBypassHalfPeriodPs: Double = 400.0
+  override def digitalBypassHalfPeriodPs: Double = 5.0e5 / board.phyTestMhz
+  override def refClockRunning: Boolean = !board.deadPlls
+  override def sidebandBypassRunning: Boolean = !board.deadSideband
+  override def queueDepth: Option[Int] = board.queueDepth
   override def timeoutCycles: Int = BringupRateTestDriver.timeoutCycles
 
   private val points = r.sweep
@@ -361,6 +492,7 @@ begin : bringup_rate
     $$display("  B %s meter: %0.1f MHz (want %0.1f)", meter_names[i], meter, want);
     if (meter < want * 0.98 || meter > want * 1.02) $$fatal(1, "B's %s clock is not at the packet rate", meter_names[i]);
   end
+${board.meterChecks}
 
   // The sweep, both directions at once: each die's TX phase moves its
   // forwarded clock, scored at the partner. Under random jitter, as on
@@ -488,9 +620,11 @@ begin : bringup_rate
   $$display("  BER run: no errors in ${berPackets.toLong * 32} bits a lane each way: BER below %0.1e a lane (95 %%)",
             3.0 / ${berPackets.toLong * 32});
   check_centred(${r.bestMarginPs * minFrac}, ${r.bestMarginPs});
+${if (board.tlAfter) BringupBoard.tlTraffic else ""}
 end
 """,
-    dieItems = BringupMeasurementDriver.dieItems,
+    dieItems = BringupMeasurementDriver.dieItems +
+      (if (board.tlAfter) BringupBoard.tlDieItems else ""),
     topItems = BringupMeasurementDriver.widestRun + s"""
 reg [63:0] meter_regs[2] = '{`CLK_METER_TX_DIV, `CLK_METER_RX_DIV};
 string meter_names[2] = '{"TX divided", "RX divided"};
@@ -1373,10 +1507,19 @@ class MisstartTestDriver(
     r: BringupRate,
     faultLane: Int = 5,
     validOnLane: Int = 15,
-    packets: Int = 64
+    packets: Int = 64,
+    // The misstart on die B's RX tile for the lane instead of die A's TX tile:
+    // its divider restarted out of step with the RX divided clock that takes
+    // its words.
+    rxTile: Boolean = false
 ) extends TwoDieTestDriver {
   require(r.div == 0)
-  override def desiredName: String = s"Misstart_${r.name}"
+  override def desiredName: String =
+    s"Misstart_${r.name}${if (rxTile) "_rx_tile" else ""}"
+  private val faultDie = if (rxTile) "dieB" else "dieA"
+  private val faultSide = if (rxTile) "B's RX" else "A's TX"
+  private val faultReg =
+    if (rxTile) "PHY_RST_RAW_RX_TILE" else "PHY_RST_RAW_TX_TILE"
   override def refHalfPeriodPs: Double = 5.0e5 / r.refMhz
   override def digitalBypassHalfPeriodPs: Double = 400.0
   override def timeoutCycles: Int = BathtubTestDriver.timeoutCycles
@@ -1432,10 +1575,10 @@ begin : misstart
   screen("baseline", -1, bad, lane, cls);
   if (bad != 0) $$fatal(1, "%0d lanes fail the screen after bring-up", bad);
 
-  // 2. A misstart on die A's TX lane $faultLane
+  // 2. A misstart on die $faultSide lane $faultLane
   present = 0;
   for (tries = 0; tries < 4 && !present; tries++) pulse_tile_reset($faultLane, present);
-  if (!present) $$fatal(1, "pulsing TX lane $faultLane's tile reset never put it out of step: no fault to screen for");
+  if (!present) $$fatal(1, "pulsing $faultSide lane $faultLane's tile reset never put it out of step: no fault to screen for");
   $$display("  misstart present after %0d pulses", tries);
   screen("misstart", -1, bad, lane, cls);
   if (bad != 1 || lane != $faultLane || (cls != `SCREEN_SLIPPED && cls != `SCREEN_MISSTART))
@@ -1572,19 +1715,19 @@ endtask
 task automatic pulse_tile_reset(input int l, output bit present);
   reg [63:0] pk, e;
   // The raw resets released, as the decoded ones are after bring-up
-  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_TX_TILE, 64'h0);
-  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_RX_TILE, 64'h0);
-  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_DIVIDER, 64'h0);
-  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_RX_CLK_GATE, 64'h0);
-  `WRITE_UCIE(dieA.regDrv, `RST_RAW_SEL, 64'h1);
-  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_TX_TILE, 64'h1 << l);
-  `WRITE_UCIE(dieA.regDrv, `PHY_RST_RAW_TX_TILE, 64'h0);
-  `WRITE_UCIE(dieA.regDrv, `RST_RAW_SEL, 64'h0);
+  `WRITE_UCIE($faultDie.regDrv, `PHY_RST_RAW_TX_TILE, 64'h0);
+  `WRITE_UCIE($faultDie.regDrv, `PHY_RST_RAW_RX_TILE, 64'h0);
+  `WRITE_UCIE($faultDie.regDrv, `PHY_RST_RAW_DIVIDER, 64'h0);
+  `WRITE_UCIE($faultDie.regDrv, `PHY_RST_RAW_RX_CLK_GATE, 64'h0);
+  `WRITE_UCIE($faultDie.regDrv, `RST_RAW_SEL, 64'h1);
+  `WRITE_UCIE($faultDie.regDrv, `$faultReg, 64'h1 << l);
+  `WRITE_UCIE($faultDie.regDrv, `$faultReg, 64'h0);
+  `WRITE_UCIE($faultDie.regDrv, `RST_RAW_SEL, 64'h0);
   run(0, pk);
   `READ_UCIE(dieB.regDrv, `RX_BIT_ERRORS + l * `RX_BIT_ERRORS_WIDTH, e);
   unpause();
   present = pk >= $packets && e * 4 >= $packets * 32;
-  $$display("  pulsed TX lane %0d's tile reset: %0d packets, %0d nominal errors on it", l, pk, e);
+  $$display("  pulsed $faultSide lane %0d's tile reset: %0d packets, %0d nominal errors on it", l, pk, e);
 endtask
 """
   )
@@ -1907,6 +2050,7 @@ class Eye2DTestDriver(
     codeStep: Int = 32,
     packets: Int = 8
 ) extends SVTestDriver {
+  override def timeoutCycles: Int = Eye2DTestDriver.timeoutCycles
   private val taps = (0 until 64 by tapStep)
   private val mid = Codegen.rxVrefTerminated.toInt
   private val codes = (Codegen.trainVrefTop to 0 by -codeStep)
@@ -2050,6 +2194,11 @@ endtask
   )
 }
 
+object Eye2DTestDriver {
+  // A point takes about 1.7 us, so the default 200 us runs out on the last one.
+  val timeoutCycles: Int = 150000
+}
+
 object BathtubTestDriver {
   val timeoutCycles: Int = 4000000
 }
@@ -2163,12 +2312,504 @@ object Bathtub {
   }
 }
 
+/** The PHY test clock against the packet clock (bring-up guide 1.3), between
+  * two dies clocked from the bypass pins alone (no PLL reference, no sideband
+  * clock, queues `queueDepth` deep), at 16 GT/s: a 500 MHz packet clock.
+  *
+  * Both dies' PHY test clocks start at `fastMhz`, a short sweep centres each
+  * direction's forwarded clock, and a run each way is clean. Then die A's PHY
+  * test generator is turned down to `slowMhz`, under the packet clock, as a lab
+  * generator set wrong would leave it, and the same runs go through the
+  * generated helpers a lab script uses (`rx_arm_lfsr`, `tx_send_lfsr`,
+  * `rx_wait_packets`, `rx_report_errors`):
+  *
+  *   - A to B: A's TX queue runs dry mid-run, `TxClkGater` sends idle words in
+  *     the run, and B scores wrong packets with its own queue fine. Only A's
+  *     flags hold the cause: its `txTestFifoUnderflow`, and its
+  *     `rxTestFifoOverflow`, since its RX queue takes B's running clock's words
+  *     all the same.
+  *   - B to A: A's RX queue overflows, which A's `rx_report` line shows.
+  *
+  * Then A's generator goes back up and a run each way is clean again. The bench
+  * checks the faults are there and the flags say so; the Scala side checks what
+  * the generated helpers printed on die A.
+  */
+class SlowPhyTestClockTestDriver(
+    val slowMhz: Double = 450.0,
+    val fastMhz: Double = 800.0,
+    packets: Int = 256
+) extends TwoDieTestDriver {
+  private val r = BringupRate(3, 0)
+  override def desiredName: String = "SlowPhyTestClock"
+  override def digitalBypassHalfPeriodPs: Double = 5.0e5 / fastMhz
+  override def refClockRunning: Boolean = false
+  override def sidebandBypassRunning: Boolean = false
+  override def queueDepth: Option[Int] = Some(16)
+  override def timeoutCycles: Int = BringupRateTestDriver.timeoutCycles
+  require(slowMhz < r.packetMhz && fastMhz > r.packetMhz)
+
+  private val points = r.sweep
+  private val np = points.length
+  private def arr(xs: Seq[String]): String = xs.mkString("'{", ", ", "}")
+  // The sending die's own report, where the generated helpers have one. A
+  // tree without it prints no line, which the Scala side catches.
+  private val txReport =
+    if (codegen.formatFns().contains("task tx_report(")) "dieA.tx_report(31);"
+    else ""
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : slow_phy_test_clock
+  localparam int NP = $np;
+  int pt[NP] = ${arr(points.map(_._2.toString))};
+  bit clean_a[NP], clean_b[NP];
+  int start_a, len_a, start_b, len_b;
+  real meter;
+  reg [63:0] ovf_a, ovf_b, unf_a, unf_b;
+  longint errs;
+
+  $$display("== PHY test clock against the packet clock: 16 GT/s off the bypass pin (500 MHz packet clock), PHY test clocks ${fastMhz} MHz, then die A's at ${slowMhz} MHz");
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(3, 0);
+    dieB.bm_set_rate(3, 0);
+  join
+  for (int p = 0; p < NP; p++) begin
+    fork
+      dieA.bm_set_phase(0, pt[p]);
+      dieB.bm_set_phase(0, pt[p]);
+    join
+    fork
+      dieA.rx_arm_lfsr(16);
+      dieB.rx_arm_lfsr(16);
+    join
+    fork
+      dieA.tx_send_lfsr(16);
+      dieB.tx_send_lfsr(16);
+    join
+    fork
+      dieA.rx_wait_packets(16);
+      dieB.rx_wait_packets(16);
+    join
+    fork
+      dieA.bm_clean(16, clean_a[p]);
+      dieB.bm_clean(16, clean_b[p]);
+    join
+  end
+  bm_widest_run(clean_b, NP, 0, start_b, len_b);
+  bm_widest_run(clean_a, NP, 0, start_a, len_a);
+  if (len_b < 3 || len_a < 3) $$fatal(1, "no clean window to centre in");
+  $$display("  centred: A taps %0d, B taps %0d", pt[start_b + len_b / 2], pt[start_a + len_a / 2]);
+  fork
+    dieA.bm_set_phase(0, pt[start_b + len_b / 2]);
+    dieB.bm_set_phase(0, pt[start_a + len_a / 2]);
+  join
+  data_sampling_hold = 1'b0;
+
+  // Both PHY test clocks above the packet clock: clean both ways.
+  both_ways("both PHY test clocks at ${fastMhz} MHz");
+
+  // Die A's generator turned down under the packet clock.
+  dig_half_ps_a = ${5.0e5 / slowMhz};
+  dieA.bm_meter(`CLK_METER_PHY_TEST, meter);
+  $$display("  A PHY test meter: %0.1f MHz, under the 500 MHz packet clock", meter);
+  if (meter > 0.99 * ${r.packetMhz}) $$fatal(1, "A's PHY test clock did not slow down");
+
+  // A to B, through the helpers a lab script calls.
+  $$display("  slow sender, A to B:");
+  dieB.rx_arm_lfsr($packets);
+  dieA.tx_send_lfsr($packets);
+  dieB.rx_wait_packets($packets);
+  dieB.rx_report_errors(31);
+  $txReport
+  dieB.bm_min_errors($packets, errs);
+  `READ_UCIE(dieB.regDrv, `RX_TEST_FIFO_OVERFLOW, ovf_b);
+  `READ_UCIE(dieA.regDrv, `TX_TEST_FIFO_UNDERFLOW, unf_a);
+  // A's RX queue takes B's running forwarded clock's words too.
+  `READ_UCIE(dieA.regDrv, `RX_TEST_FIFO_OVERFLOW, ovf_a);
+  $$display("  slow sender: B's run has %0d bit errors on the data lanes and valid, B RX overflow %0d; A TX underflow %0d, A RX overflow %0d", errs, ovf_b, unf_a, ovf_a);
+  if (errs == 0) $$fatal(1, "a slow sender's run came out clean: no fault to look for");
+  if (unf_a != 1) $$fatal(1, "A's TX underflow flag missed its starved run");
+  if (ovf_a != 1) $$fatal(1, "A's RX overflow flag missed the words B's running clock brought");
+  if (ovf_b != 0) $$fatal(1, "B's RX overflowed with its own PHY test clock fast");
+
+  // B to A.
+  $$display("  slow receiver, B to A:");
+  dieA.rx_arm_lfsr($packets);
+  dieB.tx_send_lfsr($packets);
+  dieA.rx_wait_packets($packets);
+  dieA.rx_report_errors(32);
+  `READ_UCIE(dieA.regDrv, `RX_TEST_FIFO_OVERFLOW, ovf_a);
+  `READ_UCIE(dieB.regDrv, `TX_TEST_FIFO_UNDERFLOW, unf_b);
+  $$display("  slow receiver: A RX overflow %0d; B TX underflow %0d", ovf_a, unf_b);
+  if (ovf_a != 1) $$fatal(1, "A's RX overflow flag missed its overrun");
+
+  // A's generator back up: clean both ways again.
+  dig_half_ps_a = ${5.0e5 / fastMhz};
+  dieA.bm_meter(`CLK_METER_PHY_TEST, meter);
+  $$display("  A PHY test meter: %0.1f MHz again", meter);
+  both_ways("A's PHY test clock back at ${fastMhz} MHz");
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = BringupMeasurementDriver.widestRun + s"""
+// A finite LFSR run each way at once, both armed first, then each checked
+// clean with both FIFO flags clear.
+task automatic both_ways(input string what);
+  reg [63:0] unf;
+  $$display("  %s:", what);
+  fork
+    begin dieA.reset_fsms(); dieA.rx_arm_lfsr($packets); end
+    begin dieB.reset_fsms(); dieB.rx_arm_lfsr($packets); end
+  join
+  fork
+    dieA.tx_send_lfsr($packets);
+    dieB.tx_send_lfsr($packets);
+  join
+  fork
+    dieA.bm_expect_clean("B->A", $packets);
+    dieB.bm_expect_clean("A->B", $packets);
+  join
+  `READ_UCIE(dieA.regDrv, `TX_TEST_FIFO_UNDERFLOW, unf);
+  if (unf != 0) $$fatal(1, "A's TX ran dry");
+  `READ_UCIE(dieB.regDrv, `TX_TEST_FIFO_UNDERFLOW, unf);
+  if (unf != 0) $$fatal(1, "B's TX ran dry");
+endtask
+"""
+  )
+}
+
+/** Equal nominal rates from two sources (bring-up guide 1.3): die A's PHY test
+  * clock at the 16 GT/s packet clock less `ppm`, as two lab generators set to
+  * one frequency leave it (a bench that runs both from one timebase never sees
+  * this). The two dies otherwise as [[SlowPhyTestClockTestDriver]] has them.
+  * After centring with both PHY test clocks at `fastMhz`, die A's goes to the
+  * packet rate less `ppm`, and two runs that never stop show how soon each of
+  * A's queues goes wrong: A sending, its TX underflow flag (polled every
+  * microsecond); A receiving, its RX overflow flag. Each must set within
+  * `limitUs`, and its run must then show bit errors. The time is printed: the
+  * guide's "under a millisecond at 100 ppm" was an inference.
+  */
+class NearEqualPhyTestClockTestDriver(
+    val ppm: Double = 1000.0,
+    val fastMhz: Double = 800.0,
+    limitUs: Int = 100
+) extends TwoDieTestDriver {
+  private val r = BringupRate(3, 0)
+  override def desiredName: String = "NearEqualPhyTestClock"
+  override def digitalBypassHalfPeriodPs: Double = 5.0e5 / fastMhz
+  override def refClockRunning: Boolean = false
+  override def sidebandBypassRunning: Boolean = false
+  override def queueDepth: Option[Int] = Some(16)
+  override def timeoutCycles: Int = BringupRateTestDriver.timeoutCycles
+
+  private val points = r.sweep
+  private val np = points.length
+  private def arr(xs: Seq[String]): String = xs.mkString("'{", ", ", "}")
+  private val nearHalfPs = 5.0e5 / r.packetMhz * (1.0 + ppm * 1.0e-6)
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : near_equal_phy_test_clock
+  localparam int NP = $np;
+  int pt[NP] = ${arr(points.map(_._2.toString))};
+  bit clean_a[NP], clean_b[NP];
+  int start_a, len_a, start_b, len_b;
+  real meter, t0;
+  reg [63:0] flag;
+  longint errs;
+  int us;
+
+  $$display("== equal nominal rates: 16 GT/s off the bypass pin (500 MHz packet clock), die A's PHY test clock ${ppm} ppm under it");
+  data_sampling_hold = 1'b1;
+  fork
+    begin dieA.setup_ucie(); dieA.seed_lfsrs(); end
+    begin dieB.setup_ucie(); dieB.seed_lfsrs(); end
+  join
+  fork
+    dieA.bm_set_rate(3, 0);
+    dieB.bm_set_rate(3, 0);
+  join
+  for (int p = 0; p < NP; p++) begin
+    fork
+      dieA.bm_set_phase(0, pt[p]);
+      dieB.bm_set_phase(0, pt[p]);
+    join
+    fork
+      dieA.rx_arm_lfsr(16);
+      dieB.rx_arm_lfsr(16);
+    join
+    fork
+      dieA.tx_send_lfsr(16);
+      dieB.tx_send_lfsr(16);
+    join
+    fork
+      dieA.rx_wait_packets(16);
+      dieB.rx_wait_packets(16);
+    join
+    fork
+      dieA.bm_clean(16, clean_a[p]);
+      dieB.bm_clean(16, clean_b[p]);
+    join
+  end
+  bm_widest_run(clean_b, NP, 0, start_b, len_b);
+  bm_widest_run(clean_a, NP, 0, start_a, len_a);
+  if (len_b < 3 || len_a < 3) $$fatal(1, "no clean window to centre in");
+  fork
+    dieA.bm_set_phase(0, pt[start_b + len_b / 2]);
+    dieB.bm_set_phase(0, pt[start_a + len_a / 2]);
+  join
+  data_sampling_hold = 1'b0;
+
+  dig_half_ps_a = $nearHalfPs;
+  dieA.bm_meter(`CLK_METER_PHY_TEST, meter);
+  $$display("  A PHY test meter: %0.2f MHz; TX and RX divided clocks 500 MHz", meter);
+
+  // A sends without end; B scores.
+  // Read while both still run: an infinite RX scores the idle words after a
+  // stopped TX as errors.
+  dieB.rx_arm_lfsr(0);
+  dieA.tx_send_lfsr(0);
+  t0 = $$realtime;
+  flag = 0;
+  #1us;
+  dieB.bm_min_errors(0, errs);
+  $$display("  A sending: B's run after 1 us, %0d bit errors on the data lanes and valid", errs);
+  if (errs != 0) $$fatal(1, "B's run had errors before any queue could drift");
+  for (us = 1; us < $limitUs && flag == 0; us++) begin
+    #1us;
+    `READ_UCIE(dieA.regDrv, `TX_TEST_FIFO_UNDERFLOW, flag);
+  end
+  $$display("  A sending: A's TX underflow %0d after %0.1f us", flag, ($$realtime - t0) / 1e6);
+  #2us;
+  dieB.rx_report_errors(51);
+  dieB.bm_min_errors(0, errs);
+  $$display("  A sending: B's run, %0d bit errors on the data lanes and valid", errs);
+  `WRITE_UCIE(dieA.regDrv, `TX_FSM_RST, 64'h1);
+  if (flag == 0) $$fatal(1, "A's TX never ran dry at equal nominal rates within $limitUs us");
+  if (errs == 0) $$fatal(1, "A's TX ran dry and B scored no error");
+
+  // B sends without end; A scores.
+  fork
+    dieA.reset_fsms();
+    dieB.reset_fsms();
+  join
+  dieA.rx_arm_lfsr(0);
+  dieB.tx_send_lfsr(0);
+  t0 = $$realtime;
+  flag = 0;
+  #1us;
+  dieA.bm_min_errors(0, errs);
+  $$display("  A receiving: A's run after 1 us, %0d bit errors on the data lanes and valid", errs);
+  if (errs != 0) $$fatal(1, "A's run had errors before any queue could drift");
+  for (us = 1; us < $limitUs && flag == 0; us++) begin
+    #1us;
+    `READ_UCIE(dieA.regDrv, `RX_TEST_FIFO_OVERFLOW, flag);
+  end
+  $$display("  A receiving: A's RX overflow %0d after %0.1f us", flag, ($$realtime - t0) / 1e6);
+  #2us;
+  dieA.rx_report_errors(52);
+  dieA.bm_min_errors(0, errs);
+  $$display("  A receiving: A's run, %0d bit errors on the data lanes and valid", errs);
+  `WRITE_UCIE(dieB.regDrv, `TX_FSM_RST, 64'h1);
+  if (flag == 0) $$fatal(1, "A's RX never overflowed at equal nominal rates within $limitUs us");
+  if (errs == 0) $$fatal(1, "A's RX overflowed and scored no error");
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems,
+    topItems = BringupMeasurementDriver.widestRun
+  )
+}
+
+/** Die B dead: held in chip reset for the whole run, so its TX drivers stay off
+  * and every bump it drives is undriven, as an unpowered or broken partner
+  * leaves them (a bench cannot leave a die unpowered). Die A alone, clocked
+  * from its bypass pins with no PLL reference and no sideband clock, at 4 and
+  * 16 GT/s:
+  *
+  *   - the clock meters: the TX divided clock at the packet rate, the RX one at
+  *     0, since no forwarded clock arrives;
+  *   - `rx_arm_lfsr` returns and says no words arrive (checked on the Scala
+  *     side), rather than hanging, and `rx_report_errors` reads no packets;
+  *   - the on-chip loopback lane (bring-up guide step 6): a clean LFSR run;
+  *   - the RX moved onto this die's own TX clock (`rxClkFromTxQ`, both clocks
+  *     gated across the change): the RX divided clock runs at the packet rate,
+  *     so the RX tiles and their clock tree run for single-die work (their
+  *     correctors, the PSIJ tracker), and the P clock lane's words read the
+  *     dead partner's undriven bump as its termination says: all zeros.
+  */
+class PartnerDeadTestDriver(packets: Int = 256) extends TwoDieTestDriver {
+  override def desiredName: String = "PartnerDead"
+  override def digitalBypassHalfPeriodPs: Double = 625.0
+  override def refClockRunning: Boolean = false
+  override def sidebandBypassRunning: Boolean = false
+  override def queueDepth: Option[Int] = Some(16)
+  override def timeoutCycles: Int = BringupRateTestDriver.timeoutCycles
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : partner_dead
+  real meter;
+  reg [63:0] v, pk, e, unf, ovf;
+
+  $$display("== die B dead (held in chip reset), die A alone on its bypass pins");
+  resetB = 1'b1;
+  // No partner data reaches A's data lanes to sample.
+  data_sampling_hold = 1'b1;
+  dieA.setup_ucie();
+  dieA.seed_lfsrs();
+  for (int k = 0; k < 2; k++) begin
+    int div;
+    real want;
+    div = k == 0 ? 2 : 0;
+    want = div == 2 ? 125.0 : 500.0;
+    dieA.bm_set_rate(3, div);
+    dieA.bm_meter(`CLK_METER_TX_DIV, meter);
+    $$display("  /%0d: A TX divided meter %0.1f MHz (want %0.1f)", 1 << div, meter, want);
+    if (meter < want * 0.98 || meter > want * 1.02) $$fatal(1, "A's TX divided clock is not at the packet rate");
+    dieA.bm_meter(`CLK_METER_RX_DIV, meter);
+    $$display("  /%0d: A RX divided meter %0.1f MHz (no forwarded clock)", 1 << div, meter);
+    if (meter != 0.0) $$fatal(1, "A's RX divided clock runs with its partner dead");
+
+    // The receiving half alone: bounded, and says why.
+    dieA.rx_arm_lfsr(16);
+    dieA.rx_report_errors(60 + div);
+
+    // The on-chip loopback lane (guide step 6).
+    `WRITE_UCIE(dieA.regDrv, `TEST_TARGET, `TEST_TARGET_LOOPBACK);
+    dieA.reset_datapath();
+    `WRITE_UCIE(dieA.regDrv, `TX_TEST_MODE, `TX_TEST_MODE_LFSR);
+    `WRITE_UCIE(dieA.regDrv, `TX_DATA_MODE, `DATA_MODE_FINITE);
+    `WRITE_UCIE(dieA.regDrv, `TX_PACKETS_TO_SEND, $packets);
+    dieA.seed_lfsrs();
+    `WRITE_UCIE(dieA.regDrv, `RX_DATA_MODE, `DATA_MODE_FINITE);
+    `WRITE_UCIE(dieA.regDrv, `RX_PACKETS_TO_RECEIVE, $packets);
+    `WRITE_UCIE(dieA.regDrv, `TX_FSM_RST, 64'h1);
+    `WRITE_UCIE(dieA.regDrv, `RX_FSM_RST, 64'h1);
+    `WRITE_UCIE(dieA.regDrv, `TX_EXECUTE, 64'h1);
+    dieA.rx_wait_packets($packets);
+    `WRITE_UCIE(dieA.regDrv, `RX_PAUSE_COUNTERS, 64'h1);
+    `READ_UCIE(dieA.regDrv, `RX_PACKETS_RECEIVED, pk);
+    `READ_UCIE(dieA.regDrv, `RX_BIT_ERRORS + `LOOPBACK_LANE * `RX_BIT_ERRORS_WIDTH, e);
+    `WRITE_UCIE(dieA.regDrv, `RX_PAUSE_COUNTERS, 64'h0);
+    `READ_UCIE(dieA.regDrv, `LOOPBACK_TX_FIFO_UNDERFLOW, unf);
+    `READ_UCIE(dieA.regDrv, `LOOPBACK_RX_FIFO_OVERFLOW, ovf);
+    $$display("  /%0d: loopback lane, %0d of $packets packets, %0d bit errors, TX underflow %0d, RX overflow %0d", 1 << div, pk, e, unf, ovf);
+    if (pk != $packets || e != 0 || unf != 0 || ovf != 0) $$fatal(1, "the loopback lane run is not clean");
+    `WRITE_UCIE(dieA.regDrv, `TEST_TARGET, `TEST_TARGET_MAINBAND);
+    dieA.reset_datapath();
+  end
+
+  // The RX onto this die's own TX clock, both clocks gated across the change.
+  dieA.set_rx_clk_en(0);
+  dieA.set_clk_en(0);
+  `WRITE_UCIE(dieA.regDrv, `RX_CLK_FROM_TX_Q, 64'h1);
+  dieA.reset_dividers();
+  dieA.set_clk_en(1);
+  dieA.set_rx_clk_en(1);
+  dieA.bm_meter(`CLK_METER_RX_DIV, meter);
+  $$display("  RX on A's own TX clock: RX divided meter %0.1f MHz", meter);
+  if (meter < 490.0 || meter > 510.0) $$fatal(1, "A's RX divided clock does not run on its own TX clock");
+  dieA.reset_datapath();
+  repeat (64) @(posedge digitalClock);
+  `READ_UCIE(dieA.regDrv, `RX_CLK_P_WORDS, v);
+  $$display("  P clock lane words from the dead partner's bump: %h", v);
+  if (v != 0) $$fatal(1, "the dead partner's undriven P clock bump does not read as its termination");
+  dieA.set_rx_clk_en(0);
+  dieA.set_clk_en(0);
+  `WRITE_UCIE(dieA.regDrv, `RX_CLK_FROM_TX_Q, 64'h0);
+  dieA.reset_dividers();
+  dieA.set_clk_en(1);
+  dieA.set_rx_clk_en(1);
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems
+  )
+}
+
+/** TileLink over PhyTest's own mainband path at 16 GT/s, with die B's chip
+  * clock `slowPct` % under the 500 MHz packet clock, as two chips on clock pins
+  * of their own can be. In `tl` mode each die's TileLink RX queue takes every
+  * word the RX hands over, idle ones included, and drains on the chip clock, so
+  * on die B it overflows with no traffic at all, and `tlRxFifoOverflow` says
+  * so. Die A's chip clock equals the packet clock here, from one timebase, and
+  * its queue holds. Both dies otherwise on their bypass pins alone, with no PLL
+  * reference and no sideband clock.
+  */
+class TlChipClockTestDriver(slowPct: Double = 0.5, waitUs: Int = 20)
+    extends TwoDieTestDriver {
+  override def desiredName: String = "TlChipClock"
+  override def chipBHalfPeriodPs: Option[Double] =
+    Some(1000.0 * (1.0 + slowPct / 100.0))
+  override def digitalBypassHalfPeriodPs: Double = 625.0
+  override def refClockRunning: Boolean = false
+  override def sidebandBypassRunning: Boolean = false
+  override def queueDepth: Option[Int] = Some(16)
+  override def timeoutCycles: Int = BringupRateTestDriver.timeoutCycles
+
+  setStimulus(
+    desiredName,
+    s"""
+begin : tl_chip_clock
+  reg [63:0] oa, ob;
+  $$display("== TileLink over PhyTest's mainband at 16 GT/s, die B's chip clock ${slowPct} %% under the 500 MHz packet clock");
+  fork
+    dieA.setup_ucie();
+    dieB.setup_ucie();
+  join
+  fork
+    dieA.bm_set_rate(3, 0);
+    dieB.bm_set_rate(3, 0);
+  join
+  fork
+    dieA.bm_tl_select();
+    dieB.bm_tl_select();
+  join
+  fork
+    dieA.bm_tl_credits();
+    dieB.bm_tl_credits();
+  join
+  #${waitUs}us;
+  dieA.bm_tl_overflow(oa);
+  dieB.bm_tl_overflow(ob);
+  $$display("  after $waitUs us idle in tl mode: TL RX overflow A %0d (chip clock = packet clock), B %0d (chip clock ${slowPct} %% slow)", oa, ob);
+  if (ob != 1) $$fatal(1, "B's TileLink RX queue did not overflow on a chip clock slower than its RX divided clock");
+  if (oa != 0) $$fatal(1, "A's TileLink RX queue overflowed on a chip clock equal to its RX divided clock");
+end
+""",
+    dieItems = BringupMeasurementDriver.dieItems + BringupBoard.tlDieItems
+  )
+}
+
 object BringupRateTestDriver {
   val timeoutCycles: Int = 2000000
 }
 
 class BringupMeasurementSpec extends AnyFunSpec {
   implicit val p: Parameters = Parameters.empty
+
+  /** Writes the Tcl that runs a simulation in `workDir` for `timeoutCycles`
+    * chip clock cycles and a little more, so that the driver's own limit ends a
+    * run that hangs. No waveforms: the runs are long, and a failure is rerun
+    * with them.
+    */
+  def writeProbe(workDir: os.Path, timeoutCycles: Long): os.Path = {
+    val probe = workDir / "probe.tcl"
+    os.makeDir.all(workDir)
+    os.write.over(
+      probe,
+      s"""run ${timeoutCycles * 2000 + 1000000}
+         |""".stripMargin
+    )
+    probe
+  }
 
   /** Runs `driver` for at most `timeoutCycles` chip clock cycles (its own
     * `timeoutCycles`, which a driver can be read for only while it is built).
@@ -2181,14 +2822,7 @@ class BringupMeasurementSpec extends AnyFunSpec {
       psij: Boolean = false
   ): os.Path = {
     val workDir = Utils.buildRoot / name
-    val probe = workDir / "probe.tcl"
-    os.makeDir.all(workDir)
-    // No waveforms: the runs are long, and a failure is rerun with them.
-    os.write.over(
-      probe,
-      s"""run ${timeoutCycles * 2000 + 1000000}
-         |""".stripMargin
-    )
+    val probe = writeProbe(workDir, timeoutCycles)
     Utils.simulate(
       new TwoDieSimTop(
         driver,
@@ -2773,10 +3407,12 @@ class BringupMeasurementSpec extends AnyFunSpec {
       "should measure the eye in phase and VREF, bounded on every side, using Xcelium with PHY analog models"
     ) {
       implicit val includeDefaultModels: Boolean = false
+      val workDir = Utils.buildRoot / "Eye2D_16"
+      val probe = writeProbe(workDir, Eye2DTestDriver.timeoutCycles)
       Utils.simulate(
         new SimTop(new Eye2DTestDriver),
-        Utils.writeXrunSimScript,
-        Utils.buildRoot / "Eye2D_16",
+        Utils.writeXrunSimScriptWith(probe),
+        workDir,
         amsLevel = Some(AmsLevel.Eye)
       )
     }
@@ -2812,6 +3448,16 @@ class BringupMeasurementSpec extends AnyFunSpec {
       simulate(
         "Misstart_16",
         new MisstartTestDriver(BringupRate(0, 0)),
+        Seq(),
+        BathtubTestDriver.timeoutCycles
+      )
+    }
+    it(
+      "should flag a misstarted RX tile, clear it with reset_dividers, ride out a flaky valid lane and recover from a dead one, at 16 GT s using Xcelium"
+    ) {
+      simulate(
+        "Misstart_16_rx_tile",
+        new MisstartTestDriver(BringupRate(0, 0), rxTile = true),
         Seq(),
         BathtubTestDriver.timeoutCycles
       )
@@ -2862,6 +3508,128 @@ class BringupMeasurementSpec extends AnyFunSpec {
           BringupRateTestDriver.timeoutCycles
         )
       }
+  }
+
+  describe(
+    "PhyTest-only bring-up between two dies on the bypass pins alone: no PLL reference, no sideband clock, 16-entry queues, an 800 MHz PHY test clock"
+  ) {
+    val board = BringupBoard(
+      phyTestMhz = 800.0,
+      deadPlls = true,
+      deadSideband = true,
+      queueDepth = Some(16),
+      tag = "_bypass_only"
+    )
+    for (r <- Seq(BringupRate(3, 2), BringupRate(3, 0)))
+      it(
+        s"should centre the forwarded clock, then carry a manual pattern, a clean BER run${
+            if (r.div == 2) " and TileLink with no controller" else ""
+          } at ${r.name.replace('_', ' ')} using Xcelium"
+      ) {
+        simulate(
+          s"BringupRate_${r.name}_bypass_only",
+          new BringupRateTestDriver(
+            r,
+            board = board.copy(tlAfter = r.div == 2)
+          ),
+          Seq("RX_APERTURE_RANDOM"),
+          BringupRateTestDriver.timeoutCycles
+        )
+      }
+    it(
+      "should measure each lane's BER and double-sided bathtub, and fit its walls, at 16p00 GT s off bypass div 1 using Xcelium"
+    ) {
+      val r = BringupRate(3, 0)
+      val j = BathtubJitter(1.8, 1.8)
+      val dir = simulate(
+        s"Bathtub_${r.name}_bypass_only",
+        new BathtubTestDriver(r, j) {
+          override def desiredName: String =
+            "Bathtub_16p00_GT_s_off_bypass_div_1_bypass_only"
+          override def digitalBypassHalfPeriodPs: Double = 625.0
+          override def refClockRunning: Boolean = false
+          override def sidebandBypassRunning: Boolean = false
+          override def queueDepth: Option[Int] = Some(16)
+        },
+        Seq("RX_APERTURE_RANDOM"),
+        BathtubTestDriver.timeoutCycles
+      )
+      checkBathtub(dir, r, j)
+    }
+  }
+
+  describe("TileLink over PhyTest's mainband with no controller") {
+    it(
+      "should flag the TileLink RX queue overflowing on a die whose chip clock is under the 16 GT s packet clock, using Xcelium"
+    ) {
+      simulate(
+        "TlChipClock",
+        new TlChipClockTestDriver,
+        Seq(),
+        BringupRateTestDriver.timeoutCycles
+      )
+    }
+  }
+
+  describe("One die measured alone with its partner dead") {
+    it(
+      "should meter the clocks, report no forwarded clock, run the loopback lane clean and clock its RX from its own TX clock, using Xcelium"
+    ) {
+      val dir = simulate(
+        "PartnerDead",
+        new PartnerDeadTestDriver,
+        Seq("RX_APERTURE_RANDOM"),
+        BringupRateTestDriver.timeoutCycles
+      )
+      val lines = os.read.lines(dir / "sim" / "xrun.log")
+      assert(
+        lines.exists(l =>
+          l.contains("rx_arm_lfsr: the RX is handing over no words")
+        ),
+        "rx_arm_lfsr did not say that no words arrive with the partner dead"
+      )
+    }
+  }
+
+  describe("The PHY test clock against the packet clock between two dies") {
+    it(
+      "should run each of a die's PhyTest queues wrong, and flag it, with its PHY test clock 1000 ppm under the packet clock, using Xcelium"
+    ) {
+      simulate(
+        "NearEqualPhyTestClock",
+        new NearEqualPhyTestClockTestDriver,
+        Seq("RX_APERTURE_RANDOM"),
+        BringupRateTestDriver.timeoutCycles
+      )
+    }
+    it(
+      "should catch a PHY test clock under the packet clock on the die that has it, sending or receiving, using Xcelium"
+    ) {
+      val dir = simulate(
+        "SlowPhyTestClock",
+        new SlowPhyTestClockTestDriver,
+        Seq("RX_APERTURE_RANDOM"),
+        BringupRateTestDriver.timeoutCycles
+      )
+      // What a lab script reading the generated helpers' lines sees on die A,
+      // the die with the slow clock. Its RX overflow shows in `rx_report`;
+      // its TX starving must be reported by a helper too, before the run.
+      val lines = os.read.lines(dir / "sim" / "xrun.log")
+      val slow = lines.filter(_.contains("phy_test_clock_slow"))
+      assert(
+        slow.exists(_.contains("tx_send_lfsr")),
+        "no generated helper on die A reported its PHY test clock under the TX packet clock"
+      )
+      assert(
+        slow.exists(_.contains("rx_arm_lfsr")),
+        "no generated helper on die A reported its PHY test clock under the RX packet clock"
+      )
+      // After the run, die A's own report shows its queue ran dry.
+      assert(
+        lines.exists(_.trim.endsWith("tx_report 31 256 1")),
+        "no generated report on die A showed its TX queue running dry"
+      )
+    }
   }
 
   describe(
