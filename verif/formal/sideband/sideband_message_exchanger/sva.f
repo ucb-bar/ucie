@@ -1,0 +1,2 @@
+interfaces/sideband_packet_pkg.sv
+sideband/sideband_message_exchanger/sideband_message_exchanger_fv.sv
