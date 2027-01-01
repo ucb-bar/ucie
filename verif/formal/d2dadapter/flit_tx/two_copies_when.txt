@@ -1,0 +1,3 @@
+# Register, or `out.` and the output, followed by the condition under which
+# its value matters
+out\.rdi_data a_rdi_valid && a_rdi_irdy
