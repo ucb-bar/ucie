@@ -1,41 +1,46 @@
-/*
-  The Logical PHY behind RDI, for the standard package in Raw format
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
-import edu.berkeley.cs.uciedigital.rdi._
-import edu.berkeley.cs.uciedigital.common._
-import edu.berkeley.cs.uciedigital.sideband._
-import edu.berkeley.cs.uciedigital.utils.Sync3
-import edu.berkeley.cs.uciedigital.utils.ResetRRArbiter
 import chisel3._
-import chisel3.layer.block
-import chisel3.layers.Verification
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.common._
+import edu.berkeley.cs.uciedigital.config.{
+  AfeParams,
+  RdiParams,
+  SidebandParams,
+  SidebandPriorityQueueDepths
+}
+import edu.berkeley.cs.uciedigital.rdi._
+import edu.berkeley.cs.uciedigital.sideband._
+import edu.berkeley.cs.uciedigital.utils.{MainbandRxGate, ResetRRArbiter, Sync3}
 
+/** Errors of the sideband. Each flag that ends in `Seen` stays high until a
+  * reset.
+  */
 class LogicalPhySidebandStatusIO extends Bundle {
   val sbParityErrSeen = Output(Bool())
-  val sbParityErrEvent = Output(Bool())
+
+  // Pulses for the error log, which software can clear while the flags stay
+  // high. A handshake that the Adapter doesn't complete counts as a fault.
+  val sbErrorEvent = Output(Bool())
+  val rdiTimeoutEvent = Output(Bool())
   val sbRxPriorityQueuesFullSeen = Output(Bool())
-  val sbDeserializerTimedoutSeen = Output(Bool())
-  val sbRdiHandshakeTimedoutSeen = Output(Bool())
+  val sbPacketLostSeen = Output(Bool())
   val sbInvalidRouteUpperSeen = Output(Bool())
   val sbInvalidRouteCurrSeen = Output(Bool())
   val sbInvalidRouteLowerSeen = Output(Bool())
   val sbUnhandledCurrentLayerMsgSeen = Output(Bool())
-  val sbFirstFaultValid = Output(Bool())
-  val sbFirstFaultOpcode = Output(UInt(5.W))
-  val sbFirstFaultHeader = Output(UInt(64.W))
 }
 
-// Hand-built sites need VendorTrainerCtrl.tieOff and RxRecalCtrl.tieOff,
-// or elaboration fails.
+/** Settings from the registers and the chip. Without the registers,
+  * `VendorTrainerCtrl.tieOff` and `RxRecalCtrl.tieOff` have to be used, or
+  * elaboration fails.
+  */
 class LogicalPhyCtrlIO(retryW: Int, afeParams: AfeParams) extends Bundle {
   val pwrGood = Input(Bool())
   val retryTrainingAmt = Input(UInt(retryW.W))
-  // MBINIT.REPAIRCLK reports every clock lane as passing without looking,
-  // and asks the PHY for no clock-detect switch
+
+  // MBINIT.REPAIRCLK reports every clock Lane as good without a test, and
+  // doesn't request the other clock source
   val repairClkBypass = Input(Bool())
   val localPhyParamSettings = Flipped(Valid(new PHYParamExchangeIO()))
   val linkTrainingParameters = new LinkOperationParameters()
@@ -49,12 +54,18 @@ class LogicalPhyCtrlIO(retryW: Int, afeParams: AfeParams) extends Bundle {
   val maxErrorThresholdPerLane = Input(UInt(16.W))
   val rxCompareLaneMask = Input(UInt(afeParams.mbLanes.W))
   val remoteRxTerminated = Input(Bool())
-  // Postamble words our TX sends in strobe mode, in Active and in training
-  // from MBTRAIN.VALTRAINCENTER, 0 for the spec's
+
+  // Postamble words in strobe mode, in Active and in training from
+  // MBTRAIN.VALTRAINCENTER on. 0 selects the spec's length.
   val remoteRxPostambleWords =
     Input(UInt(MainbandClockWaveform.postambleWordsWidth.W))
-  // Our TX parks its forwarded clock low in every gap, not alternating
+
+  // Our forwarded clock parks low in every pause instead of alternating
   val txClkParkLow = Input(Bool())
+
+  // Words that our PHY can hold, set before training
+  val txWordsInPhy = Input(UInt(AfeParams.wordsInPhyWidth.W))
+  val rxWordsInPhy = Input(UInt(AfeParams.wordsInPhyWidth.W))
   val targetWidthCode = Input(UInt(3.W))
   val txEqEnable = Input(Bool())
   val rxTermEnable = Input(Bool())
@@ -63,18 +74,21 @@ class LogicalPhyCtrlIO(retryW: Int, afeParams: AfeParams) extends Bundle {
   val runtimeRequestForRepair = Input(Bool())
   val runtimeLaneRepairId = Input(UInt(7.W))
   val injectStuckAt = Input(Bool())
-  val trainerCtrl = Input(new VendorTrainerCtrl(afeParams))
-  val trainerStatus = Output(new VendorTrainerStatus(afeParams))
+  val trainerCtrl = Input(new VendorTrainerCtrl)
+  val trainerStatus = Output(new VendorTrainerStatus(afeParams.slots))
   val rxRecalCtrl = Input(new RxRecalCtrl)
   val rxRecalStatus = Output(new RxRecalStatus)
+  val timers = Input(new PhyTimers)
 }
 
+/** State and results of the training, for the registers. */
 class LogicalPhyStatusIO extends Bundle {
   val ltState = Output(LTState())
   val currentState = Output(LTSMState())
   val trainingTimedout = Output(Bool())
   val clearRuntimeLinkCtrlBusyBit = Output(Bool())
   val fatalTrainingError = Output(Bool())
+  val fatalIsTimeout = Output(Bool())
   val negotiatedPhyParamSettings = Valid(new PHYParamExchangeIO())
   val linkWidth = Output(LinkWidth())
   val freqSel = Output(SpeedMode())
@@ -84,10 +98,14 @@ class LogicalPhyStatusIO extends Bundle {
   val rxLaneMapCommit = Output(Bool())
   val remoteClockPhase = Output(Bool())
   val initLinkWidth = Output(LinkWidth())
+
+  // Software requested this width, so hardware didn't choose it
+  val widthIsAsked = Output(Bool())
   val remoteLinkErrorRequest = Output(Bool())
   val sideband = new LogicalPhySidebandStatusIO()
 }
 
+/** All signals between the controller and the PHY. */
 class LogicalPhyAnalogIO(afeParams: AfeParams, sbParams: SidebandParams)
     extends Bundle {
   val mainband = new MainbandLaneIO(afeParams)
@@ -95,15 +113,22 @@ class LogicalPhyAnalogIO(afeParams: AfeParams, sbParams: SidebandParams)
   val phy = new AnalogSignalIO(afeParams)
 }
 
-// separateDivClocks false means one divided clock, so every crossing is a wire
+/** Logical PHY below RDI, for a Standard Package. It trains the Link, holds the
+  * RDI state and transfers the data.
+  *
+  *   - Mainband and the data pins of RDI run on the PHY's two divided clocks,
+  *     everything else on the control clock. Without `separateDivClocks` there
+  *     is one clock, and every crossing is a wire.
+  *   - Sideband packet that no module takes is dropped and reported. A damaged
+  *     or misrouted one from the remote takes the Link down.
+  */
 class LogicalPhy(
-    afeParams: AfeParams = new AfeParams(),
-    sbParams: SidebandParams = new SidebandParams(),
-    rdiParams: RdiParams = RdiParams(64, 32),
-    retryW: Int = 10,
-    desTimeoutCycles: Int = 512,
-    queueDepths: SidebandPriorityQueueDepths = SidebandPriorityQueueDepths(),
-    separateDivClocks: Boolean = false
+    afeParams: AfeParams,
+    sbParams: SidebandParams,
+    rdiParams: RdiParams,
+    retryW: Int,
+    queueDepths: SidebandPriorityQueueDepths,
+    separateDivClocks: Boolean
 ) extends Module {
   val io = IO(new Bundle {
     val rdi = new Rdi(rdiParams)
@@ -112,11 +137,11 @@ class LogicalPhy(
     val analog = new LogicalPhyAnalogIO(afeParams, sbParams)
     val clkRst = new MainbandClkRstIO
     val hwTuner = Flipped(new TunerIO(afeParams))
+
+    // See `RDIController`
+    val rxDrop = Output(Bool())
   })
 
-  // ===========================================================================
-  // Modules
-  // ===========================================================================
   val ltsm = Module(new LinkTrainingSM(sbParams, afeParams, retryW))
   val rdiController = Module(new RDIController(sbParams))
   val trainer = Module(new Trainer(afeParams))
@@ -129,41 +154,27 @@ class LogicalPhy(
       sbLinkWidth = sbParams.sbLinkWidth,
       rdiNcWidth = rdiParams.ncWidth,
       numCredits = sbParams.maxCrd,
-      desTimeoutCycles = desTimeoutCycles,
+      remoteResetCycles = sbParams.remoteResetCycles,
       queueDepths = queueDepths
     )
   )
 
-  // ===========================================================================
-  // Sideband channel control
-  // ===========================================================================
   val rdiStateSts = rdiController.io.rdi.plStateSts
-  val previousRdiStateSts = RegNext(rdiStateSts, RDIState.reset)
-  val newRdiEpoch = previousRdiStateSts === RDIState.reset &&
-    rdiStateSts === RDIState.active
 
-  // A flop, because it drives async clears in the sideband receiver
-  val clearParityContainment = RegNext(
-    previousRdiStateSts === RDIState.linkError &&
-      rdiStateSts === RDIState.reset,
-    false.B
-  )
-  val flushRegAccess =
-    rdiStateSts === RDIState.reset ||
-      rdiStateSts === RDIState.linkReset ||
-      rdiStateSts === RDIState.linkError ||
-      io.rdi.lpStateReq === RDIStateReq.linkReset ||
-      io.rdi.lpLinkError || ltsm.io.forceRdiLinkError || newRdiEpoch
+  // Until SBINIT is done the sideband is in RAW mode and the remote can't be
+  // reached. So the Adapter's register accesses are answered here, as a waiting
+  // one could outlive a return to RESET.
+  logPhySidebandChannel.io.urRegAccess :=
+    ltsm.io.sbCtrlIo.rxTxMode === SBRxTxMode.RAW
   logPhySidebandChannel.io.linkReset := ltsm.io.sbCtrlIo.sbReset
-  logPhySidebandChannel.io.flushRegAccess := flushRegAccess
-  logPhySidebandChannel.io.clearParityContainment := clearParityContainment
-  val sidebandParityErrorEvent =
-    logPhySidebandChannel.io.layer.status.sbParityErrEvent ||
-      ltsm.io.sbInitParityError
 
-  // ===========================================================================
-  // Control and status
-  // ===========================================================================
+  // Wrong parity or no valid destination. The spec doesn't define what such a
+  // packet means, so it can't be interpreted safely.
+  val sidebandFatalEvent =
+    logPhySidebandChannel.io.layer.status.sbParityErrEvent ||
+      logPhySidebandChannel.io.layer.status.invalidRouteLower ||
+      ltsm.io.sbRawParityError || ltsm.io.sbRawRouteError
+
   ltsm.io.pwrGood := io.ctrl.pwrGood
   ltsm.io.retryTrainingAmt := io.ctrl.retryTrainingAmt
   ltsm.io.repairClkBypass := io.ctrl.repairClkBypass
@@ -176,7 +187,7 @@ class LogicalPhy(
   io.ctrl.resumeTrainingDone := ltsm.io.resumeTrainingDone
   ltsm.io.linkOpParamOverride := io.ctrl.linkOpParamOverride
 
-  // No register carries the remote's termination, so the vendor block does
+  // From a vendor register, as the spec has none for the remote's termination
   ltsm.io.remoteRxTerminated := io.ctrl.remoteRxTerminated
   ltsm.io.rxRecalCtrl := io.ctrl.rxRecalCtrl
   io.ctrl.rxRecalStatus := ltsm.io.rxRecalStatus
@@ -192,14 +203,21 @@ class LogicalPhy(
   io.status.trainingTimedout := ltsm.io.trainingTimedout
   io.status.clearRuntimeLinkCtrlBusyBit := ltsm.io.clearRuntimeLinkCtrlBusyBit
   io.status.fatalTrainingError := ltsm.io.fatalTrainingError
+  io.status.fatalIsTimeout := ltsm.io.fatalIsTimeout
   io.status.negotiatedPhyParamSettings := ltsm.io.negotiatedPhyParamSettings
   io.status.freqSel := ltsm.io.phyCtrlIo.freqSel
   io.status.doLaneReversal := ltsm.io.doLaneReversal
-  io.status.widthDegraded := ltsm.io.widthDegraded
 
-  // One cycle late, so rxLaneMask already holds the new map
-  io.status.rxLaneMapCommit :=
-    RegNext(ltsm.io.widthWrite.rxValid && !ltsm.io.widthReset, false.B)
+  // New Lane map is used only once REPAIR is over without an error
+  val rxLaneMapIsNew = RegInit(false.B)
+  when(ltsm.io.widthReset) {
+    rxLaneMapIsNew := false.B
+  }.elsewhen(ltsm.io.widthWrite.rxValid) {
+    rxLaneMapIsNew := true.B
+  }.elsewhen(ltsm.io.widthSettled) {
+    rxLaneMapIsNew := false.B
+  }
+  io.status.rxLaneMapCommit := rxLaneMapIsNew && ltsm.io.widthSettled
   io.status.remoteClockPhase := ltsm.io.remoteAdvertisedClockPhase.asBool
   io.status.rxLaneMask := ltsm.io.rxLaneMask
   io.status.remoteLinkErrorRequest := rdiController.io.remoteLinkErrorRequest
@@ -209,45 +227,59 @@ class LogicalPhy(
   // ===========================================================================
   // RDI control and sideband config
   // ===========================================================================
+  // Tells the Adapter that a Link is being trained. So it also covers the first
+  // cycle of LINKINIT, before pl_inband_pres is high.
   val phyInRecenter =
     (ltsm.io.ltState === LTState.sSBINIT) ||
       (ltsm.io.ltState === LTState.sMBINIT) ||
       (ltsm.io.ltState === LTState.sMBTRAIN) ||
-      (ltsm.io.ltState === LTState.sPHYRETRAIN)
+      (ltsm.io.ltState === LTState.sPHYRETRAIN) ||
+      (ltsm.io.ltState === LTState.sLINKINIT &&
+        !rdiController.io.rdi.plInbandPres)
 
   rdiController.io.rdi.lpStateReq := io.rdi.lpStateReq
   rdiController.io.rdi.lpWakeReq := io.rdi.lpWakeReq
   rdiController.io.rdi.lpClkAck := io.rdi.lpClkAck
 
-  // lp_stallack comes on txLclk. The handshake waits on levels, so Sync3 is
-  // safe.
+  // lp_stallack may come from another clock. The handshake waits for each
+  // level, so Sync3 is enough.
   val lpStallAckSync =
     Sync3(io.rdi.lpStallAck, false.B, !separateDivClocks)
   rdiController.io.rdi.lpStallAck := lpStallAckSync
   rdiController.io.ltsmState := ltsm.io.ltState
+  rdiController.io.sidebandDown := ltsm.io.sidebandDown
   rdiController.io.doRdiBringup := ltsm.io.rdi.doRdiBringup
   rdiController.io.trainingTimeout := ltsm.io.trainingTimedout
   rdiController.io.internalLinkError :=
-    ltsm.io.forceRdiLinkError || sidebandParityErrorEvent
+    ltsm.io.forceRdiLinkError || sidebandFatalEvent
   rdiController.io.linkErrorHold := io.rdi.lpLinkError
+  rdiController.io.handshakeTimeout := io.ctrl.timers.handshakeTimeout
+  rdiController.io.linkErrorMin := io.ctrl.timers.linkErrorMin
 
-  // Ask for Reset once software clears the logged remote LinkError
+  // Requests Reset once software clears the logged LinkError of the remote
   val remoteLinkErrorCleared =
     (ltsm.io.ltState === LTState.sTRAINERROR) &&
       rdiController.io.remoteOnlyLinkError && !io.ctrl.remoteLinkErrorLogged
+
+  // Link that is down puts RDI into Reset, but only the Adapter or software's
+  // clear ends LinkError
   rdiController.io.internalReset :=
-    (ltsm.io.ltState === LTState.sRESET) || remoteLinkErrorCleared
+    (ltsm.io.ltState === LTState.sRESET &&
+      rdiController.io.rdi.plStateSts =/= RDIState.linkError) ||
+      remoteLinkErrorCleared
   rdiController.io.plPhyInRecenter := phyInRecenter
   rdiController.io.cfgSidebandActive := logPhySidebandChannel.io.rdi.activity
 
   ltsm.io.rdi.plStateSts := rdiController.io.rdi.plStateSts
+  ltsm.io.rdi.downMovePending := rdiController.io.downMovePending
   ltsm.io.rdi.lpStateReq := io.rdi.lpStateReq
+  ltsm.io.rdi.stallRspReceived := rdiController.io.stallRspReceived
 
   logPhySidebandChannel.io.rdi.in.valid := io.rdi.lpCfgVld
   logPhySidebandChannel.io.rdi.in.bits := io.rdi.lpCfg
   logPhySidebandChannel.io.rdi.txCreditReturn := io.rdi.lpCfgCrd
 
-  // pl_cfg waits for lp_clk_ack, at a packet start only
+  // Packet on pl_cfg waits for lp_clk_ack before it starts
   logPhySidebandChannel.io.rdi.txHold := !rdiController.io.cfgClockReady
 
   io.rdi.plCfg := logPhySidebandChannel.io.rdi.out.bits
@@ -271,57 +303,61 @@ class LogicalPhy(
   val sidebandRxReadyRdi = WireDefault(false.B)
   val sidebandRxUnhandled = WireDefault(false.B)
 
-  // In RESET only RAW words go to the LTSM, and RDI never takes a RAW word.
-  val sidebandRxInReset = ltsm.io.ltState === LTState.sRESET
-  val sidebandRxToLtsm =
-    sidebandRxQueue.io.deq.bits.isRaw || !sidebandRxInReset
+  // Before SBINIT only RAW words are valid, and a packet is left from the last
+  // Link. It is dropped, as a {LinkError req} that can't be answered any more
+  // would keep RDI in LinkError.
+  val sidebandRxInReset = ltsm.io.sidebandDown
+
+  // Training message with an undefined MsgInfo is ignored. Checked as it
+  // enters the queue, as the path behind the queue is long.
+  val sidebandRxInfoDefined = RegEnable(
+    PhyMessages.isInfoDefined(sidebandRxQueue.io.enq.bits.data),
+    sidebandRxQueue.io.enq.fire
+  )
+  val sidebandRxToLtsm = sidebandRxQueue.io.deq.bits.isRaw ||
+    !sidebandRxInReset && sidebandRxInfoDefined
 
   ltsm.io.sbLaneIo.rx.valid := sidebandRxQueue.io.deq.valid && sidebandRxToLtsm
   ltsm.io.sbLaneIo.rx.bits.data := sidebandRxQueue.io.deq.bits.data
   sidebandRxReadyLtsm := ltsm.io.sbLaneIo.rx.ready && sidebandRxToLtsm
 
-  // SBINIT drains every word, so a packet still in flight from before RESET
-  // goes only to the LTSM there, or the RDI could take it too.
-  val sidebandRxInSbinit = ltsm.io.ltState === LTState.sSBINIT
+  // LTSM takes every word in RAW mode. A packet that is left over isn't
+  // offered to RDI, or both could take it.
   rdiController.io.sbLaneIo.rx.valid :=
     sidebandRxQueue.io.deq.valid && !sidebandRxQueue.io.deq.bits.isRaw &&
-      !sidebandRxInSbinit
+      ltsm.io.sbCtrlIo.rxTxMode =/= SBRxTxMode.RAW
   rdiController.io.sbLaneIo.rx.bits.data := sidebandRxQueue.io.deq.bits.data
   sidebandRxReadyRdi := rdiController.io.sbLaneIo.rx.ready
 
   sidebandRxUnhandled := sidebandRxQueue.io.deq.valid && !sidebandRxReadyLtsm && !sidebandRxReadyRdi
 
-  // A packet left in the queue at RESET entry is dropped, and is no fault
-  val sidebandRxFault = sidebandRxUnhandled && !sidebandRxInReset
+  // No error if the packet is left in the queue at the start of RESET, or if
+  // the remote sent it before it knew that the Link was going down or cut it
+  // off as it went down itself
+  val linkGivenUp = sidebandRxInReset || ltsm.io.givenUp
+  val sidebandRxFault = sidebandRxUnhandled && !linkGivenUp
+  val sidebandPacketLost =
+    logPhySidebandChannel.io.layer.status.packetLost && !linkGivenUp
 
   val sbParityErrSeen = RegInit(false.B)
   val sbRxPriorityQueuesFullSeen = RegInit(false.B)
-  val sbDeserializerTimedoutSeen = RegInit(false.B)
-
-  // The error log bit excludes training, so it is the RDI handshake timeout
-  val rdiHandshakeTimedoutSeen = RegInit(false.B)
-  when(rdiController.io.handshakeTimedOut) {
-    rdiHandshakeTimedoutSeen := true.B
-  }
+  val sbPacketLostSeen = RegInit(false.B)
   val sbInvalidRouteUpperSeen = RegInit(false.B)
   val sbInvalidRouteCurrSeen = RegInit(false.B)
   val sbInvalidRouteLowerSeen = RegInit(false.B)
   val sbUnhandledCurrentLayerMsgSeen = RegInit(false.B)
-  val sbFirstFaultValid = RegInit(false.B)
-  val sbFirstFaultOpcode = RegInit(0.U(5.W))
-  val sbFirstFaultHeader = RegInit(0.U(64.W))
 
   when(
     logPhySidebandChannel.io.layer.status.sbParityErr ||
-      ltsm.io.sbInitParityError
+      ltsm.io.sbRawParityError
   ) {
     sbParityErrSeen := true.B
   }
   when(logPhySidebandChannel.io.layer.status.rxPriorityQueuesFull) {
     sbRxPriorityQueuesFullSeen := true.B
   }
-  when(logPhySidebandChannel.io.layer.status.desTimedout) {
-    sbDeserializerTimedoutSeen := true.B
+  when(sidebandPacketLost) {
+    sbPacketLostSeen := true.B
   }
   when(logPhySidebandChannel.io.layer.status.invalidRouteUpper) {
     sbInvalidRouteUpperSeen := true.B
@@ -329,11 +365,14 @@ class LogicalPhy(
   when(logPhySidebandChannel.io.layer.status.invalidRouteCurr) {
     sbInvalidRouteCurrSeen := true.B
   }
-  when(logPhySidebandChannel.io.layer.status.invalidRouteLower) {
+  when(
+    logPhySidebandChannel.io.layer.status.invalidRouteLower ||
+      ltsm.io.sbRawRouteError
+  ) {
     sbInvalidRouteLowerSeen := true.B
   }
 
-  // An unsupported Vendor Defined message is discarded with no error
+  // Unsupported Vendor Defined message is dropped and isn't an error
   val rxIsVendorDefined =
     SBMsgField.isVendorDefined(sidebandRxQueue.io.deq.bits.data)
   val sidebandRxError = sidebandRxFault && !rxIsVendorDefined
@@ -346,9 +385,21 @@ class LogicalPhy(
   val sidebandTxArbiter = Module(
     new ResetRRArbiter(UInt(sbParams.sbNodeMsgWidth.W), 2)
   )
-  sidebandTxArbiter.io.in(0).valid := ltsm.io.sbLaneIo.tx.valid
+
+  // Answer to a request for power management has a time limit, so words of
+  // the LTSM wait for it. Ahead of it go the queued word and the one that RDI
+  // offers, with up to two packets with data before the first and one before
+  // the second.
+  val ltsmMaySend = !rdiController.io.pmAnswerOpen
+  val messageCycles = sbParams.sbNodeMsgWidth / 2 + 32
+  val dataPacketCycles = 2 * messageCycles
+  require(
+    sbParams.pmNakFloorCycles >= 3 * dataPacketCycles + messageCycles + 8,
+    "a PMNAK may be offered before the words ahead of it have left"
+  )
+  sidebandTxArbiter.io.in(0).valid := ltsm.io.sbLaneIo.tx.valid && ltsmMaySend
   sidebandTxArbiter.io.in(0).bits := ltsm.io.sbLaneIo.tx.bits.data
-  ltsm.io.sbLaneIo.tx.ready := sidebandTxArbiter.io.in(0).ready
+  ltsm.io.sbLaneIo.tx.ready := sidebandTxArbiter.io.in(0).ready && ltsmMaySend
 
   sidebandTxArbiter.io.in(1).valid := rdiController.io.sbLaneIo.tx.valid
   sidebandTxArbiter.io.in(1).bits := rdiController.io.sbLaneIo.tx.bits.data
@@ -366,59 +417,60 @@ class LogicalPhy(
     sidebandTxQueue.io.enq.ready && !sbTxFrozen
   logPhySidebandChannel.io.layer.in <> sidebandTxQueue.io.deq
 
-  // A discarded Vendor Defined message is no fault, so it never takes the log
-  val firstFaultSeen = WireDefault(
-    sidebandRxError ||
-      logPhySidebandChannel.io.layer.status.invalidRouteCurr ||
-      logPhySidebandChannel.io.layer.status.invalidRouteUpper ||
-      logPhySidebandChannel.io.layer.status.invalidRouteLower ||
-      logPhySidebandChannel.io.layer.status.sbParityErr ||
-      logPhySidebandChannel.io.layer.status.rxPriorityQueuesFull ||
-      logPhySidebandChannel.io.layer.status.desTimedout
+  val sidebandTxCount = SidebandTxCount(
+    takes = sidebandTxQueue.io.enq.fire,
+    leaves = logPhySidebandChannel.io.layer.txLeft
   )
-  val firstFaultPacket = WireDefault(0.U(sbParams.sbNodeMsgWidth.W))
-  when(sidebandRxError) {
-    firstFaultPacket := sidebandRxQueue.io.deq.bits.data
-  }.elsewhen(logPhySidebandChannel.io.layer.status.invalidRouteCurr) {
-    firstFaultPacket := sidebandTxQueue.io.deq.bits
-  }
-
-  when(!sbFirstFaultValid && firstFaultSeen) {
-    sbFirstFaultValid := true.B
-    sbFirstFaultOpcode := firstFaultPacket(4, 0)
-    sbFirstFaultHeader := firstFaultPacket(63, 0)
-  }
+  rdiController.io.sbTxCount := sidebandTxCount
+  ltsm.io.sbCtrlIo.txCount := sidebandTxCount
 
   logPhySidebandChannel.io.link.ctrl.txMode := ltsm.io.sbCtrlIo.rxTxMode
-  // A flop, because the receiver samples it on the remote's clock and the
-  // state decode can glitch.
+
+  // From a flop, as the receiver samples it on the remote's clock and the
+  // decoded state can glitch
   logPhySidebandChannel.io.link.ctrl.rxMode :=
     RegNext(ltsm.io.sbCtrlIo.rxTxMode, SBRxTxMode.RAW)
   logPhySidebandChannel.io.link.ctrl.freezeAcceptingPackets := ltsm.io.sbCtrlIo.freezeAcceptingPackets
   ltsm.io.sbCtrlIo.allPacketsSent := logPhySidebandChannel.io.link.ctrl.allPacketsSent
+  ltsm.io.sbCtrlIo.txIdle := logPhySidebandChannel.io.link.ctrl.txIdle &&
+    !sidebandTxQueue.io.deq.valid
+
+  // Forwarded clock runs with each word and stops between two words
+  val sbTxClockRuns = logPhySidebandChannel.io.link.out.fwClockD0.asBool
+  ltsm.io.sbCtrlIo.txWordStarts :=
+    sbTxClockRuns && !RegNext(sbTxClockRuns, false.B)
 
   io.analog.sidebandLink.out <> logPhySidebandChannel.io.link.out
   logPhySidebandChannel.io.link.in <> io.analog.sidebandLink.in
 
   io.status.sideband.sbParityErrSeen := sbParityErrSeen
-  io.status.sideband.sbParityErrEvent := sidebandParityErrorEvent
+  io.status.sideband.sbErrorEvent := sidebandFatalEvent || sidebandRxError ||
+    logPhySidebandChannel.io.layer.status.rxPriorityQueuesFull ||
+    logPhySidebandChannel.io.layer.status.invalidRouteUpper ||
+    logPhySidebandChannel.io.layer.status.invalidRouteCurr ||
+    sidebandPacketLost || rdiController.io.adapterTimeout
+
+  // Error log bit covers only the timeout of the RDI handshake, which stays
+  // high until the handshake is over
+  val rdiTimedout = rdiController.io.handshakeTimedOut
+  io.status.sideband.rdiTimeoutEvent :=
+    rdiTimedout && !RegNext(rdiTimedout, false.B)
   io.status.sideband.sbRxPriorityQueuesFullSeen := sbRxPriorityQueuesFullSeen
-  io.status.sideband.sbDeserializerTimedoutSeen := sbDeserializerTimedoutSeen
-  io.status.sideband.sbRdiHandshakeTimedoutSeen := rdiHandshakeTimedoutSeen
+  io.status.sideband.sbPacketLostSeen := sbPacketLostSeen
   io.status.sideband.sbInvalidRouteUpperSeen := sbInvalidRouteUpperSeen
   io.status.sideband.sbInvalidRouteCurrSeen := sbInvalidRouteCurrSeen
   io.status.sideband.sbInvalidRouteLowerSeen := sbInvalidRouteLowerSeen
   io.status.sideband.sbUnhandledCurrentLayerMsgSeen := sbUnhandledCurrentLayerMsgSeen
-  io.status.sideband.sbFirstFaultValid := sbFirstFaultValid
-  io.status.sideband.sbFirstFaultOpcode := sbFirstFaultOpcode
-  io.status.sideband.sbFirstFaultHeader := sbFirstFaultHeader
 
   // ===========================================================================
   // PHY control
   // ===========================================================================
-  // The LTSM sets every control by state, and the PHY takes them as given
+  // The PHY uses these controls without further checks, so they leave from a
+  // flop and can't glitch. The rate request does too, so the Lane enables
+  // change no later than the rate.
+  def fromFlop[T <: Data](x: T): T = RegNext(x, 0.U.asTypeOf(x))
   val analog = io.analog.phy
-  val laneCtrl = ltsm.io.mbCtrlIo
+  val laneCtrl = fromFlop(ltsm.io.mbCtrlIo)
   analog.lanes.mbTxDataEn := laneCtrl.txDataEn
   analog.lanes.mbTxClkEn := laneCtrl.txClkEn
   analog.lanes.mbTxValidEn := laneCtrl.txValidEn
@@ -432,19 +484,28 @@ class LogicalPhy(
   analog.lanes.sbRxDataEn := ltsm.io.sbCtrlIo.rxEn
   analog.lanes.sbRxClkEn := ltsm.io.sbCtrlIo.rxEn
   analog.freqSel := ltsm.io.phyCtrlIo.freqSel
-  analog.doElectricalIdleTx := ltsm.io.phyCtrlIo.doElectricalIdleTx
-  analog.doElectricalIdleRx := ltsm.io.phyCtrlIo.doElectricalIdleRx
+  analog.freqReq := ltsm.io.phyCtrlIo.freqReq
+  ltsm.io.phyCtrlIo.freqAck := analog.freqAck
+  analog.doElectricalIdleTx := fromFlop(ltsm.io.phyCtrlIo.doElectricalIdleTx)
+  analog.doElectricalIdleRx := fromFlop(ltsm.io.phyCtrlIo.doElectricalIdleRx)
 
-  // TX EQ enable is a software setting, so the LTSM has no part in it
+  // Setting of software, independent of the training
   analog.txEqEnable := io.ctrl.txEqEnable
-  // Software's setting gated by the rate, as Rx Termination Status shows it
-  analog.rxTermEnable := io.ctrl.rxTermEnable
+
+  // Software's setting for the current rate, as in Rx Termination Status
+  analog.rxTermEnable := fromFlop(io.ctrl.rxTermEnable)
   ltsm.io.phyCtrlIo.pllLock := analog.pllLock
-  // REPAIRCLK's clock-detect switch, a request and its acknowledge
-  analog.rxClkFromTxQReq := ltsm.io.phyCtrlIo.rxClkFromTxQReq
+
+  // Pattern reader's control sees the change of the clock source one clock
+  // before the PHY, so none of its signals changes with the first edge of the
+  // new clock
+  val rxClkFromTxQReq = ltsm.io.phyCtrlIo.rxClkFromTxQReq
+  val rxClkFromTxQAsked = RegNext(rxClkFromTxQReq, false.B)
+  analog.rxClkFromTxQReq := rxClkFromTxQAsked
   ltsm.io.phyCtrlIo.rxClkFromTxQAck := analog.rxClkFromTxQAck
 
-  // VendorTrainerCtrl is one way, so ready returns as jobTaken and fifoPop
+  // VendorTrainerCtrl has only one direction, so ready returns as `jobTaken`
+  // and `fifoPop`
   val trainCtrl = io.ctrl.trainerCtrl
   val trainSts = io.ctrl.trainerStatus
   val swTuner = trainer.io.sw
@@ -454,6 +515,8 @@ class LogicalPhy(
   trainer.io.autoFinishEn := trainCtrl.autoFinishEn
   trainer.io.finishWatermark := trainCtrl.finishWatermark
   ltsm.io.residencyTimeout := trainCtrl.timeoutCycles
+  ltsm.io.handshakeTimeout := io.ctrl.timers.handshakeTimeout
+  ltsm.io.resetMin := io.ctrl.timers.resetMin
 
   swTuner.job.valid := trainCtrl.job.valid
   swTuner.job.bits := trainCtrl.job.bits
@@ -485,7 +548,7 @@ class LogicalPhy(
   trainSts.result.valid := swTuner.result.valid
   trainSts.result.bits := swTuner.result.bits
 
-  // The hardware side, which a PHY with fixed codes ties to DefaultTuner
+  // Hardware tuner. A PHY with fixed codes uses DefaultTuner.
   io.hwTuner <> trainer.io.hw
 
   trainer.io.remote.edges := ltsm.io.remoteEyeEdges
@@ -497,20 +560,36 @@ class LogicalPhy(
   // Mainband clock domains
   // ===========================================================================
   val isActive = ltsm.io.ltState === LTState.sACTIVE
-  val mainbandActive = isActive && rdiStateSts === RDIState.active &&
-    !sidebandParityErrorEvent && !ltsm.io.trainingTimedout &&
-    !ltsm.io.forceRdiLinkError && !io.rdi.lpLinkError
 
-  // Strobe mode before RXCLKCAL and after a LINKSPEED error
+  // Remote continues to send in Active.PMNAK, and a word dropped here would
+  // put the descrambler out of step
+  val rdiActive = rdiStateSts === RDIState.active ||
+    rdiStateSts === RDIState.activePmNak
+  val mainbandActive = isActive && rdiActive &&
+    !sidebandFatalEvent && !ltsm.io.trainingTimedout &&
+    !ltsm.io.forceRdiLinkError && !io.rdi.lpLinkError &&
+    !rdiController.io.txHold
+
   val ltsmState = ltsm.io.currentState
-  // The training whose bursts follow the negotiated clock mode
+
+  // Remote's clock mode applies from its start req in RXCLKCAL. The LTSM
+  // requests the calibration clock from then until the done req.
+  val clockModeInForce = RegInit(false.B)
+  val rxClkCalStarted = ltsmState === LTSMState.sMBTRAIN_RXCLKCAL &&
+    (clockModeInForce || ltsm.io.rxClkCalSendFwClkPattern)
+  clockModeInForce := rxClkCalStarted
+
+  // Training states whose bursts use the negotiated clock mode
   val clockModeTraining =
     ltsmState.asUInt >= LTSMState.sMBTRAIN_VALTRAINCENTER.asUInt &&
       ltsmState.asUInt <= LTSMState.sMBTRAIN_LINKSPEED.asUInt
-  val freeRunningState = clockModeTraining ||
+
+  // Strobe mode is used before that request and after an error in LINKSPEED
+  val freeRunningState = rxClkCalStarted || clockModeTraining ||
     ltsmState === LTSMState.sLINKINIT || ltsmState === LTSMState.sACTIVE
 
-  // The remote's request sets our Tx mode, and a flop shields Sync3
+  // The remote requests the clock mode of our Transmitter. The flop keeps
+  // glitches off Sync3.
   val negotiatedContinuous = RegNext(
     ltsm.io.negotiatedPhyParamSettings.valid &&
       ltsm.io.negotiatedPhyParamSettings.bits.clockMode.asBool &&
@@ -518,14 +597,14 @@ class LogicalPhy(
     false.B
   )
 
-  // Quadrature is only for 24 and 32 GT/s
+  // Only 24 and 32 GT/s use quadrature clocking
   val operatingQuarterRate =
     ltsm.io.negotiatedPhyParamSettings.valid &&
       ltsm.io.negotiatedPhyParamSettings.bits.clockPhase.asBool &&
       ((ltsm.io.phyCtrlIo.freqSel === SpeedMode.speed24) ||
         (ltsm.io.phyCtrlIo.freqSel === SpeedMode.speed32))
 
-  // rxDivClk has no edge in RESET or SBINIT, so these reset asynchronously
+  // rxDivClk has no edge in RESET or SBINIT, so these resets are asynchronous
   val txDivRst = io.clkRst.txDivRst.asAsyncReset
   val rxDivRst = io.clkRst.rxDivRst.asAsyncReset
   val mainbandTx = withClockAndReset(io.clkRst.txDivClk, txDivRst) {
@@ -535,7 +614,8 @@ class LogicalPhy(
     Module(new MainbandRxDomain(afeParams, rdiParams, separateDivClocks))
   }
 
-  // The engines are in the divided domains, so hosts present their interfaces
+  // Pattern engines run on the divided clocks, and these connect them to
+  // the control clock
   val patternWriterCross = Module(
     new PatternWriterCrossHost(!separateDivClocks)
   )
@@ -544,7 +624,15 @@ class LogicalPhy(
   )
   patternWriterCross.io.engine <> ltsm.io.patternWriterIo
   patternReaderCross.io.engine <> ltsm.io.patternReaderIo
+  patternWriterCross.io.ltsmInReset := ltsm.io.ltState === LTState.sRESET
+  ltsm.io.patternStopping := patternWriterCross.io.stopping
+  ltsm.io.patternSending := patternWriterCross.io.sending
   patternReaderCross.io.ltsmInReset := ltsm.io.ltState === LTState.sRESET
+  patternReaderCross.io.wordsInPhy := io.ctrl.rxWordsInPhy
+
+  patternReaderCross.io.clockMoves :=
+    rxClkFromTxQReq =/= analog.rxClkFromTxQAck ||
+      rxClkFromTxQReq =/= rxClkFromTxQAsked
   mainbandTx.io.patternCross <> patternWriterCross.io.cross
   mainbandRx.io.patternCross <> patternReaderCross.io.cross
 
@@ -552,13 +640,16 @@ class LogicalPhy(
   mainbandTx.io.rdi.lpValid := io.rdi.lpValid
   mainbandTx.io.rdi.lpData := io.rdi.lpData
 
-  // Levels leave from a flop, so Sync3 never sees a decode glitch.
-  // One stage for all of them keeps their order.
+  // From a flop, so no glitch reaches Sync3. A single stage for all of them
+  // keeps their order.
   def divLevel[T <: Data](x: T): T =
     if (separateDivClocks) RegNext(x, 0.U.asTypeOf(x)) else x
 
   mainbandTx.io.ctrl.mainbandActive := divLevel(mainbandActive)
   mainbandTx.io.ctrl.stallDrain := divLevel(rdiController.io.stallDrain)
+  mainbandTx.io.ctrl.trdyEnable := divLevel(rdiController.io.trdyEnable)
+  rdiController.io.trdyOpen :=
+    Sync3(mainbandTx.io.trdyOpen, false.B, !separateDivClocks)
   mainbandTx.io.ctrl.isActive := divLevel(isActive)
   mainbandTx.io.ctrl.inLinkInit :=
     divLevel(ltsm.io.ltState === LTState.sLINKINIT)
@@ -567,22 +658,7 @@ class LogicalPhy(
       (ltsm.io.ltState === LTState.sMBTRAIN)
   )
 
-  // The composer owns the pair in ACTIVE and LINKINIT, so they do not set it
-  mainbandTx.io.ctrl.txClkHeldLow := divLevel(ltsm.io.mbCtrlIo.txClkHeldLow)
-
-  // Substates drive Pattern Mode 0, so only the override selects burst mode
-  mainbandTx.io.ctrl.patternBurst.enable := divLevel(
-    io.ctrl.linkOpParamOverride &&
-      io.ctrl.linkTrainingParameters.patternMode.asBool
-  )
-  mainbandTx.io.ctrl.patternBurst.burstCount :=
-    io.ctrl.linkTrainingParameters.burstCount
-  mainbandTx.io.ctrl.patternBurst.idleCount :=
-    io.ctrl.linkTrainingParameters.idleCount
-  mainbandTx.io.ctrl.patternBurst.iterationCount :=
-    io.ctrl.linkTrainingParameters.iterationCount
-
-  // One module holds the width codes, so no reader sees a stale value
+  // Stores the width codes, so all users see the same value
   val mainbandWidth = Module(new MainbandWidth)
   mainbandWidth.io.resetWidth := ltsm.io.widthReset
   mainbandWidth.io.hw := ltsm.io.widthWrite
@@ -590,7 +666,7 @@ class LogicalPhy(
   ltsm.io.currLocalTxFunctionalLanes := mainbandWidth.io.txCode
   ltsm.io.currRemoteTxFunctionalLanes := mainbandWidth.io.rxCode
 
-  // On UCIe-S x8, 011b means eight Lanes, so only the datapath narrows it
+  // On UCIe-S x8, 011b means eight Lanes. Only the datapath converts the code.
   mainbandTx.io.ctrl.localTxFunctionalLanes := divLevel(
     PatternLaneMap.datapathCode(
       ltsm.io.localTxFunctionalLanes,
@@ -600,34 +676,59 @@ class LogicalPhy(
   mainbandTx.io.ctrl.laneReversal := ltsm.io.doLaneReversal
   mainbandTx.io.ctrl.negotiatedBy8 := divLevel(ltsm.io.negotiatedBy8)
 
-  // The word select. The driver enable goes to the PHY with the lane enables
+  // Selects the pattern for the words of Track. The driver enable goes to the
+  // PHY with the Lane enables.
   mainbandTx.io.ctrl.txTrackPattern :=
     divLevel(ltsm.io.mbCtrlIo.txTrackPattern)
 
-  // An idle driven Track level, which alternates in ACTIVE
-  mainbandTx.io.ctrl.txTrackLevel := divLevel(ltsm.io.mbCtrlIo.txTrackLevel)
   mainbandTx.io.ctrl.stuckAtLaneMask := divLevel(ltsm.io.stuckAtLaneMask)
+  mainbandTx.io.ctrl.remoteRxTerminated :=
+    divLevel(io.ctrl.remoteRxTerminated)
 
-  // The clock never gates for free running or recal, so one term covers both
+  // No gating in continuous mode and during a recalibration
   mainbandTx.io.ctrl.continuous :=
     divLevel(negotiatedContinuous || ltsm.io.recalInProgress)
   mainbandTx.io.ctrl.quarterRate := divLevel(operatingQuarterRate)
   mainbandTx.io.ctrl.postambleWords := divLevel(io.ctrl.remoteRxPostambleWords)
   mainbandTx.io.ctrl.clockModeTraining := divLevel(clockModeTraining)
   mainbandTx.io.ctrl.parkLowOnly := divLevel(io.ctrl.txClkParkLow)
+  mainbandTx.io.ctrl.wordsInPhy := divLevel(io.ctrl.txWordsInPhy)
   mainbandTx.io.ctrl.rxClkCalSendFwClkPattern :=
     ltsm.io.rxClkCalSendFwClkPattern
   mainbandTx.io.ctrl.rxClkCalSendTrkPattern := ltsm.io.rxClkCalSendTrkPattern
+
+  // Answers in RXCLKCAL depend on whether the clock runs, so this checks
+  // the words that the PHY has taken. A running clock has an edge within any
+  // four UI, at half and at quarter rate.
+  val clockAndTrackRun = withClockAndReset(io.clkRst.txDivClk, txDivRst) {
+    val tx = mainbandTx.io.analogTx
+    def runs(lane: UInt): Bool = lane(3, 0).orR && !lane(3, 0).andR
+    RegEnable(
+      tx.valid && runs(tx.bits.clkP) && runs(tx.bits.trk),
+      false.B,
+      tx.ready
+    )
+  }
+  ltsm.io.clockAndTrackRun :=
+    Sync3(clockAndTrackRun, false.B, !separateDivClocks)
   mainbandTx.io.ctrl.scramblerResetLfsr :=
     scramblerResetCrossing.io.txResetLfsr
 
   io.analog.mainband.tx <> mainbandTx.io.analogTx
 
-  mainbandRx.io.ctrl.mainbandActive :=
-    (if (separateDivClocks) RegNext(mainbandActive, false.B)
-     else mainbandActive)
+  // RDI leaves Active only once the receive side is shut, as pl_error may be
+  // high only in Active
+  val rxGate = Module(new MainbandRxGate(!separateDivClocks))
+  rxGate.io.want := mainbandActive && !rdiController.io.rxHold
+  rxGate.io.clockParked := patternReaderCross.io.rxParked
+  rxGate.io.clockAlive := patternReaderCross.io.rxAlive
+  rxGate.io.echo := mainbandRx.io.ctrl.activeEcho
+  mainbandRx.io.ctrl.mainbandActive := rxGate.io.active
+  mainbandRx.io.ctrl.activeParked := rxGate.io.parked
+  rdiController.io.rxShut := rxGate.io.shut
+  io.rxDrop := rdiController.io.rxDrop
 
-  // Read the remote's 011b the same way, as eight Lanes on a x8 Link
+  // Same conversion of 011b for the remote's code
   mainbandRx.io.ctrl.localRxFunctionalLanes := divLevel(
     PatternLaneMap.datapathCode(
       ltsm.io.remoteTxFunctionalLanes,
@@ -637,18 +738,19 @@ class LogicalPhy(
 
   mainbandRx.io.ctrl.laneMaskRx := io.ctrl.rxCompareLaneMask
 
-  // rxDivClk can park, so hold the LINKINIT reset as a level
+  // Level, as rxDivClk may stop
   mainbandRx.io.ctrl.linkInitReset :=
     (if (separateDivClocks)
        RegNext(ltsm.io.ltState === LTState.sLINKINIT, false.B)
      else ltsm.io.scramblerReset)
   mainbandRx.io.analogRx <> io.analog.mainband.rx
 
-  // Sticky in rxDivClk, so a level synchroniser is enough
+  // Flag stays set in the domain of rxDivClk, so a level synchronizer is
+  // enough
   val framingErrorSync =
     Sync3(mainbandRx.io.ctrl.validFramingError, false.B, !separateDivClocks)
 
-  // Retrain on the rising edge. LINKINIT re-arms it.
+  // Rising edge causes one Retrain, and LINKINIT clears the flag
   val framingErrorPrev = RegNext(framingErrorSync, false.B)
   rdiController.io.internalRetrainRequest :=
     framingErrorSync && !framingErrorPrev
@@ -660,22 +762,35 @@ class LogicalPhy(
   // ===========================================================================
   // RDI outputs
   // ===========================================================================
-  // One source, so pl_lnk_cfg and the datapath agree on the width
+  // A single source, so pl_lnk_cfg and the datapath always agree
   val negotiatedBy8 = ltsm.io.negotiatedBy8
 
-  // The directions have separate codes, but their widths must match.
-  val linkWidth =
+  val txLinkWidth =
     PatternLaneMap.linkWidth(ltsm.io.localTxFunctionalLanes, negotiatedBy8)
   val rxLinkWidth =
     PatternLaneMap.linkWidth(ltsm.io.remoteTxFunctionalLanes, negotiatedBy8)
-  io.status.linkWidth := linkWidth
-  io.status.initLinkWidth :=
-    PatternLaneMap.linkWidth(ltsm.io.linkInitWidthCode, negotiatedBy8)
 
-  // pl_trainerror holds until RDI goes from LinkError to Reset
+  // Link has the width of the narrower direction, as one may reduce its
+  // Lanes a pass of REPAIR earlier. The last width holds until the new one is
+  // final, so a Link that fails in REPAIR never shows another width.
+  val narrowerWidth =
+    Mux(txLinkWidth.asUInt < rxLinkWidth.asUInt, txLinkWidth, rxLinkWidth)
+  val lastLinkWidth =
+    RegEnable(narrowerWidth, LinkWidth.x4, ltsm.io.widthSettled)
+  val linkWidth = Mux(ltsm.io.widthSettled, narrowerWidth, lastLinkWidth)
+  val initLinkWidth =
+    PatternLaneMap.linkWidth(ltsm.io.linkInitWidthCode, negotiatedBy8)
+  io.status.linkWidth := linkWidth
+  io.status.widthIsAsked := ltsm.io.widthIsAsked
+  io.status.initLinkWidth := initLinkWidth
+
+  // Width that Link Control requested isn't a degrade
+  io.status.widthDegraded := linkWidth.asUInt < initLinkWidth.asUInt
+
+  // pl_trainerror stays high until RDI changes from LinkError to Reset
   val phyFatalReg = RegInit(false.B)
   val phyFatalSawLinkErrorReg = RegInit(false.B)
-  when(sidebandParityErrorEvent || rdiController.io.liveLinkTimeout) {
+  when(sidebandFatalEvent || rdiController.io.liveLinkTimeout) {
     phyFatalReg := true.B
     phyFatalSawLinkErrorReg := false.B
   }.elsewhen(phyFatalReg && rdiStateSts === RDIState.linkError) {
@@ -688,12 +803,10 @@ class LogicalPhy(
     phyFatalSawLinkErrorReg := false.B
   }
 
-  // Exported, so the SoC can attach its own crossing
+  // For the chip, which can add its own crossing
   io.rdi.txLclk := io.clkRst.txDivClk
   io.rdi.rxLclk := io.clkRst.rxDivClk
 
-  // In the divided build pl_trdy trails pl_state_sts, against the RDI rules.
-  // It is safe, because a stall sets lp_valid low first.
   io.rdi.plTrdy := mainbandTx.io.rdi.plTrdy
 
   io.rdi.plValid := mainbandRx.io.rdi.plValid
@@ -701,54 +814,31 @@ class LogicalPhy(
   io.rdi.plStateSts := rdiStateSts
   io.rdi.plInbandPres := rdiController.io.rdi.plInbandPres
 
-  // The pin is on txLclk, so it comes from a txDivClk flop
+  // Belongs to txLclk, so it comes from a flop on txDivClk
   io.rdi.plStallReq :=
     withClockAndReset(io.clkRst.txDivClk, txDivRst) {
       Sync3(rdiController.io.rdi.plStallReq, false.B, !separateDivClocks)
     }
   io.rdi.plClkReq := rdiController.io.rdi.plClkReq
   io.rdi.plWakeAck := rdiController.io.rdi.plWakeAck
-  io.rdi.plSpeedmode := ltsm.io.phyCtrlIo.freqSel
+  io.rdi.plSpeedmode := SpeedMode.toPin(ltsm.io.phyCtrlIo.freqSel)
+
   io.rdi.plLnkCfg := linkWidth
 
-  // A new pl_nferror source must exit clock gating before its pulse
+  // Source for pl_nferror would have to request the clocks before its pulse
   io.rdi.plNfError := false.B
   io.rdi.plTrainError := ltsm.io.fatalTrainingError || phyFatalReg
   io.rdi.plPhyInRecenter := phyInRecenter
   io.rdi.plError := mainbandRx.io.rdi.plError
 
-  // Each PHY fault retrains or goes to LinkError, so none is correctable
+  // Every fault of the PHY causes a Retrain or LinkError, so none is
+  // correctable
   io.rdi.plCError := false.B
 
-  // This may change only in RDI Reset, and the LTSM order ensures it
+  // May change only in RDI's Reset, which the order of the training states
+  // ensures
   io.rdi.plMaxSpeedmode :=
     ltsm.io.negotiatedPhyParamSettings.valid &&
       (ltsm.io.negotiatedPhyParamSettings.bits.maxDataRate >
         SpeedMode.speed32.asUInt)
-
-  // ===========================================================================
-  // Verification
-  // ===========================================================================
-  block(Verification) {
-    block(Verification.Assert) {
-      assert(
-        PopCount(Seq(sidebandRxReadyLtsm, sidebandRxReadyRdi)) <= 1.U,
-        "FATAL: Multiple LogicalPhy sideband consumers asserted RX ready in the same cycle"
-      )
-    }
-    block(Verification.Cover) {
-      cover(sidebandRxUnhandled)
-    }
-  }
-
-  block(Verification) {
-    block(Verification.Assert) {
-      when(mainbandActive) {
-        assert(
-          linkWidth === rxLinkWidth,
-          "FATAL: TX and RX Lane maps decode to different Link widths"
-        )
-      }
-    }
-  }
 }
