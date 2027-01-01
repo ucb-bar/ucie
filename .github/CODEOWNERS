@@ -1,0 +1,21 @@
+# Wildcard. Note: Owners here need write access to repo
+
+*                             @rohanku @rahulk29 @roshanparekh
+
+# Controller - verification and driver
+/scala/src/uciedigital/       @roshanparekh @rohanku
+/verif/                       @roshanparekh @rohanku
+/docs/verification/           @roshanparekh @rohanku
+/software/                    @roshanparekh @rohanku
+
+# TileLink side
+/scala/src/tilelink/          @schwarz-em @rohanku @roshanparekh
+
+# Analog PHY - models and PHY tester
+/scala/src/phy/               @rohanku
+/scala/src/phytest/           @rohanku
+/verilog/                     @rohanku
+/rs/                          @rohanku
+
+# CI
+/.github/                     @rohanku @roshanparekh
