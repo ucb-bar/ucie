@@ -1,0 +1,3 @@
+regs/register_resets/register_resets_fv.sv
+regs/register_resets/controller_controls_fv.sv
+regs/register_resets/receive_queue_pins_fv.sv

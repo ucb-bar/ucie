@@ -1,0 +1,8 @@
+# Comes from a flop of the control clock in MainbandRxGate
+D2DMainbandModule rxDevice_late_REG 1'b0
+# Tags of the requests that were sent in the last clocks, all on the one
+# clock of the mailbox and the sideband around it
+SidebandMailboxController leftTags_0_\w+ local
+# Earlier states in the PHY's error log, on the registers' clock. The names of
+# register fields are numbers.
+ClockSinkDomain reg_\d+ local

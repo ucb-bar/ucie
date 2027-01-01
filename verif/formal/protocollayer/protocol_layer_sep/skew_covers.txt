@@ -1,0 +1,4 @@
+# Three edges after an event its report has always started, unless a
+# synchronizer was late. This trigger therefore needs the late edges, which the
+# plain run has.
+assert_error_crossing_inv_unreported_value_differs:precondition1

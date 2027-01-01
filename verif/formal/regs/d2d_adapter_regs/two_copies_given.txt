@@ -1,0 +1,10 @@
+# Facts that another target has proven, for states that the step can't rule out.
+# A capability message that is sent was handed over earlier, and the handover
+# writes the register that is logged now. See d2d_adapter,
+# assert_adapter_inside_inv_started_new.
+!a.dut.linkManager.initSM.left || a.dut.linkManager.initSM.advCapSentPayload == b.dut.linkManager.initSM.advCapSentPayload
+# Runtime Link Test registers of the clock before a retrain. That clock had
+# no reset, as the PHY is in RESET right after one
+# (assume_adapter_regs_layers_in_reset, which logical_phy and link_training_sm
+# show), so both copies wrote the same value.
+!a.bridge.retrainBegins || a.bridge.rltControlAtRetrainEntry_REG == b.bridge.rltControlAtRetrainEntry_REG

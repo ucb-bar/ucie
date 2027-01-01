@@ -1,0 +1,3 @@
+# X check doesn't finish on this target. The two-copies check of this target
+# answers the same question and leaves nothing open
+d2d_adapter_regs

@@ -1,0 +1,11 @@
+# Data that is qualified by a valid. Without the valid the block must not use
+# it. The payloads in the status of the PHY and the Protocol Layer aren't listed
+# here, as they have a reset value. The tuner's results are an exception. They
+# come from a queue and can be read while no result is available, next to the
+# bit that indicates this. Software must not use them then, so both copies see
+# the same ones.
+bus_a_bits_\w+ a.bus_a_valid
+rdi_plCfg a.rdi_plCfgVld
+rdi_plData a.rdi_plValid
+fdi_lpCfg a.fdi_lpCfgVld
+fdi_lp(Data|Stream) a.fdi_lpValid && a.fdi_lpIrdy

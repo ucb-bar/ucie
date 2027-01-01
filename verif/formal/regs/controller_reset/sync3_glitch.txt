@@ -1,0 +1,8 @@
+# Error logs keep three entries, on one clock
+UcieController reg(_\d+)? local
+D2DMainbandModule rxDevice_late_REG 1'b0
+SidebandMailboxController leftTags_0_\w+ local
+LogicalPhy rdiController_io_trdyOpen_REG 1'b0
+LogicalPhy framingErrorSync_REG 1'b0
+LogicalPhy io_rdi_plStallReq_REG 1'b0
+PatternReaderCrossHost armSoon local

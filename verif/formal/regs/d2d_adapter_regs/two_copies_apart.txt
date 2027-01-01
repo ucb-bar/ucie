@@ -1,0 +1,14 @@
+# Bus monitor, which exists only in simulation
+regTop.monitor.address
+regTop.monitor.denied
+regTop.monitor.opcode
+regTop.monitor.opcode_1
+regTop.monitor.param
+regTop.monitor.param_1
+regTop.monitor.sink
+regTop.monitor.size
+regTop.monitor.size_1
+regTop.monitor.source
+regTop.monitor.source_1
+# Written in every clock and first read as a retrain begins
+bridge.rltControlAtRetrainEntry_REG
