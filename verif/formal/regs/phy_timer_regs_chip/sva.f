@@ -1,0 +1,2 @@
+regs/phy_timer_regs/phy_timer_regs_fv.sv
+regs/phy_timer_regs/vendor_regs_fv.sv
