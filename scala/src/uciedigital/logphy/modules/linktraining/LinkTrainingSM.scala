@@ -1974,7 +1974,6 @@ class LinkTrainingSM(
     sbInitPatternCounter := 0.U
   }
 
-  // Has to follow the state machine, as the last connection has priority
   when(io.linkOpParamOverride) {
     txPtReqIntf.linkTrainingParameters := io.linkTrainingParameters
     txEwReqIntf.linkTrainingParameters := io.linkTrainingParameters

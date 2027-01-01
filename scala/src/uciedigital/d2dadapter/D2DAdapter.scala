@@ -14,9 +14,11 @@ import edu.berkeley.cs.uciedigital.config.{
 }
 import edu.berkeley.cs.uciedigital.fdi._
 import edu.berkeley.cs.uciedigital.rdi._
+import edu.berkeley.cs.uciedigital.regs.UciePackageType
 import edu.berkeley.cs.uciedigital.utils._
 
-/** Connects FDI to RDI for the Streaming protocol in Raw Format.
+/** Connects FDI to RDI for the Streaming protocol, in Raw Format or, as a build
+  * setting, in the flit formats of docs/flit_formats.md.
   *
   *   - FDI becomes Active after the parameter exchange and the Active Entry
   *     handshake, and follows RDI down. A handshake or a stall of FDI that
@@ -42,15 +44,22 @@ class D2DAdapter(
     val separateDivClocks: Boolean,
 
     // UI per Lane in one RDI word, which gives the slowest divided clock
-    val mbSerializerRatio: Int
+    val mbSerializerRatio: Int,
+    val flits: FlitParams,
+
+    // Decides at which rates the flit formats need Retry
+    val packageType: UciePackageType.Value
 ) extends Module {
-  val io = IO(new D2DAdapterIO(fdiParams, rdiParams))
+  val io = IO(new D2DAdapterIO(fdiParams, rdiParams, flits))
   val bypass = !separateDivClocks
 
   require(fdiParams.nBytes == rdiParams.nBytes)
   require(fdiParams.ncWidth == rdiParams.ncWidth)
+  flits.validateFor(fdiParams.nBytes)
+  require(fdiParams.flits == flits.built, "FDI needs the pins of the formats")
 
-  val linkManager = Module(new AdapterLSM(fdiParams, rdiParams, sbParams))
+  val linkManager =
+    Module(new AdapterLSM(fdiParams, rdiParams, sbParams, flits))
   val fdiStallRequester = Module(new StallRequester)
   val rdiStallResponder = Module(new RdiStallResponder())
   val fdiClockRequester = Module(new ReqAckRequester())
@@ -66,9 +75,20 @@ class D2DAdapter(
       fdiParams,
       rdiParams,
       separateDivClocks,
-      mbSerializerRatio
+      mbSerializerRatio,
+      flits
     )
   )
+
+  val retry =
+    if (flits.built)
+      Some(
+        Module(
+          new RetryControl(fdiParams.nBytes, mbSerializerRatio, flits.has68B)
+        )
+      )
+    else None
+  val retryAckTimeout = retry.map(_.io.ackTimeout).getOrElse(false.B)
 
   // ===========================================================================
   // FDI status and errors
@@ -173,8 +193,15 @@ class D2DAdapter(
     FDIProtocol.streamingNoManagementTransport,
     0.U.asTypeOf(FDIProtocol())
   )
-  io.fdi.plProtocolFlitFmt :=
-    Mux(protocolVldReg, FDIFlitFormat.rawFormat, FDIFlitFormat.reserved)
+  io.fdi.plProtocolFlitFmt := Mux(
+    protocolVldReg,
+    linkManager.io.flit
+      .map { f =>
+        FDIFlitFormat.safe(0.U(1.W) ## f.format.number)._1
+      }
+      .getOrElse(FDIFlitFormat.rawFormat),
+    FDIFlitFormat.reserved
+  )
   io.fdi.plRxActiveReq := linkManager.io.fdi_pl_rx_active_req
 
   // Adapter doesn't gate its clocks, so its requests stay high and the
@@ -202,6 +229,7 @@ class D2DAdapter(
   // ===========================================================================
   // These take the Link down whatever the mask says. The flop breaks a long
   // path.
+  val flitHaltTimedOut = if (flits.built) Some(Wire(Bool())) else None
   val internalLinkErrorRequest = RegNext(
     d2dSideband.io.linkErrorRequest ||
       d2dSideband.io.regs.parityErrEvent ||
@@ -209,7 +237,8 @@ class D2DAdapter(
       d2dSideband.io.regs.fdiRxQueuesFull ||
       d2dSideband.io.regs.rdiRxQueuesFull ||
       fdiStallRequester.io.ctrl.timedOut ||
-      linkManager.io.timeout.valid ||
+      flitHaltTimedOut.getOrElse(false.B) ||
+      linkManager.io.timeout.valid || retryAckTimeout ||
       linkManager.io.invalid_param_exchange ||
       io.regs.internalFatalError ||
       io.regs.linkDownError,
@@ -220,7 +249,8 @@ class D2DAdapter(
   linkManager.io.internal_linkerror := internalLinkErrorRequest
   linkManager.io.fdi_lp_rx_active_sts := io.fdi.lpRxActiveSts
   linkManager.io.fdi_clocks_on := fdiClockRequester.io.req && io.fdi.lpClkAck
-  linkManager.io.sw_retrain := io.regs.swRetrain
+  linkManager.io.sw_retrain :=
+    retry.map(_.io.retrain).foldLeft(io.regs.swRetrain)(_ || _)
   linkManager.io.timeoutCycles := io.regs.timeoutCycles
 
   io.rdi.lpLinkError := linkManager.io.rdi_lp_linkerror
@@ -231,7 +261,7 @@ class D2DAdapter(
 
   // Raw Format resets to 0 on a Root Port, so software sets it before training.
   // The other bits are fixed.
-  linkManager.io.adv_cap_payload := Cat(
+  def advCapBase = Cat(
     0.U(56.W),
     true.B, // bit 7 Stack0_Enable
     0.U(2.W),
@@ -240,10 +270,29 @@ class D2DAdapter(
     io.regs.rawFormatEnable // bit 0 Raw Format
   )
 
+  // Build with flit formats always advertises Retry
+  val advCapFormats = io.regs.flit.toSeq.flatMap { flit =>
+    for ((format, i) <- FlitFormatNumber.all.zipWithIndex if flits.has(format))
+      yield Mux(
+        flit.formatEnable(i),
+        (BigInt(1) << AdvCapBit.format(format)).U(64.W),
+        0.U
+      )
+  }
+  val advCapRetry =
+    if (flits.built) Seq((BigInt(1) << AdvCapBit.retry).U(64.W)) else Nil
+  linkManager.io.adv_cap_payload :=
+    (advCapFormats ++ advCapRetry).foldLeft(advCapBase)(_ | _)
+
   io.regs.linkState := linkManager.io.link_state
   io.regs.paramExchSuccess := linkManager.io.param_exch_success
   io.regs.invalidParamExchange := linkManager.io.invalid_param_exchange
   io.regs.adapterTimeout := linkManager.io.timeout
+  when(retryAckTimeout && !linkManager.io.timeout.valid) {
+    io.regs.adapterTimeout.valid := true.B
+    io.regs.adapterTimeout.bits.enc := "b0100".U
+    io.regs.adapterTimeout.bits.lsmResponse := 0.U
+  }
   io.regs.sideband <> d2dSideband.io.regs
 
   // Log shows the sent {AdvCap.Adapter}, so this overrides the bulk
@@ -312,6 +361,7 @@ class D2DAdapter(
     rdiState === RDIState.disabled || rdiState === RDIState.linkError ||
     linkEnding
   val stalled = fdiStallRequester.io.ctrl.isStalled
+  val flitMode = linkManager.io.flit.map(_.format.isFlit).getOrElse(false.B)
 
   // The Protocol Layer offers no word while lp_stallack is high, and pl_trdy
   // may not rise then. The ack also counts before and after our own stall state
@@ -322,20 +372,90 @@ class D2DAdapter(
   // pl_trdy or until RDI leaves Active. The LSM leaves Active after RDI, or
   // once the Protocol Layer is stalled.
   val bothActive = rdiState === RDIState.active && fdiActive && !linkEnding
-  val txGate = bothActive && !fdiHalted
+
+  // Flits need no stall, as the gate shuts at the end of one. With Retry it is
+  // also open for the last Acks, and for Acks before FDI is Active.
+  val retryDrains = retry.map(_.io.drains).getOrElse(false.B)
+  val retryAnswers = linkManager.io.retry
+    .zip(retry)
+    .map { case (lsm, control) => lsm.answers && control.io.on }
+    .headOption
+    .getOrElse(false.B)
+  def haltsFlits =
+    flitMode && linkManager.io.linkmgmt_stallreq && !retryDrains
+
+  // If RDI goes down within a flit, the rest is taken and dropped, even if RDI
+  // comes back meanwhile
+  val cutFlit = retry.map { control =>
+    val gateOpen = !d2dMainband.io.state.txGateSettled ||
+      d2dMainband.io.state.txGateCmd
+    val held = RegInit(false.B)
+    val cut = control.io.on && gateOpen &&
+      (rdiState =/= RDIState.active || linkEnding)
+    held := (cut || held) && gateOpen
+    (cut || held, held)
+  }
+
+  // No gate opens before the mainband has the parity setting, or in the same
+  // clock. RDI can be Active earlier if the remote breaks the agreement.
+  val parityInUse = linkManager.io.parity.map(parity =>
+    parity.mainband.follows && RegNext(parity.mainband.follows, false.B)
+  )
+  val txGate =
+    if (flits.built)
+      ((bothActive && !fdiHalted && !haltsFlits) ||
+        (retryAnswers && !linkEnding)) && !cutFlit.get._2 &&
+      parityInUse.getOrElse(true.B)
+    else bothActive && !fdiHalted
 
   // If RDI goes down, an open FDI stall can't be withdrawn, and the sink drops
   // the words that still arrive before its ack. The sink also opens before a
   // stall has begun, as FDI follows RDI into LinkError one clock later.
   val awaitingFdiAck = fdiStallRequester.io.ctrl.awaitingAck
-  val txSink = linkManager.io.linkmgmt_stallreq && rdiDown && !fdiHalted &&
-    (awaitingFdiAck || rdiState =/= RDIState.linkError ||
+  def txSinkForStall = linkManager.io.linkmgmt_stallreq && rdiDown &&
+    !fdiHalted && (awaitingFdiAck || rdiState =/= RDIState.linkError ||
       d2dMainband.io.state.txSinkCmd)
+
+  // Takes the rest of a flit once RDI is down
+  val txSink =
+    if (flits.built)
+      Mux(
+        flitMode,
+        (fdiActive && !bothActive) || cutFlit.get._1,
+        txSinkForStall
+      )
+    else txSinkForStall
 
   d2dMainband.io.state.txGate := txGate
   d2dMainband.io.state.txSink := txSink
-  d2dMainband.io.state.rxWanted := linkManager.io.rx_path_wanted
+
+  // Protocol Layer may still answer the handshake of the last Link. The
+  // path stays shut until the sequence numbers are reset, which needs all gates
+  // shut.
+  val rxAllowed =
+    retry.foldLeft(linkManager.io.rx_path_wanted)((wanted, control) =>
+      wanted && !control.io.busy
+    )
+
+  // Shuts once in each Retrain, as a flit from before may have no end and would
+  // shift all later ones. It opens again before RDI returns to Active, as the
+  // remote may already have our Rsp.Active.
+  val rxFlushes = Option.when(flits.built) {
+    val inRetrain = rdiState === RDIState.retrain
+    val begins = inRetrain && !RegNext(inRetrain, false.B)
+
+    // Holds until the gate is shut, whatever RDI does
+    val owed = RegInit(false.B)
+    owed := (owed || begins) && !d2dMainband.io.state.rxShut
+    owed || begins
+  }
+  d2dMainband.io.state.rxWanted :=
+    (parityInUse ++ rxFlushes.map(!_)).foldLeft(rxAllowed)(_ && _)
   linkManager.io.rx_path_shut := d2dMainband.io.state.rxShut
+  linkManager.io.parity.foreach { lsm =>
+    lsm.rxOpens := d2dMainband.io.state.rxWanted
+    lsm.rxFlushes := rxFlushes.get
+  }
   d2dMainband.io.state.txAsk := linkManager.io.rdi_tx_ask
   d2dMainband.io.state.rdiActive := io.rdi.plStateSts === RDIState.active
   linkManager.io.rdi_tx_answered := d2dMainband.io.state.txAnswered
@@ -343,6 +463,10 @@ class D2DAdapter(
     !d2dMainband.io.state.txGateCmd
   val sinkShut = d2dMainband.io.state.txSinkSettled &&
     !d2dMainband.io.state.txSinkCmd
+
+  // Requested sink opens in the next clock
+  def allShut =
+    gateShut && sinkShut && !txSink && d2dMainband.io.state.rxShut
 
   d2dMainband.io.fdi.lpIrdy := io.fdi.lpIrdy
   d2dMainband.io.fdi.lpValid := io.fdi.lpValid
@@ -364,6 +488,71 @@ class D2DAdapter(
   d2dMainband.io.rdi.plError := io.rdi.plError
   io.fdi.plError := d2dMainband.io.fdi.plError
 
+  io.fdi.plFlit.zip(d2dMainband.io.fdi.flit).foreach { case (pin, verdict) =>
+    pin := verdict
+  }
+  linkManager.io.flit.zip(d2dMainband.io.state.flit).foreach {
+    case (lsm, mainband) =>
+      mainband.format := lsm.format
+      mainband.isRaw := linkManager.io.param_exch_success && !lsm.format.isFlit
+      mainband.mayCut := rdiDown ||
+        linkManager.io.link_state === FDIState.linkError
+      mainband.timeoutCycles := io.regs.timeoutCycles
+      lsm.ready := mainband.ready && parityInUse.get && !retry.get.io.busy
+      lsm.allShut := allShut
+      lsm.retryNeeded :=
+        FormatNegotiation.retryNeeded(io.rdi.plSpeedmode, packageType)
+  }
+  io.regs.flit.zip(d2dMainband.io.state.flit).foreach { case (regs, mainband) =>
+    regs.lostFlit := mainband.error
+    regs.crcError := mainband.retry.crcError
+    regs.retryCorrected :=
+      mainband.retry.events.timedOut || mainband.retry.lostPlace ||
+        mainband.retry.lostWord
+    regs.retryBroken := mainband.retry.events.badAck ||
+      mainband.retry.badNumber || mainband.retry.events.bufferError
+    mainband.injection <> regs.injection
+
+    val lsm = linkManager.io.parity.get
+    lsm.regs := regs.parity
+    lsm.mainband <> mainband.parity.control
+    regs.parityStatus.nak := lsm.nakReceived
+    regs.parityStatus.txRuns := lsm.mainband.tx
+    regs.parityStatus.rxRuns := lsm.mainband.rx
+
+    // Errors are reported some clocks after their bytes, when RDI may have left
+    // Active. This keeps the width at which they arrived.
+    val isActive = io.rdi.plStateSts === RDIState.active
+    val lanes = Mux(
+      isActive,
+      io.rdi.plLnkCfg,
+      RegEnable(io.rdi.plLnkCfg, LinkWidth.x4, isActive)
+    )
+    regs.parityStatus.laneErrors := LinkParity.byLane(
+      mainband.parity.errors,
+      LinkWidth.all.zipWithIndex.map { case (code, i) =>
+        (lanes === code) -> (4 << i)
+      }
+    )
+  }
+  retry.foreach { control =>
+    control.io.on := linkManager.io.flit.get.retry
+    control.io.regs := io.regs.flit.get.retry
+    control.io.timeoutCycles := io.regs.timeoutCycles
+    control.io.rdiActive := rdiState === RDIState.active
+    control.io.rdiReset := rdiState === RDIState.reset
+    control.io.speed := io.rdi.plSpeedmode
+    control.io.laneCount := io.rdi.plLnkCfg
+    control.io.linkUp := bothActive
+    control.io.allShut := allShut
+    control.io.halt := linkManager.io.linkmgmt_stallreq
+    control.io.forDown := linkManager.io.retry.get.stallForDown
+    control.io.remoteDone := linkManager.io.retry.get.remoteDone
+    linkManager.io.retry.get.drained := control.io.drained
+    linkManager.io.retry.get.retrain := control.io.retrain
+    control.io.mainband <> d2dMainband.io.state.flit.get.retry
+  }
+
   // ===========================================================================
   // Stall handshakes
   // ===========================================================================
@@ -380,12 +569,13 @@ class D2DAdapter(
   // Uses the current gate, so that the end of an earlier stall can't answer
   // this one. While both sides are Active, only an FDI stall that is still
   // requested shuts the gate.
-  val fdiHeld = stalled && linkManager.io.linkmgmt_stallreq
+  val fdiHeld = (stalled || flitMode) && linkManager.io.linkmgmt_stallreq
   rdiStallResponder.io.mainbandStallDone := gateShut &&
     (!bothActive || fdiHeld) && d2dMainband.io.state.txAskShut
 
   // Low request releases the stall
-  fdiStallRequester.io.ctrl.startStall := linkManager.io.linkmgmt_stallreq
+  fdiStallRequester.io.ctrl.startStall :=
+    linkManager.io.linkmgmt_stallreq && !flitMode
   fdiStallRequester.io.ctrl.releaseStall := !linkManager.io.linkmgmt_stallreq
 
   // Spec gives no limit, so the Adapter's timeout applies
@@ -403,8 +593,19 @@ class D2DAdapter(
       !(txSink && d2dMainband.io.state.txSinkCmd)
 
   // FDI leaves Active only once both are shut, so that pl_trdy is low by then
-  linkManager.io.linkmgmt_stalldone := gateShut && sinkShut &&
+  def stallDone = gateShut && sinkShut &&
     ((fdiStallRequester.io.ctrl.awaitingAck && io.fdi.lpStallAck) || fdiHeld)
+
+  // Shut gate means that no flit is open, so the sink gives no pl_trdy either
+  linkManager.io.linkmgmt_stalldone :=
+    stallDone || (haltsFlits && gateShut)
+
+  // Flit that never ends times out like a stall
+  flitHaltTimedOut.foreach { timedOut =>
+    val waits = haltsFlits && !gateShut
+    timedOut := waits &&
+      PhyTimers.expired(PhyTimers.cyclesWaited(waits), io.regs.timeoutCycles)
+  }
 
   block(Verification) {
     // Tied pl_phyinl1 and pl_phyinl2 rely on this

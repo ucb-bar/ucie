@@ -10,12 +10,14 @@ import edu.berkeley.cs.uciedigital.fdi._
 import edu.berkeley.cs.uciedigital.sideband._
 import edu.berkeley.cs.uciedigital.utils._
 
-/** Protocol Layer between the chip and FDI, for Streaming in Raw Format.
+/** Protocol Layer between the chip and FDI, for the Streaming protocol.
   *
   *   - Word to send leaves the chip in the cycle in which FDI takes it, and
   *     none is stored. The chip's valid must not wait for ready.
   *   - Received word reaches the chip in the cycle in which it arrives, and the
-  *     chip can't stall it. One with pl_error is dropped and reported.
+  *     chip can't stall it. One with pl_error is dropped and reported. With a
+  *     flit format the chip also gets a verdict on each flit, see
+  *     docs/flit_formats.md.
   *   - Active is requested once the Link is trained and in a Retrain.
   *     LinkReset, Disabled and LinkError end only on the chip's request. L1 and
   *     L2 are never requested.
@@ -148,7 +150,17 @@ class ProtocolLayer(
   }
   val rxShut = rxClose && rxCloseSync
 
-  io.mainbandRx.valid := io.fdi.plValid && !io.fdi.plError && !rxShut
+  // With a flit format the verdict covers errors, and a missing word would
+  // shift the flit
+  def rxError =
+    if (fdiParams.flits)
+      io.fdi.plError && FDIFlitFormat.rawFormat ===
+        stateController.io.status.negotiatedFlitFormat
+    else io.fdi.plError
+  io.mainbandRx.valid := io.fdi.plValid && !rxError && !rxShut
+  io.mainbandRxFlit.zip(io.fdi.plFlit).foreach { case (user, pin) =>
+    user := pin
+  }
   io.mainbandRx.bits.data := io.fdi.plData
 
   // Report must not wait for a parked rxLclk. Two errors close together

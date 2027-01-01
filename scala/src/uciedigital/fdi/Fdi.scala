@@ -1,7 +1,7 @@
 package edu.berkeley.cs.uciedigital.fdi
 
 import chisel3._
-import edu.berkeley.cs.uciedigital.common.{LinkWidth, SpeedMode}
+import edu.berkeley.cs.uciedigital.common.{FlitVerdict, LinkWidth, SpeedMode}
 import edu.berkeley.cs.uciedigital.config.FdiParams
 
 /** Pins of FDI, with directions as the Protocol Layer sees them. Transmit words
@@ -21,6 +21,10 @@ class Fdi(params: FdiParams) extends Bundle {
   val plValid = Input(Bool())
   val plData = Input(UInt((params.nBytes * 8).W))
   val plStream = Input(StreamId())
+
+  // pl_flit_cancel, and two pins of our own with the verdict one cycle earlier
+  val plFlit = if (params.flits) Some(Flipped(new FlitVerdict)) else None
+
   val lpStateReq = Output(FDIStateReq())
   val lpLinkError = Output(Bool())
   val plStateSts = Input(FDIState())

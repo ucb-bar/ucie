@@ -7,7 +7,7 @@ import chisel3.util._
   * after `quietMax` clocks without a sign of it, which has to cover a round
   * trip at the slowest rate.
   */
-class ClockWatch(quietMax: Int) extends Module {
+class ClockWatch(quietMax: Int, hasStill: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val watchedClock = Input(Clock())
     val watchedReset = Input(Bool())
@@ -15,6 +15,9 @@ class ClockWatch(quietMax: Int) extends Module {
     // At least three edges since the last pulse
     val alive = Output(Bool())
     val parked = Output(Bool())
+
+    // Like `parked`, but falls at the first sign of an edge
+    val still = if (hasStill) Some(Output(Bool())) else None
   })
 
   // Flips only once the last flip is echoed, so none is missed at any clock
@@ -50,4 +53,5 @@ class ClockWatch(quietMax: Int) extends Module {
 
   io.alive := change
   io.parked := parkedReg
+  io.still.foreach(_ := quiet === quietMax.U)
 }
