@@ -1,0 +1,3 @@
+interfaces/sideband_packet_pkg.sv
+interfaces/sideband_link_serializer_props.sv
+sideband/sideband_link_node/sideband_link_node_fv.sv
