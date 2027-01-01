@@ -1,6 +1,7 @@
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
+import edu.berkeley.cs.uciedigital.common.FlitParams
 import edu.berkeley.cs.uciedigital.config.{
   FdiParams,
   RdiParams,
@@ -8,7 +9,7 @@ import edu.berkeley.cs.uciedigital.config.{
   SidebandPriorityQueueDepths
 }
 import edu.berkeley.cs.uciedigital.d2dadapter.D2DAdapter
-import edu.berkeley.cs.uciedigital.regs.UcieRegMap
+import edu.berkeley.cs.uciedigital.regs.{UciePackageType, UcieRegMap}
 
 /** D2DAdapter with every port free. */
 class D2DAdapterView(
@@ -17,7 +18,8 @@ class D2DAdapterView(
     sbParams: SidebandParams,
     queueDepths: SidebandPriorityQueueDepths,
     serRatio: Int,
-    val separate: Boolean
+    val separate: Boolean,
+    flits: FlitParams
 ) extends RawModule
     with DividedClocks {
   override def desiredName = "D2DAdapterView"
@@ -33,7 +35,9 @@ class D2DAdapterView(
         // PHY register block alone
         regLocators = Seq(UcieRegMap.DvsecPageSize -> UcieRegMap.D2dPhySize),
         separateDivClocks = separate,
-        mbSerializerRatio = serRatio
+        mbSerializerRatio = serRatio,
+        flits = flits,
+        packageType = UciePackageType.Standard
       )
     )
   }
