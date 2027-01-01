@@ -1,0 +1,3 @@
+# X check takes more than a day on this target and stays open. Its copies check
+# covers the same property and leaves nothing open.
+sideband_interface_node
