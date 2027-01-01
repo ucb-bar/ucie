@@ -1,0 +1,3 @@
+interfaces/sideband_packet_pkg.sv
+interfaces/spec_flit_pkg.sv
+d2dadapter/adapter_exchange/adapter_exchange_fv.sv

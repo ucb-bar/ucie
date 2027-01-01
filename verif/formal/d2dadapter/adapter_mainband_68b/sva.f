@@ -1,0 +1,10 @@
+interfaces/spec_flit_pkg.sv
+interfaces/crossing_window_model.sv
+interfaces/crossing_round_model.sv
+interfaces/flit_path_drivers_props.sv
+interfaces/flit68_drivers_props.sv
+d2dadapter/adapter_mainband/adapter_mainband_fv.sv
+d2dadapter/adapter_mainband/adapter_mainband_injection_props.sv
+d2dadapter/adapter_mainband/adapter_mainband_parity_props.sv
+d2dadapter/adapter_mainband/adapter_mainband_bind.sv
+d2dadapter/adapter_mainband/adapter_mainband_inv.sv

@@ -1,0 +1,4 @@
+# Data that is valid only with its valid signal. Without it the block may not
+# use the data.
+fdi_data a.fdi_valid && a.fdi_irdy
+rdi_rx_data a.rdi_rx_valid
