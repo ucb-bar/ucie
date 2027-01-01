@@ -1,0 +1,2984 @@
+design: logical_phy
+random_start_values: true
+
+clock_modes:
+  - gated
+  - free_running
+  - mixed
+
+fault_wrapper:
+  module: LogicalPhy
+  faults: env/logical_phy_faults.svh
+  unwatched: sidebandLink
+  defines:
+    SEPARATE_READER_CLOCK: PatternReaderCrossDevice
+faults_are_marked: true
+
+rows:
+  undefined_route_from_remote:
+    test: undefined_route_test
+    plusargs: "+SENDER=remote"
+  undefined_route_from_adapter:
+    test: undefined_route_test
+    plusargs: "+SENDER=adapter"
+
+# In these tests the local Adapter violates rules that our own Adapter always
+# follows. It sends a packet with wrong parity, with an undefined route or with
+# reserved bits, sends a message before Active, or asserts lp_irdy through
+# LinkError into Reset
+outside_coverage:
+  - broken_config_test
+  - early_message_test
+  - undefined_route_from_adapter
+  - reserved_bits_test
+  - ready_in_linkerror_test
+
+fixed_seeds:
+  broken_exit_test:
+    - 6980
+  word_count_test:
+    - 2004
+    - 2006
+    - 2010
+
+seeds_for_all_cases:
+  adapter_exit_test: 10
+  broken_header_test: 45
+  burst_mode_test: 18
+  busy_exit_test: 3
+  busy_recalibration_test: 3
+  busy_retrain_test: 3
+  chained_repair_test: 12
+  clock_detection_test: 2
+  clock_settings_test: 12
+  comparison_mode_test: 4
+  lone_burst_test: 18
+  valid_end_test: 24
+  noisy_start_test: 8
+  noisy_early_test: 8
+  pattern_end_test: 16
+  early_phy_end_test: 8
+  cut_count_test: 48
+  early_results_test: 8
+  old_request_test: 2
+  down_in_retrain_test: 3
+  early_repair_test: 8
+  error_overflow_test: 24
+  every_rate_test: 6
+  framing_error_test: 6
+  recalibration_test: 6
+  wake_up_test: 6
+  own_valid_cut_test: 4
+  words_held_test: 6
+  noisy_all_out_test: 8
+  too_many_words_test: 8
+  nearly_through_test: 8
+  aggregate_valid_test: 6
+  paused_burst_test: 8
+  given_up_start_test: 3
+  injected_fault_test: 16
+  last_error_test: 12
+  late_request_test: 16
+  linkerror_while_asking_test: 2
+  long_pause_test: 4
+  message_fault_test: 22
+  no_width_test: 6
+  own_width_lost_test: 4
+  pattern_length_test: 24
+  paused_training_test: 12
+  phy_handover_test: 2
+  power_loss_test: 4
+  register_access_test: 4
+  reset_in_flow_test: 3
+  retrain_test: 6
+  second_loss_test: 16
+  short_pattern_test: 18
+  silent_remote_test: 3
+  software_end_test: 8
+  software_tuning_test: 6
+  stray_stall_test: 12
+  timer_change_test: 2
+  timers_off_test: 7
+  training_retry_test: 12
+  undefined_answer_test: 2
+  valid_detection_test: 2
+  valid_gap_test: 40
+  valid_start_test: 3
+  width_test: 24
+  x8_link_test: 24
+  zero_data_test: 5
+
+tests:
+  - initialization_test
+  - valid_release_test
+  - valid_noise_test
+  - link_up_test
+  - wake_up_test
+  - paused_burst_test
+  - aggregate_valid_test
+  - own_valid_cut_test
+  - words_held_test
+  - noisy_all_out_test
+  - too_many_words_test
+  - word_count_test
+  - nearly_through_test
+  - start_together_test
+  - ready_in_linkerror_test
+  - pattern_in_linkerror_test
+  - message_fault_test
+  - late_answer_test
+  - late_test_message_test
+  - speed_exit_fault_test
+  - parked_result_test
+  - second_test_test
+  - adapter_exit_test
+  - remote_exit_test
+  - remote_error_log_test
+  - remote_gives_up_test
+  - quiet_state_test
+  - domain_reset_test
+  - reset_in_flow_test
+  - short_reset_test
+  - missed_start_test
+  - failed_repair_test
+  - crowded_refusal_test
+  - overtaken_request_test
+  - recalibration_test
+  - recalibration_timeout_test
+  - phy_handover_test
+  - broken_restart_test
+  - timers_off_test
+  - power_loss_test
+  - timer_change_test
+  - broken_header_test
+  - broken_start_test
+  - long_gap_test
+  - long_pause_test
+  - every_rate_test
+  - retrain_test
+  - framing_error_test
+  - chained_retrain_test
+  - software_repair_test
+  - injected_fault_test
+  - running_clock_test
+  - clock_settings_test
+  - burst_mode_test
+  - even_idle_test
+  - test_settings_test
+  - uneven_idle_test
+  - paused_training_test
+  - pattern_length_test
+  - short_pattern_test
+  - last_error_test
+  - lone_pattern_test
+  - software_end_test
+  - broken_exit_test
+  - late_request_test
+  - early_break_test
+  - broken_end_test
+  - training_retry_test
+  - late_done_test
+  - register_access_test
+  - undefined_answer_test
+  - stray_message_test
+  - done_copy_test
+  - early_message_test
+  - stray_end_test
+  - late_adjustment_test
+  - early_finish_test
+  - late_pattern_test
+  - cut_recalibration_test
+  - reset_recalibration_test
+  - down_at_end_test
+  - old_request_test
+  - down_in_linkinit_test
+  - down_in_retrain_test
+  - undefined_route_from_remote
+  - undefined_route_from_adapter
+  - cut_training_test
+  - clock_detection_test
+  - valid_detection_test
+  - lane_id_count_test
+  - lane_id_detection_test
+  - all_lanes_detection_test
+  - width_test
+  - no_width_test
+  - own_width_lost_test
+  - target_width_test
+  - chained_repair_test
+  - x8_link_test
+  - zero_data_test
+  - degrade_test
+  - error_overflow_test
+  - comparison_mode_test
+  - masked_lanes_test
+  - masked_dead_lane_test
+  - masked_module_test
+  - early_width_test
+  - early_end_test
+  - random_link_test
+  - random_retrain_test
+  - software_tuning_test
+  - refused_command_test
+  - broken_config_test
+  - second_loss_test
+  - early_repair_test
+  - lost_repair_test
+  - late_width_test
+  - silent_remote_test
+  - unanswered_exit_test
+  - linkerror_while_asking_test
+  - reserved_bits_test
+  - given_up_start_test
+  - stalled_answer_test
+  - late_active_test
+  - busy_retrain_test
+  - repeated_request_test
+  - unknown_opcode_test
+  - busy_exit_test
+  - undefined_value_test
+  - undefined_recalibration_test
+  - busy_recalibration_test
+  - stray_stall_test
+  - valid_edge_test
+  - valid_start_test
+  - valid_gap_test
+  - lone_burst_test
+  - valid_end_test
+  - pattern_end_test
+  - noisy_start_test
+  - noisy_early_test
+  - pattern_ahead_test
+  - few_words_ahead_test
+  - early_results_test
+  - cut_count_test
+  - overtaken_active_test
+  - late_exit_test
+  - answered_active_test
+  - crossed_active_test
+  - old_trigger_test
+  - odd_pattern_test
+  - late_completion_test
+  - linkinit_timeout_test
+  - undue_request_test
+  - early_done_data_test
+  - impatient_done_test
+  - linkerror_over_request_test
+  - ready_after_stall_test
+  - start_edge_test
+  - failed_start_test
+  - remote_asks_early_test
+  - late_ask_test
+  - old_training_test
+  - stray_wish_test
+  - overtaken_error_test
+  - early_phy_end_test
+  - busy_refusal_test
+  - own_loss_test
+  - own_valid_rate_test
+  - unanswered_retrain_test
+  - busy_training_test
+  - odd_request_test
+
+faults:
+  link_up_test:
+    - name: control_parity
+      caught_by: sideband_packet_control_parity
+      may_also_break:
+        - sideband_link_response_has_request
+    - name: data_parity
+      caught_by: sideband_packet_data_parity
+      may_also_break:
+        - sideband_link_response_has_request
+    - name: reserved_info_bit
+      caught_by: sideband_packet_message_info_legal
+      may_also_break:
+        - sideband_link_response_has_request
+    - name: reserved_data_bit
+      caught_by: sideband_packet_message_data_legal
+      may_also_break:
+        - no_extensions_offered
+        - parameters_as_configured
+        - sideband_link_response_has_request
+    - name: strobe_missing
+      caught_by: sideband_link_word_length
+      may_also_break:
+        - training_succeeds
+    - name: burst_count_wrong
+      caught_by: test_as_configured
+      may_also_break:
+        - pattern_as_specified
+    - name: tx_test_by_receiver
+      caught_by: test_by_expected_side
+      may_also_break:
+        - training_succeeds
+    - name: answer_lost
+      caught_by: training_succeeds
+    - name: lane_code_wrong
+      caught_by: lane_code_matches_test
+      may_also_break:
+        - fatal_packet_has_reason
+        - training_succeeds
+    - name: lane_code_unlisted
+      caught_by: sideband_packet_message_info_legal
+      may_also_break:
+        - fatal_packet_has_reason
+        - lane_code_matches_test
+        - sideband_link_response_has_request
+        - training_succeeds
+    - name: test_phase_unlisted
+      caught_by: sideband_packet_message_data_legal
+      may_also_break:
+        - sideband_link_response_has_request
+        - test_as_configured
+    - name: test_valid_unlisted
+      caught_by: sideband_packet_message_data_legal
+      may_also_break:
+        - sideband_link_response_has_request
+    - name: test_data_unlisted
+      caught_by: sideband_packet_message_data_legal
+      may_also_break:
+        - pattern_as_specified
+        - sideband_link_response_has_request
+        - test_as_configured
+        - training_succeeds
+    - name: four_lanes_without_x8
+      caught_by: four_lanes_need_x8_mode
+      may_also_break:
+        - fatal_packet_has_reason
+        - lane_code_matches_test
+        - training_succeeds
+    - name: rdi_answer_lost
+      caught_by: training_succeeds
+      may_also_break:
+        - rdi_message_active_after_handshake
+    - name: data_off_in_idle
+      caught_by:
+        - data_held_before_off
+        - data_on_before_start
+      may_also_break:
+        - active_lanes_match_width
+        - data_driven
+        - data_to_remote
+    - name: cut_packet_made_up
+      caught_by: truncated_packet_has_cause
+    - name: full_queue_made_up
+      caught_by: queue_has_space
+    - name: valid_high_at_rest
+      caught_by: valid_low_while_idle
+      may_also_break:
+        - checked_after_interruption
+        - clock_postamble
+        - clock_runs_in_burst
+        - data_to_remote
+        - valid_frame
+    - name: start_low_too_long
+      caught_by: clock_low_before_start
+    - name: own_info_odd
+      caught_by: local_msginfo_defined
+      may_also_break:
+        - rdi_message_active_after_handshake
+        - sideband_packet_message_info_legal
+    - name: request_from_sbinit
+      caught_by: no_handshake_from_sbinit
+      may_also_break:
+        - end_req_without_resp
+        - failure_has_reason
+        - timeout_is_the_reason
+        - training_succeeds
+    - name: rounds_too_many
+      caught_by:
+        - iterations_after_pattern
+        - start_pattern_before_done
+      may_also_break:
+        - training_succeeds
+    - name: remote_swing_wrong
+      caught_by: status_matches_link
+    - name: equalizer_left_off
+      caught_by: status_matches_link
+    - name: termination_left_off
+      caught_by: status_matches_link
+    - name: extensions_offered
+      caught_by: no_extensions_offered
+      may_also_break:
+        - failure_has_reason
+        - parameters_as_configured
+        - training_succeeds
+    - name: clock_not_gated
+      caught_by: clock_gated
+      may_also_break:
+        - clock_parks_alternating
+    - name: clock_runs_in_training
+      caught_by: clock_gated
+    - name: data_off_in_linkinit
+      caught_by: data_driven
+    - name: data_off_in_calibration
+      caught_by: data_driven
+    - name: data_high_in_linkinit
+      caught_by: data_low_while_idle
+    - name: valid_off_in_calibration
+      caught_by: valid_driven
+    - name: valid_off_in_linkinit
+      caught_by: valid_driven
+      may_also_break:
+        - checked_after_interruption
+        - data_to_remote
+        - valid_frame
+    - name: track_off_in_training
+      caught_by: track_enabled
+    - name: clock_off_in_linkinit
+      caught_by: clock_driven
+      may_also_break:
+        - clock_is_free_running
+    - name: data_off_in_valid_test
+      caught_by: data_driven
+    - name: track_off_in_reversal
+      caught_by: track_enabled
+    - name: pattern_ends_early
+      caught_by: iterations_sufficient
+      may_also_break:
+        - sideband_link_word_length
+    - name: idle_data_toggles
+      caught_by: idle_data_toggle_rate
+    - name: maximum_speed_wrong
+      caught_by: rdi_maximum_is_agreed
+    - name: done_answered_twice
+      caught_by: done_answered_once
+      may_also_break:
+        - sideband_link_response_has_request
+        - training_succeeds
+    - name: clock_lane_reported_bad
+      caught_by: result_matches_lanes
+      may_also_break:
+        - training_succeeds
+    - name: request_twice
+      caught_by: req_sent_once
+      may_also_break:
+        - training_succeeds
+    - name: test_left_open
+      caught_by: test_ends_before_step
+      may_also_break:
+        - training_succeeds
+    - name: state_skipped
+      caught_by: state_transition_legal
+      may_also_break:
+        - training_succeeds
+    - name: answer_to_nothing
+      caught_by: sideband_link_response_has_request
+      may_also_break:
+        - training_succeeds
+    - name: good_lane_reported_bad
+      caught_by: result_matches_lanes
+    - name: lane_stuck
+      caught_by: data_to_remote
+    - name: lanes_swapped
+      caught_by: data_to_remote
+    - name: data_bit_flipped
+      caught_by: data_to_remote
+    - name: frame_broken
+      caught_by: valid_frame
+      may_also_break:
+        - clock_postamble
+        - clock_runs_in_burst
+        - data_to_remote
+        - idle_is_whole_groups
+    - name: pattern_bit_flipped
+      caught_by: pattern_as_specified
+    - name: lane_id_bit_flipped
+      caught_by: pattern_as_specified
+    - name: valid_pattern_bit_flipped
+      caught_by: pattern_as_specified
+    - name: clock_repair_bit_flipped
+      caught_by: pattern_as_specified
+    - name: data_in_valid_training
+      caught_by: data_held_low
+    - name: track_high
+      caught_by: track_held_low
+    - name: postamble_short
+      caught_by: clock_postamble
+      may_also_break:
+        - clock_gated
+        - clock_is_free_running
+        - clock_parks_alternating
+        - data_to_remote
+        - valid_frame
+    - name: clock_in_phase
+      caught_by: clock_phases
+    - name: clock_switch_lost
+      caught_by: result_matches_lanes
+      may_also_break:
+        - training_succeeds
+    - name: calibration_clock_lost
+      caught_by: clock_runs_in_calibration
+      may_also_break:
+        - clock_before_resp
+        - clock_enabled_in_time
+        - clock_is_free_running
+    - name: clock_left_on
+      caught_by: clock_idle_before_resp
+      may_also_break:
+        - clock_disabled_in_time
+        - clock_gated
+    - name: track_lost_in_training
+      caught_by: track_runs_in_calibration
+      may_also_break:
+        - track_before_resp
+        - track_enabled_in_time
+    - name: track_left_on
+      caught_by: track_idle_before_resp
+      may_also_break:
+        - track_disabled_in_time
+        - track_held_low
+    - name: presence_in_reset
+      caught_by: rdi_receive_presence_rises_during_training
+    - name: presence_lost
+      caught_by: rdi_layer_active_has_presence
+      may_also_break:
+        - training_succeeds
+    - name: clock_parks_high
+      caught_by: clock_held_low
+      may_also_break:
+        - clock_disabled_in_time
+        - clock_gated
+        - clock_idle_before_resp
+        - clock_low_in_rate_change
+        - clock_runs_in_burst
+        - pattern_as_specified
+        - training_succeeds
+    - name: parks_all_low
+      caught_by: clock_parks_alternating
+      may_also_break:
+        - clock_is_free_running
+    - name: valid_on_too_early
+      caught_by: valid_released
+    - name: valid_off_too_early
+      caught_by: valid_receiver_stays_enabled
+      may_also_break:
+        - pattern_as_specified
+    - name: valid_left_on
+      caught_by: valid_released
+    - name: phy_too_slow
+      caught_by: clock_enabled_in_time
+      may_also_break:
+        - clock_disabled_in_time
+        - clock_low_in_rate_change
+        - clock_runs_in_calibration
+        - pattern_as_specified
+        - track_disabled_in_time
+        - track_enabled_in_time
+        - track_held_low
+        - track_runs_in_calibration
+        - training_succeeds
+        - valid_receiver_stays_enabled
+    - name: valid_driven_in_txselfcal
+      caught_by: lanes_released
+    - name: valid_driven_in_sbinit
+      caught_by: lanes_released
+    - name: receiver_late
+      caught_by: receiver_on_in_time
+      may_also_break:
+        - result_matches_lanes
+        - training_succeeds
+    - name: training_report_lost
+      caught_by: training_reported
+    - name: training_report_stuck
+      caught_by: training_report_ends
+    - name: width_report_wrong
+      caught_by: rdi_width_is_link_width
+      may_also_break:
+        - rdi_layer_pins_low_out_of_reset
+        - rdi_width_holds
+    - name: received_bit_flipped
+      caught_by: data_from_remote
+    - name: received_word_lost
+      caught_by: data_from_remote
+    - name: sent_word_lost
+      caught_by: data_to_remote
+    - name: error_without_cause
+      caught_by: valid_error_has_cause
+      may_also_break:
+        - data_from_remote
+        - rdi_receive_no_data_after_error_until_retrain
+    - name: ready_too_early
+      caught_by: rdi_layer_ready_only_in_active
+      may_also_break:
+        - rdi_layer_pins_low_out_of_reset
+    - name: reset_short
+      caught_by: reset_residency
+      may_also_break:
+        - checked_after_interruption
+    - name: own_source_wrong
+      caught_by: local_route_defined
+      may_also_break:
+        - forwarded_packet_unchanged
+        - sideband_link_response_has_request
+        - sideband_packet_source_legal
+    - name: calls_after_answer
+      caught_by:
+        - start_pattern_stops
+        - training_succeeds
+    - name: sent_words_ignored
+      caught_by: valid_receiver_stays_enabled
+      may_also_break:
+        - pattern_as_specified
+    - name: lanes_beyond_module
+      caught_by: no_lanes_outside_module
+      may_also_break:
+        - sideband_packet_message_data_legal
+    - name: speed_report_drifts
+      caught_by: rdi_speed_holds
+    - name: width_report_drifts
+      caught_by: rdi_width_holds
+    - name: receiver_of_clock_off
+      caught_by: clock_receivers_ready
+      may_also_break:
+        - result_matches_lanes
+        - training_succeeds
+    - name: receiver_of_track_off
+      caught_by: clock_receivers_ready
+      may_also_break:
+        - result_matches_lanes
+        - training_succeeds
+    - name: down_without_end
+      caught_by: training_ends_with_rdi_link_error
+      may_also_break:
+        - rdi_waits_for_reset
+        - stale_req_discarded
+    - name: used_start_counts
+      caught_by: failure_has_reason
+      may_also_break:
+        - receive_drop_matches_linkerror
+        - training_succeeds
+    - name: receive_drop_stays_in_active
+      caught_by: receive_drop_matches_linkerror
+    - name: receive_drop_without_cause
+      caught_by: receive_drop_matches_linkerror
+    - name: enables_drop
+      caught_by: control_pin_holds
+  burst_mode_test:
+    - name: burst_count_wrong
+      caught_by: test_as_configured
+      may_also_break:
+        - clock_postamble
+        - clock_runs_in_partial_idle
+        - data_driven
+        - pattern_as_specified
+        - training_succeeds
+  software_tuning_test:
+    - name: rx_test_by_transmitter
+      caught_by: test_by_expected_side
+      may_also_break:
+        - done_is_answered
+        - fatal_packet_has_reason
+        - result_for_each_job
+        - test_as_configured
+        - training_succeeds
+    - name: remote_edges_swapped
+      caught_by: status_matches_link
+    - name: job_kind_flipped
+      caught_by: test_matches_job
+    - name: tuner_test_left_open
+      caught_by: test_ends_before_step
+      may_also_break:
+        - result_for_each_job
+        - training_succeeds
+        - watermark_unchanged
+    - name: software_not_picked
+      caught_by: software_choice
+      may_also_break:
+        - software_ends_step
+        - watermark_unchanged
+    - name: job_phase_ignored
+      caught_by: test_as_configured
+    - name: step_ends_with_job
+      caught_by:
+        - software_ends_step
+        - result_for_each_job
+      may_also_break:
+        - watermark_unchanged
+    - name: watermark_halved
+      caught_by: watermark_ends_step
+    - name: watermark_early
+      caught_by: watermark_unchanged
+    - name: failure_hidden_from_software
+      caught_by: tuner_sees_result
+    - name: own_edges_swapped
+      caught_by: local_edges_reported
+    - name: own_edges_behind
+      caught_by: local_edges_reported
+  even_idle_test:
+    - name: idle_count_wrong
+      caught_by: idle_count
+      may_also_break:
+        - test_as_configured
+  uneven_idle_test:
+    - name: clock_gap_in_idle
+      caught_by: clock_runs_in_partial_idle
+      may_also_break:
+        - clock_is_free_running
+  message_fault_test:
+    - name: end_answer_lost
+      caught_by: end_answered
+      may_also_break:
+        - end_req_without_resp
+    - name: end_request_lost
+      caught_by: state_ends_by_handshake
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+        - message_is_received
+    - name: state_left_at_end
+      caught_by:
+        - trainerror_stops_training
+        - no_repeated_message_at_end
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+        - message_is_received
+        - sideband_packet_message_info_legal
+    - name: failure_cause_wrong
+      caught_by: timeout_is_the_reason
+    - name: done_answered_twice
+      caught_by: done_answered_once
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+        - message_is_received
+        - sideband_link_response_has_request
+    - name: message_after_end
+      caught_by: no_new_message_at_end
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+        - message_is_received
+        - sideband_packet_message_info_legal
+        - trainerror_stops_training
+    - name: rate_changed_at_end
+      caught_by: rate_unchanged_at_end
+      may_also_break:
+        - rate_changed
+        - rate_req_change
+    - name: width_changed_at_end
+      caught_by: width_unchanged_at_end
+    - name: trainerror_falls
+      caught_by: rdi_layer_train_error_held_until_reset
+    - name: state_timeout_doubled
+      caught_by: timeout_seen
+      may_also_break:
+        - time_remaining
+        - timeout_ends_training
+        - timeout_is_the_reason
+    - name: state_timeout_halved
+      caught_by:
+        - state_timeout_expired
+        - injected_fault_tolerated
+      may_also_break:
+        - failure_has_reason
+        - time_remaining
+        - timeout_after_full_time
+        - timeout_is_the_reason
+    - name: end_timeout_doubled
+      caught_by: end_req_without_resp
+    - name: end_timeout_halved
+      caught_by: end_req_without_resp
+      may_also_break:
+        - sideband_timeout_logged
+        - timeout_after_full_time
+    - name: good_message_logged
+      caught_by: fatal_packet_has_reason
+    - name: end_in_place_logged
+      caught_by: fatal_packet_has_reason
+    - name: second_stray_logged
+      caught_by: fatal_packet_has_reason
+      may_also_break:
+        - event_for_each_packet
+    - name: late_clock_lane_reported_bad
+      caught_by: result_matches_lanes
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+    - name: late_pattern_bit_flipped
+      caught_by: pattern_as_specified
+    - name: late_request_twice
+      caught_by: req_sent_once
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+    - name: late_state_skipped
+      caught_by: state_transition_legal
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+    - name: late_lane_code_wrong
+      caught_by: lane_code_matches_test
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+        - fatal_packet_has_reason
+    - name: late_retrain_answer_wrong
+      caught_by: retrain_resolved
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+        - width_choice
+    - name: late_clock_high_in_rate_change
+      caught_by: clock_low_in_rate_change
+      may_also_break:
+        - clock_held_low
+        - clock_phases
+  retrain_test:
+    - name: retrain_code_unlisted
+      caught_by: sideband_packet_message_info_legal
+      may_also_break:
+        - sideband_link_response_has_request
+    - name: data_off_in_retrain
+      caught_by: data_driven
+    - name: data_high_in_retrain
+      caught_by: data_low_while_idle
+      may_also_break:
+        - data_held_low
+    - name: clock_off_in_retrain
+      caught_by: clock_driven
+    - name: track_runs_at_exit
+      caught_by: track_rises_at_exit
+      may_also_break:
+        - track_is_static
+    - name: track_runs_at_exit
+      caught_by: track_is_static
+      may_also_break:
+        - track_rises_at_exit
+    - name: clock_not_held
+      caught_by: clock_held_low
+      may_also_break:
+        - clock_ends_with_postamble
+        - clock_gated
+        - clock_phases
+        - free_running_clock_end_as_configured
+    - name: status_by_reset
+      caught_by: rdi_layer_transition_legal
+      may_also_break:
+        - data_low_while_idle
+        - rdi_layer_stall_ends_between_state_changes
+        - valid_low_while_idle
+    - name: config_bit_flipped
+      caught_by: forwarded_packet_unchanged
+      may_also_break:
+        - forwarded_in_order
+        - forwarded_packet_arrives
+        - sideband_link_response_has_request
+        - sideband_packet_control_parity
+    - name: config_lost
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+    - name: credit_lost
+      caught_by: rdi_layer_config_credits_all_returned
+    - name: stall_skipped
+      caught_by: rdi_layer_stall_before_active_exit
+    - name: clock_request_skipped
+      caught_by: rdi_layer_clock_before_exit
+      may_also_break:
+        - rdi_layer_clock_before_config
+        - rdi_layer_clock_with_presence
+        - rdi_layer_clock_with_recenter
+  degrade_test:
+    - name: good_exit_logged
+      caught_by: fatal_packet_has_reason
+    - name: four_lanes_in_repair
+      caught_by: four_lanes_need_x8_mode
+      may_also_break:
+        - active_lanes_match_width
+        - data_driven
+        - data_to_remote
+        - lane_code_matches_test
+        - link_width_summary
+        - pattern_as_specified
+        - rdi_width_holds
+        - rdi_width_is_link_width
+        - receiver_on_in_time
+        - result_matches_lanes
+        - status_matches_link
+    - name: clock_runs_in_repair
+      caught_by: clock_held_low
+      may_also_break:
+        - clock_gated
+    - name: width_choice_stuck
+      caught_by:
+        - width_choice
+        - first_width_reported
+    - name: given_up_with_lanes_left
+      caught_by: failure_has_reason
+      may_also_break:
+        - training_succeeds
+    - name: speed_before_width
+      caught_by:
+        - training_succeeds
+        - link_width_summary
+        - link_rate
+      may_also_break:
+        - clock_low_in_rate_change
+        - fatal_packet_has_reason
+    - name: transmitters_not_idle
+      caught_by: electrical_idle_with_error
+    - name: receivers_not_idle
+      caught_by: electrical_idle_with_error
+    - name: idle_drops
+      caught_by: control_pin_holds
+  every_rate_test:
+    - name: rate_advertised_wrong
+      caught_by: parameters_as_configured
+      may_also_break:
+        - failure_has_reason
+        - training_succeeds
+    - name: parameter_answer_wrong
+      caught_by: parameters_agreed
+    - name: status_rate_dead
+      caught_by: status_matches_link
+    - name: status_phase_dead
+      caught_by: status_matches_link
+    - name: parked_phases_apart
+      caught_by: clock_phases
+      may_also_break:
+        - link_rate
+        - pattern_as_specified
+    - name: parked_phases_alike
+      caught_by: clock_phases
+    - name: clock_high_in_rate_change
+      caught_by: clock_low_in_rate_change
+      may_also_break:
+        - clock_held_low
+        - clock_phases
+    - name: rate_stuck
+      caught_by: rate_as_trained
+      may_also_break:
+        - clock_gated
+        - clock_phases
+    - name: speed_report_wrong
+      caught_by: rdi_speed_is_link_speed
+      may_also_break:
+        - rdi_layer_pins_low_out_of_reset
+        - rdi_speed_holds
+    - name: called_once
+      caught_by:
+        - start_pattern_repeats
+        - training_succeeds
+      may_also_break:
+        - start_pattern_before_done
+    - name: valid_test_fails_lanes
+      caught_by: result_matches_lanes
+    - name: fast_remote_is_slow
+      caught_by: parameters_agreed
+    - name: receiver_of_clock_late
+      caught_by: clock_receivers_ready
+  random_retrain_test:
+    - name: retrain_answer_wrong
+      caught_by: retrain_resolved
+      may_also_break:
+        - done_is_answered
+    - name: retrain_answer_lost
+      caught_by: retrain_answered
+      may_also_break:
+        - training_succeeds
+    - name: retrain_answer_late
+      caught_by: retrain_answered
+      may_also_break:
+        - time_remaining
+    - name: stall_ends_link_unreported
+      caught_by: failure_has_reason
+      may_also_break:
+        - data_to_remote
+        - receive_drop_matches_linkerror
+        - training_succeeds
+    - name: retrain_stall_late
+      caught_by: retrain_answered
+  broken_restart_test:
+    - name: pattern_piece_logged
+      caught_by: lost_packet_reported_once
+      may_also_break:
+        - fatal_packet_has_reason
+  power_loss_test:
+    - name: cut_word_hidden
+      caught_by: lost_packet_reported_once
+    - name: good_message_logged
+      caught_by: fatal_packet_has_reason
+    - name: call_ends_active
+      caught_by: active_held
+      may_also_break:
+        - exit_timeout
+        - failure_has_reason
+        - receive_drop_matches_linkerror
+        - sideband_timeout_logged
+    - name: state_timeout_never
+      caught_by:
+        - time_remaining
+        - injected_fault_detected
+  unanswered_exit_test:
+    - name: timeout_event_stays
+      caught_by: event_lasts_one_clock
+      may_also_break:
+        - logged_once
+    - name: exit_timeout_never
+      caught_by: exit_timeout
+      may_also_break:
+        - unanswered_exit
+    - name: exit_timeout_early
+      caught_by: exit_timeout
+      may_also_break:
+        - sideband_link_one_link_request_open
+        - sideband_timeout_logged
+    - name: timeout_not_logged
+      caught_by: sideband_timeout_logged
+      may_also_break:
+        - receive_drop_matches_linkerror
+    - name: timeout_logged_twice
+      caught_by: logged_once
+    - name: wait_counted_from_queue
+      caught_by: exit_timeout
+      may_also_break:
+        - sideband_timeout_logged
+    - name: exit_timeout_never
+      caught_by: unanswered_exit
+      may_also_break:
+        - exit_timeout
+  paused_training_test:
+    - name: pause_elsewhere
+      caught_by: pause_at_requested_step
+      may_also_break:
+        - pause_entered
+        - pause_held_until_resume
+        - pause_never_reached
+        - training_succeeds
+    - name: paused_test_unanswered
+      caught_by: test_served_in_pause
+    - name: pause_kept_for_long
+      caught_by:
+        - remote_ends_pause
+        - pause_ends
+      may_also_break:
+        - time_remaining
+    - name: pause_counts_as_time
+      caught_by: timeout_after_full_time
+    - name: pause_ignored
+      caught_by: pause_entered
+      may_also_break:
+        - pause_never_reached
+        - training_succeeds
+    - name: pause_ends_alone
+      caught_by: pause_held_until_resume
+      may_also_break:
+        - training_succeeds
+    - name: resume_ignored
+      caught_by: pause_ends
+  remote_exit_test:
+    - name: request_shown_as_fault
+      caught_by: req_is_accepted
+    - name: driven_in_trainerror
+      caught_by: lanes_released
+    - name: driven_in_reset
+      caught_by: lanes_released
+    - name: remote_end_not_logged
+      caught_by: remote_end_logged
+      may_also_break:
+        - receive_drop_matches_linkerror
+    - name: exit_answer_lost
+      caught_by:
+        - remote_exit_answered
+        - retrain_exit_followed
+    - name: sleep_granted
+      caught_by: remote_sleep_refused
+      may_also_break:
+        - rdi_message_pm_request_refused
+        - sideband_link_response_has_request
+    - name: stall_in_reset
+      caught_by: rdi_layer_stall_request_from_active
+    - name: linkerror_answer_lost
+      caught_by: link_error_answered
+      may_also_break:
+        - remote_exit_answered
+        - retrain_exit_followed
+    - name: end_logged_twice
+      caught_by: logged_once
+    - name: remote_exit_hidden
+      caught_by:
+        - rdi_layer_transition_legal
+        - remote_exit_followed
+      may_also_break:
+        - active_req_superseded
+        - failure_escalated
+        - retrain_exit_followed
+        - trigger_starts_training
+  undefined_answer_test:
+    - name: answer_of_another
+      caught_by: resp_has_req
+    - name: good_message_logged
+      caught_by: fatal_packet_has_reason
+    - name: answer_info_ignored
+      caught_by: state_needs_valid_resp
+      may_also_break:
+        - fatal_packet_has_reason
+    - name: active_info_ignored
+      caught_by: unanswered_ends
+      may_also_break:
+        - fatal_packet_has_reason
+        - rdi_message_active_after_handshake
+        - sideband_link_one_link_request_open
+  register_access_test:
+    - name: local_access_sent
+      caught_by: local_access_stays
+      may_also_break:
+        - fabric_req_remains_pending
+        - forwarded_packet_unchanged
+        - local_access_answered
+        - sideband_link_completion_has_request
+        - sideband_packet_opcode_supported
+    - name: fabric_request_sent
+      caught_by: fabric_req_remains_pending
+      may_also_break:
+        - forwarded_packet_unchanged
+        - local_access_answered
+        - local_access_stays
+        - sideband_link_completion_has_request
+        - sideband_packet_opcode_supported
+    - name: fabric_answer_wrong
+      caught_by: local_access_answered
+    - name: refused_with_link
+      caught_by: refused_without_link
+      may_also_break:
+        - rdi_layer_config_credits_all_returned
+    - name: access_overtaken
+      caught_by:
+        - forwarded_in_order
+        - forwarded_in_order_after_end
+      may_also_break:
+        - req_uses_gap
+
+    # Request that waits for the end of the link misses its gap
+    - name: access_overtaken_at_end
+      caught_by: forwarded_in_order_after_end
+      may_also_break:
+        - req_uses_gap
+    - name: refusal_lost
+      caught_by:
+        - access_has_outcome
+        - forwarded_packet_arrives
+        - local_access_answered
+      may_also_break:
+        - forwarded_in_order
+        - req_uses_gap
+    - name: refusal_without_credit
+      caught_by:
+        - refusal_as_completion
+        - local_access_answered
+      may_also_break:
+        - sideband_link_register_credit_available
+    - name: answered_times_out
+      caught_by: sideband_timeout_logged
+    - name: training_given_up
+      caught_by: failure_has_reason
+    - name: request_held_back
+      caught_by: req_uses_gap
+    - name: completion_lost
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+  framing_error_test:
+    - name: retrain_before_request
+      caught_by: framing_error_requests_retrain
+      may_also_break:
+        - active_req_sent
+        - data_to_remote
+        - rdi_layer_ready_only_in_active
+        - rdi_layer_stall_before_active_exit
+        - rdi_layer_stall_request_from_active
+        - rdi_message_state_change_announced
+        - training_succeeds
+    - name: framing_error_hidden
+      caught_by: framing_error_reported
+    - name: broken_word_sent
+      caught_by:
+        - data_parity_error_marked
+        - data_from_remote
+    - name: framing_retrain_lost
+      caught_by: framing_error_retrains
+      may_also_break:
+        - retrain_never_reached
+  software_end_test:
+    - name: driven_after_answer
+      caught_by: state_ends_on_resp
+      may_also_break:
+        - lanes_released
+        - width_unchanged_at_end
+    - name: end_request_again
+      caught_by: software_ends_step
+      may_also_break:
+        - done_is_answered
+        - end_answered
+        - no_test_after_abort
+    - name: software_fail_ignored
+      caught_by: software_fail_ends
+    - name: abort_ignored
+      caught_by:
+        - no_test_after_abort
+        - abort_ends_step
+        - aborted_result_dropped
+    - name: abort_is_finish
+      caught_by: aborted_result_dropped
+      may_also_break:
+        - no_test_after_abort
+    - name: abort_fails_training
+      caught_by: abort_does_not_end_training
+      may_also_break:
+        - abort_outside_training_requested
+        - failure_has_reason
+    - name: result_after_abort_wrong
+      caught_by: tuner_sees_result
+  masked_lanes_test:
+    - name: mask_ignored
+      caught_by: result_matches_lanes
+      may_also_break:
+        - link_rate
+        - link_width_summary
+    - name: mask_used_for_transmitter
+      caught_by: lane_code_matches_test
+      may_also_break:
+        - active_lanes_match_width
+        - data_driven
+        - pattern_as_specified
+        - receiver_on_in_time
+        - result_matches_lanes
+        - tuner_sees_result
+  masked_dead_lane_test:
+    - name: mask_ignored
+      caught_by: result_matches_lanes
+      may_also_break:
+        - link_rate
+        - link_width_summary
+        - training_succeeds
+  broken_config_test:
+    - name: config_parity_ignored
+      caught_by: config_parity_error_ends_link
+      may_also_break:
+        - forwarded_packet_unchanged
+        - invalid_route_report_has_cause
+        - parity_error_logged
+  second_loss_test:
+    - name: no_width_hidden
+      caught_by: lane_code_matches_test
+      may_also_break:
+        - failure_has_reason
+    - name: second_loss_ends_link
+      caught_by: second_loss_outcome
+      may_also_break:
+        - end_req_without_resp
+        - failure_has_reason
+        - fatal_packet_has_reason
+        - link_width_summary
+        - no_new_message_at_end
+        - state_ends_on_resp
+        - timeout_is_the_reason
+        - training_succeeds
+  broken_exit_test:
+    - name: adapter_time_halved
+      caught_by:
+        - fatal_packet_has_reason
+        - missing_handshake_edge_logged
+      may_also_break:
+        - failure_escalated
+        - sideband_link_one_link_request_open
+    - name: linkerror_kept
+      caught_by: state_is_exited
+      may_also_break:
+        - fatal_packet_has_reason
+    - name: linkerror_not_drained
+      caught_by: link_error_drains
+    - name: presence_while_down
+      caught_by: no_presence_while_down
+      may_also_break:
+        - rdi_receive_presence_rises_during_training
+    - name: link_without_clock
+      caught_by: no_clock_edge_in_link
+      may_also_break:
+        - failure_escalated
+        - failure_has_reason
+        - forwarded_packet_arrives
+        - missing_handshake_edge_ends_link
+        - rdi_layer_active_has_presence
+        - rdi_layer_clock_before_exit
+        - rdi_layer_clock_with_presence
+        - rdi_layer_link_error_min_residency
+        - rdi_layer_no_data_in_reset
+        - rdi_layer_transition_legal
+        - rdi_message_active_after_handshake
+        - rdi_message_link_error_announced
+        - receive_drop_matches_linkerror
+        - trainerror_stops_training
+        - training_report_ends
+    - name: trainerror_lost_after_request
+      caught_by: failure_escalated
+    - name: trainerror_lost
+      caught_by:
+        - missing_handshake_edge_ends_link
+        - failure_escalated
+    - name: receive_drop_ends_in_reset
+      caught_by: receive_drop_matches_linkerror
+  refused_command_test:
+    - name: refusal_hidden
+      caught_by: command_refused
+      may_also_break:
+        - contradictory_config_refused
+    - name: refusal_stuck
+      caught_by: refused_without_cause
+    - name: fail_of_other_taken
+      caught_by: failure_has_reason
+      may_also_break:
+        - training_succeeds
+    - name: refusal_hidden
+      caught_by:
+        - command_refused
+        - contradictory_config_refused
+  clock_detection_test:
+    - name: mask_covers_clock
+      caught_by: result_matches_lanes
+    - name: lost_clock_reported_good
+      caught_by: result_matches_lanes
+  masked_module_test:
+    - name: mask_covers_valid
+      caught_by: result_matches_lanes
+  valid_detection_test:
+    - name: mask_covers_valid
+      caught_by: result_matches_lanes
+    - name: first_valid_word_lost
+      caught_by: result_matches_lanes
+      may_also_break:
+        - training_succeeds
+  comparison_mode_test:
+    - name: sum_counts_each_lane
+      caught_by: result_matches_lanes
+    - name: sum_bit_by_lanes
+      caught_by: result_matches_lanes
+    - name: error_counted_too_many
+      caught_by: result_matches_lanes
+  aggregate_valid_test:
+    - name: sum_without_valid
+      caught_by: result_matches_lanes
+    - name: sum_counts_valid_twice
+      caught_by: result_matches_lanes
+  broken_start_test:
+    - name: broken_request_runs_clock
+      caught_by: clock_gated
+  adapter_exit_test:
+    - name: start_ignored_in_retrain
+      caught_by: start_ends_retrain
+    - name: reset_short_after_close
+      caught_by: reset_residency
+    - name: pmnak_keeps_link
+      caught_by: pmnak_exits
+    - name: exits_swapped
+      caught_by:
+        - exit_as_requested
+        - pmnak_exits
+    - name: sleep_ends_link
+      caught_by: sleep_refused
+      may_also_break:
+        - exit_as_requested
+        - failure_has_reason
+    - name: trains_while_down
+      caught_by: trains_in_reset
+      may_also_break:
+        - rdi_layer_stall_ends_between_state_changes
+        - rdi_layer_transition_legal
+  silent_remote_test:
+    - name: pattern_stretch_short
+      caught_by: pattern_starts_and_ends
+      may_also_break:
+        - sideband_link_word_length
+    - name: state_timeout_doubled
+      caught_by: timeout_ends_training
+      may_also_break:
+        - time_remaining
+  width_test:
+    - name: status_width_dead
+      caught_by: status_matches_link
+      may_also_break:
+        - first_width_reported
+    - name: status_reversal_dead
+      caught_by: status_matches_link
+    - name: status_degrade_dead
+      caught_by: status_matches_link
+    - name: status_lanes_dead
+      caught_by: status_matches_link
+    - name: bad_lane_reported_good
+      caught_by: result_matches_lanes
+      may_also_break:
+        - data_from_remote
+        - link_width_summary
+        - status_matches_link
+    - name: unused_lanes_driven
+      caught_by: active_lanes_match_width
+    - name: unused_receivers_on
+      caught_by: unused_receivers_off
+    - name: reversal_result_ignored
+      caught_by: reversal_is_tested
+      may_also_break:
+        - pattern_as_specified
+        - training_succeeds
+  broken_header_test:
+    - name: second_fault_hidden
+      caught_by:
+        - corrupted_message_reported_on_rdi
+        - invalid_route_is_fatal
+      may_also_break:
+        - failure_has_reason
+        - receive_drop_matches_linkerror
+    - name: fault_shows_twice
+      caught_by: event_for_each_packet
+      may_also_break:
+        - fatal_packet_has_reason
+    - name: fatal_without_reason
+      caught_by: fatal_packet_has_reason
+    - name: parity_bit_hidden
+      caught_by: parity_error_logged
+    - name: route_shown_for_parity
+      caught_by: invalid_route_report_has_cause
+    - name: bad_header_accepted
+      caught_by: header_parity_error_ends_link
+      may_also_break:
+        - checked_after_interruption
+        - corrupted_message_gets_no_resp
+        - corrupted_message_reported_on_rdi
+        - data_to_remote
+        - ends_without_delay
+        - forwarded_packet_unchanged
+        - injected_fault_detected
+        - link_error_answered
+        - parity_error_logged
+        - remote_end_logged
+        - sideband_link_completion_has_request
+        - sideband_link_response_has_request
+  stray_message_test:
+    - name: second_fault_hidden
+      caught_by: unexpected_message_logged_once
+    - name: fatal_without_reason
+      caught_by: fatal_packet_has_reason
+    - name: good_message_logged
+      caught_by: fatal_packet_has_reason
+    - name: stray_ends_link
+      caught_by: unexpected_message_has_no_effect
+      may_also_break:
+        - failure_has_reason
+        - training_succeeds
+        - unexpected_message_logged_once
+  software_repair_test:
+    - name: repair_code_wrong
+      caught_by: active_lanes_match_width
+      may_also_break:
+        - data_driven
+        - data_on_before_start
+        - data_to_remote
+        - lane_code_matches_repair
+        - lane_code_matches_test
+        - link_width_summary
+        - pattern_as_specified
+        - receiver_on_in_time
+        - result_matches_lanes
+        - width_choice
+    - name: repair_ignored
+      caught_by: repair_as_requested
+      may_also_break:
+        - lane_code_matches_repair
+        - link_rate
+        - link_width_summary
+    - name: width_choice_dead
+      caught_by: width_choice
+    - name: bad_half_kept
+      caught_by: lane_code_matches_repair
+      may_also_break:
+        - active_lanes_match_width
+        - data_driven
+        - data_on_before_start
+        - data_to_remote
+        - lane_code_matches_test
+        - link_width_summary
+        - pattern_as_specified
+        - receiver_on_in_time
+        - result_matches_lanes
+        - width_choice
+  recalibration_test:
+    - name: track_kept_on
+      caught_by: track_released
+    - name: track_pattern_lost
+      caught_by: track_sent
+      may_also_break:
+        - track_in_phase
+        - track_runs
+    - name: track_out_of_phase
+      caught_by: track_in_phase
+    - name: track_pattern_short
+      caught_by: track_runs
+      may_also_break:
+        - track_in_phase
+    - name: track_rests_low
+      caught_by: track_idle_level_alternates
+      may_also_break:
+        - track_rises_at_exit
+    - name: track_forgets_level
+      caught_by: track_idle_level_alternates
+      may_also_break:
+        - track_is_static
+        - track_rises_at_exit
+    - name: recalibration_end_lost
+      caught_by: recalibration_completed
+      may_also_break:
+        - failure_has_reason
+        - recalibration_end_superseded
+        - recalibration_ends
+        - track_after_resp
+        - track_is_static
+        - training_succeeds
+    - name: adjustment_wrong
+      caught_by: recalibration_as_requested
+      may_also_break:
+        - track_after_resp
+    - name: recalibration_status_wrong
+      caught_by: recalibration_status
+  recalibration_timeout_test:
+    - name: recalibration_end_lost
+      caught_by:
+        - recalibration_completed
+        - recalibration_ends
+      may_also_break:
+        - failure_has_reason
+        - recalibration_end_logged
+        - recalibration_end_superseded
+        - recalibration_outcome
+        - recalibration_timeout
+        - receive_drop_matches_linkerror
+    - name: recalibration_wait_short
+      caught_by:
+        - recalibration_timeout
+        - recalibration_outcome
+      may_also_break:
+        - failure_has_reason
+        - recalibration_as_requested
+        - recalibration_end_logged
+        - recalibration_status
+        - receive_drop_matches_linkerror
+    - name: recalibration_wait_long
+      caught_by: recalibration_timeout
+      may_also_break:
+        - failure_has_reason
+        - receive_drop_matches_linkerror
+    - name: wait_counted_from_queue
+      caught_by: recalibration_timeout
+      may_also_break:
+        - failure_has_reason
+        - recalibration_as_requested
+        - recalibration_end_logged
+        - receive_drop_matches_linkerror
+    - name: recalibration_end_unlogged
+      caught_by: recalibration_end_logged
+    - name: adjustment_is_an_error
+      caught_by: recalibration_end_logged
+    - name: adjustment_ends_link
+      caught_by: receive_drop_matches_linkerror
+  cut_recalibration_test:
+    - name: recalibration_ends_early
+      caught_by: recalibration_as_requested
+  reset_recalibration_test:
+    - name: old_flow_lives
+      caught_by: recalibration_as_requested
+      may_also_break:
+        - fatal_packet_has_reason
+  late_adjustment_test:
+    - name: adjustment_answer_lost
+      caught_by: adjustment_answered
+      may_also_break:
+        - track_after_resp
+    - name: answer_twice
+      caught_by: one_resp_per_req
+      may_also_break:
+        - sideband_link_response_has_request
+        - track_after_resp
+    - name: track_high_in_retrain
+      caught_by: track_held_low
+      may_also_break:
+        - track_rises_at_exit
+  early_message_test:
+    - name: message_lost_after_sbinit
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+  domain_reset_test:
+    - name: reset_lost
+      caught_by:
+        - reset_residency
+        - lanes_released
+      may_also_break:
+        - clock_before_resp
+        - clock_disabled_in_time
+        - clock_enabled_in_time
+        - clock_idle_before_resp
+        - clock_is_free_running
+        - clock_postamble
+        - clock_runs_in_calibration
+        - fatal_packet_has_reason
+        - packet_ends_before_reset
+        - pattern_as_specified
+        - rdi_layer_link_error_min_residency
+        - rdi_layer_pins_low_out_of_reset
+        - result_matches_lanes
+        - track_before_resp
+        - track_enabled_in_time
+        - track_runs_in_calibration
+    - name: lone_header_kept
+      caught_by: forwarded_packet_unchanged
+      may_also_break:
+        - rdi_layer_clock_before_config
+        - sideband_packet_data_parity
+        - sideband_packet_destination_legal
+    - name: message_starts_in_reset
+      caught_by: packet_ends_before_reset
+      may_also_break:
+        - clock_driven
+        - clock_receivers_ready
+        - data_driven
+        - receiver_on_in_time
+        - req_after_resp
+        - state_transition_legal
+        - track_enabled
+        - valid_driven
+    - name: strobe_held_in_reset
+      caught_by: packet_ends_before_reset
+    - name: fatal_without_reason
+      caught_by: fatal_packet_has_reason
+  late_answer_test:
+    - name: state_timeout_early
+      caught_by: injected_fault_tolerated
+      may_also_break:
+        - failure_has_reason
+        - time_remaining
+        - timeout_after_full_time
+        - timeout_is_the_reason
+    - name: answer_not_awaited
+      caught_by: req_after_resp
+      may_also_break:
+        - done_is_answered
+        - req_sent_once
+    - name: width_report_kept
+      caught_by: rdi_width_holds
+      may_also_break:
+        - rdi_width_is_link_width
+  parked_result_test:
+    - name: first_valid_word_lost
+      caught_by: result_matches_lanes
+  valid_noise_test:
+    - name: valid_judged_behind_pattern
+      caught_by: result_matches_lanes
+      may_also_break:
+        - training_succeeds
+  valid_release_test:
+    - name: valid_judged_behind_pattern
+      caught_by: result_matches_lanes
+      may_also_break:
+        - training_succeeds
+  lane_id_count_test:
+    - name: first_lane_id_word_lost
+      caught_by: result_matches_lanes
+      may_also_break:
+        - width_matches_lanes
+    - name: order_hidden
+      caught_by: lane_order_detected
+      may_also_break:
+        - result_matches_lanes
+    - name: lane_code_wrong
+      caught_by:
+        - lane_code_matches_test
+        - width_matches_lanes
+      may_also_break:
+        - fatal_packet_has_reason
+  initialization_test:
+    - name: request_twice
+      caught_by: req_sent_once
+  error_overflow_test:
+    - name: error_count_wraps
+      caught_by: result_matches_lanes
+  early_finish_test:
+    - name: answer_kept
+      caught_by: resp_before_end_of_state
+      may_also_break:
+        - track_after_resp
+    - name: answer_after_pause
+      caught_by: resp_was_queued
+      may_also_break:
+        - sideband_link_gap_length
+        - track_after_resp
+  late_pattern_test:
+    - name: later_pattern_ignored
+      caught_by: calibration_answered
+      may_also_break:
+        - track_after_resp
+  random_link_test:
+    - name: bad_lane_reported_good
+      caught_by: result_matches_lanes
+      may_also_break:
+        - data_from_remote
+        - link_width_summary
+        - no_lanes_outside_module
+        - status_matches_link
+  running_clock_test:
+    - name: clock_stops
+      caught_by: clock_is_free_running
+      may_also_break:
+        - clock_parks_alternating
+    - name: free_clock_stops
+      caught_by: clock_is_free_running
+      may_also_break:
+        - clock_runs_in_calibration
+  clock_settings_test:
+    - name: postamble_too_long_in_retrain
+      caught_by: clock_ends_with_postamble
+      may_also_break:
+        - clock_gated
+    - name: free_clock_stops_late
+      caught_by: free_running_clock_end_as_configured
+      may_also_break:
+        - clock_held_low
+    - name: postamble_setting_ignored
+      caught_by: clock_postamble
+    - name: postamble_setting_in_mbinit
+      caught_by: clock_gated
+      may_also_break:
+        - pattern_as_specified
+    - name: low_park_ignored
+      caught_by: clock_parks_low
+  x8_link_test:
+    - name: width_report_wrong
+      caught_by: rdi_width_is_link_width
+      may_also_break:
+        - rdi_layer_pins_low_out_of_reset
+        - rdi_width_holds
+  long_pause_test:
+    - name: config_bit_flipped
+      caught_by: forwarded_packet_unchanged
+      may_also_break:
+        - sideband_packet_control_parity
+  reserved_bits_test:
+    - name: reserved_bits_judged
+      caught_by: forwarded_packet_arrives
+  long_gap_test:
+    - name: config_lost
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+  busy_training_test:
+    - name: config_lost
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+  short_pattern_test:
+    - name: last_valid_lost
+      caught_by: result_matches_lanes
+      may_also_break:
+        - training_succeeds
+  pattern_length_test:
+    - name: last_valid_lost
+      caught_by: result_matches_lanes
+      may_also_break:
+        - training_succeeds
+  busy_exit_test:
+    - name: sleep_answer_lost
+      caught_by: busy_sleep_refused
+      may_also_break:
+        - req_uses_gap
+    - name: exits_swapped
+      caught_by:
+        - busy_exit_as_requested
+        - exit_as_requested
+      may_also_break:
+        - message_waits
+    - name: sleep_ends_link
+      caught_by:
+        - busy_sleep_refused
+        - busy_exit_as_requested
+      may_also_break:
+        - forwarded_in_order
+        - forwarded_packet_arrives
+        - forwarded_packet_unchanged
+        - refusal_as_completion
+        - refused_without_link
+        - sideband_link_completion_echoes_request
+        - sideband_link_completion_fits_request
+        - sideband_link_completion_has_request
+        - sideband_link_register_credit_available
+        - sideband_link_tag_unique
+    - name: remote_exit_hidden
+      caught_by: busy_exit_followed
+      may_also_break:
+        - rdi_layer_transition_legal
+  busy_refusal_test:
+    - name: sleep_answer_lost
+      caught_by: busy_sleep_refused
+      may_also_break:
+        - track_after_resp
+    - name: retrain_held_back
+      caught_by: retrain_after_refusals
+    - name: recalibration_end_lost
+      caught_by: recalibration_end_superseded
+      may_also_break:
+        - failure_has_reason
+        - fatal_packet_has_reason
+        - forwarded_in_order
+        - forwarded_packet_arrives
+        - forwarded_packet_unchanged
+        - queue_has_space
+        - recalibration_completed
+        - refusal_as_completion
+        - refused_without_link
+        - req_uses_gap
+        - sideband_link_completion_echoes_request
+        - sideband_link_completion_fits_request
+        - sideband_link_completion_has_request
+        - sideband_link_register_credit_available
+        - sideband_link_tag_unique
+        - track_after_resp
+        - training_succeeds
+  no_width_test:
+    - name: lone_end_request_lost
+      caught_by: no_width_ends_training
+      may_also_break:
+        - time_remaining
+        - timeout_is_the_reason
+    - name: no_width_hidden
+      caught_by:
+        - lane_code_matches_test
+        - no_width_ends_training
+      may_also_break:
+        - failure_has_reason
+  early_end_test:
+    - name: state_timeout_halved
+      caught_by: abandoned_in_time
+      may_also_break:
+        - failure_has_reason
+        - time_remaining
+        - timeout_after_full_time
+        - timeout_is_the_reason
+    - name: state_timeout_doubled
+      caught_by: time_remaining
+      may_also_break:
+        - timeout_is_the_reason
+  test_settings_test:
+    - name: remote_results_lost
+      caught_by:
+        - result_arrives
+        - tuner_sees_result
+    - name: success_hidden_from_tuner
+      caught_by: tuner_sees_result
+    - name: error_missed
+      caught_by: result_matches_lanes
+    - name: own_error_missed
+      caught_by:
+        - tuner_sees_result
+        - result_matches_lanes
+    - name: error_counted_too_many
+      caught_by:
+        - tuner_sees_result
+        - result_matches_lanes
+    - name: failure_hidden_from_tuner
+      caught_by: tuner_sees_result
+    - name: valid_errors_hidden
+      caught_by: result_matches_lanes
+    - name: result_lost
+      caught_by:
+        - result_arrives
+        - tuner_sees_result
+        - training_succeeds
+    - name: result_twice
+      caught_by: result_has_test
+    - name: own_edges_lost
+      caught_by: local_edges_reported
+  quiet_state_test:
+    - name: disabled_ignored
+      caught_by: state_in_time
+    - name: linkerror_ignored
+      caught_by: state_in_time
+      may_also_break:
+        - local_error_on_rdi
+    - name: exits_swapped
+      caught_by:
+        - state_in_time
+        - state_as_requested
+    - name: other_exit_first
+      caught_by: state_as_requested
+      may_also_break:
+        - rdi_layer_transition_legal
+  late_exit_test:
+    - name: disabled_ignored
+      caught_by: local_exit_taken
+    - name: own_exit_lost
+      caught_by: local_exit_taken
+  overtaken_request_test:
+    - name: second_request_sent
+      caught_by: local_exit_waits
+      may_also_break:
+        - fatal_packet_has_reason
+        - sideband_link_one_link_request_open
+    - name: state_timeout_halved
+      caught_by: blocked_exit_completes
+      may_also_break:
+        - failure_has_reason
+        - time_remaining
+        - timeout_after_full_time
+        - timeout_is_the_reason
+    - name: timeouts_doubled
+      caught_by: blocked_exit_completes
+      may_also_break:
+        - time_remaining
+        - timeout_is_the_reason
+  short_reset_test:
+    - name: message_starts_in_reset
+      caught_by: packet_ends_before_reset
+      may_also_break:
+        - state_transition_legal
+    - name: strobe_held_in_reset
+      caught_by: packet_ends_before_reset
+      may_also_break:
+        - sideband_link_gap_length
+    - name: stall_behind_short_reset
+      caught_by: rdi_layer_stall_request_fall_after_acknowledge
+      may_also_break:
+        - rdi_layer_stall_acknowledge_rise_after_request
+        - rdi_layer_stall_request_from_active
+  failed_repair_test:
+    - name: busy_dropped_early
+      caught_by: busy_held
+      may_also_break:
+        - link_width_summary
+        - repair_as_requested
+    - name: busy_kept_after_failure
+      caught_by: busy_ends
+  overtaken_error_test:
+    - name: linkerror_ignored
+      caught_by: local_error_on_rdi
+  linkerror_while_asking_test:
+    - name: linkerror_waits
+      caught_by: local_error_on_rdi
+    - name: counts_old_active
+      caught_by: rdi_message_active_after_handshake
+      may_also_break:
+        - receive_drop_matches_linkerror
+  chained_retrain_test:
+    - name: change_ignored
+      caught_by:
+        - change_applied
+        - change_has_request
+  wake_up_test:
+    - name: active_times_out
+      caught_by: active_holds
+      may_also_break:
+        - failure_has_reason
+        - receive_drop_matches_linkerror
+        - training_succeeds
+    - name: pattern_ignored_in_reset
+      caught_by: sbinit_started_by_pattern
+      may_also_break:
+        - trigger_starts_training
+    - name: word_after_long_stop_lost
+      caught_by: data_from_remote
+  stray_end_test:
+    - name: end_request_lost
+      caught_by: state_ends_by_handshake
+      may_also_break:
+        - end_req_without_resp
+    - name: end_timeout_doubled
+      caught_by: end_req_without_resp
+    - name: end_timeout_halved
+      caught_by: end_req_without_resp
+      may_also_break:
+        - timeout_after_full_time
+  lone_pattern_test:
+    - name: start_too_early
+      caught_by: start_after_pattern
+      may_also_break:
+        - reset_residency
+        - start_pattern_repeats
+        - start_pattern_stops
+  early_break_test:
+    - name: own_error_hidden
+      caught_by: local_error_on_rdi
+    - name: end_answer_lost_late
+      caught_by: end_answered
+      may_also_break:
+        - fatal_packet_has_reason
+        - parity_error_has_reason
+    - name: data_parity_set_in
+      caught_by: parity_error_has_reason
+      may_also_break:
+        - end_answered
+        - fatal_packet_has_reason
+  training_retry_test:
+    - name: unfit_error_hidden
+      caught_by: parameter_mismatch_is_fatal
+    - name: retry_never
+      caught_by: retry_starts
+    - name: retry_waits_for_trigger
+      caught_by: retry_starts
+    - name: retry_too_soon
+      caught_by: retry_after_reset
+      may_also_break:
+        - reset_residency
+        - time_remaining
+    - name: retry_missing
+      caught_by:
+        - failure_not_shown_on_rdi
+        - retry_starts
+      may_also_break:
+        - errors_on_rdi
+    - name: retry_count_narrow
+      caught_by:
+        - failure_not_shown_on_rdi
+        - retry_starts
+      may_also_break:
+        - errors_on_rdi
+    - name: failed_mbtrain_told
+      caught_by: failure_not_shown_on_rdi
+      may_also_break:
+        - errors_on_rdi
+    - name: retry_too_many
+      caught_by:
+        - failure_escalated
+        - trains_on_trigger
+      may_also_break:
+        - errors_on_rdi
+        - failure_not_shown_on_rdi
+  late_active_test:
+    - name: linkinit_time_halved
+      caught_by:
+        - linkinit_waits
+        - linkinit_ends_in_time
+      may_also_break:
+        - failure_has_reason
+        - time_remaining
+        - timeout_after_full_time
+        - timeout_is_the_reason
+    - name: linkinit_time_doubled
+      caught_by: timeout_is_the_reason
+      may_also_break:
+        - time_remaining
+  stray_stall_test:
+    - name: linkinit_time_doubled
+      caught_by: unexpected_stall_extends_no_timeout
+      may_also_break:
+        - time_remaining
+        - timeout_ends_training
+    - name: stray_stall_gives_time
+      caught_by: unexpected_stall_extends_no_timeout
+      may_also_break:
+        - time_remaining
+        - timeout_ends_training
+  busy_retrain_test:
+    - name: active_answer_counted_early
+      caught_by: rdi_message_active_after_handshake
+    - name: old_packet_kept
+      caught_by: forwarded_packet_unchanged
+      may_also_break:
+        - sideband_link_completion_has_request
+    - name: first_word_early
+      caught_by: word_after_resp
+      may_also_break:
+        - clock_postamble
+        - clock_runs_in_burst
+        - data_to_remote
+  stalled_answer_test:
+    - name: stall_gives_no_time
+      caught_by: stall_does_not_end_training
+      may_also_break:
+        - exit_timeout
+        - failure_has_reason
+        - sideband_timeout_logged
+        - stall_leaves_req_pending
+        - stall_restarts_time
+        - stall_time_extended
+        - timeout_after_full_time
+        - timeout_is_the_reason
+    - name: stall_not_heard
+      caught_by: stall_leaves_req_pending
+      may_also_break:
+        - exit_timeout
+        - iterations_after_pattern
+        - sideband_link_one_link_request_open
+        - sideband_timeout_logged
+        - stall_does_not_end_training
+        - stall_restarts_time
+        - stall_time_extended
+    - name: stall_ignored
+      caught_by: stall_restarts_time
+      may_also_break:
+        - exit_timeout
+        - sideband_timeout_logged
+        - stall_does_not_end_training
+        - stall_leaves_req_pending
+        - stall_time_extended
+    - name: answer_info_ignored
+      caught_by: stall_time_extended
+      may_also_break:
+        - exit_timeout
+        - fatal_packet_has_reason
+        - sideband_link_one_link_request_open
+        - sideband_timeout_logged
+        - stall_does_not_end_training
+        - stall_restarts_time
+        - state_needs_valid_resp
+  injected_fault_test:
+    - name: runtime_test_ended_twice
+      caught_by: repair_completed
+      may_also_break:
+        - link_width_summary
+        - repair_as_requested
+    - name: injection_ignored
+      caught_by: stuck_lane_as_requested
+    - name: injected_without_start
+      caught_by:
+        - repair_as_requested
+        - pattern_as_specified
+      may_also_break:
+        - link_rate
+        - link_width_summary
+        - patterns_seen_summary
+    - name: injected_in_other_module
+      caught_by: repair_as_requested
+      may_also_break:
+        - lane_code_matches_repair
+        - link_width_summary
+    - name: injected_lane_wrong
+      caught_by: stuck_lane_as_requested
+      may_also_break:
+        - pattern_as_specified
+    - name: given_up_with_lanes_left
+      caught_by: failure_has_reason
+      may_also_break:
+        - link_width_summary
+        - repair_as_requested
+        - training_succeeds
+    - name: given_up_with_speed_left
+      caught_by: failure_has_reason
+      may_also_break:
+        - rates_tested
+  linkinit_timeout_test:
+    - name: active_request_cut
+      caught_by: failure_not_shown_on_rdi
+    - name: failed_linkinit_told
+      caught_by: failure_not_shown_on_rdi
+  late_request_test:
+    - name: answer_in_linkerror
+      caught_by: no_resp_after_link_error
+      may_also_break:
+        - rdi_message_link_error_ends_answers
+        - sideband_link_response_has_request
+  broken_end_test:
+    - name: parity_not_checked
+      caught_by: corrupted_message_gets_no_resp
+      may_also_break:
+        - clock_driven
+        - corrupted_message_reported_on_rdi
+        - data_driven
+        - end_answered
+        - failure_has_reason
+        - parity_error_logged
+        - state_ends_by_handshake
+        - track_driven
+        - track_enabled
+        - valid_driven
+    - name: broken_end_hidden
+      caught_by:
+        - rdi_layer_link_error_min_residency
+        - corrupted_message_ends_link
+      may_also_break:
+        - active_req_sent
+        - failure_escalated
+        - invalid_route_ends_link
+        - link_error_lasts
+        - rdi_layer_link_error_held_while_requested
+        - rdi_layer_train_error_held_until_reset
+        - reset_residency
+    - name: good_end_lost
+      caught_by: end_answered
+      may_also_break:
+        - fatal_packet_has_reason
+        - forwarded_packet_arrives
+        - invalid_route_reported_on_rdi
+    - name: lost_ahead_of_break
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+    - name: lost_behind_wrong_data
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+    - name: first_of_next_link_lost
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+  undefined_route_test:
+    - name: route_not_checked
+      caught_by:
+        - invalid_route_gets_no_resp
+        - invalid_start_pattern_ignored
+      may_also_break:
+        - invalid_route_ends_link
+        - invalid_route_is_fatal
+        - invalid_route_reported_on_rdi
+    - name: state_request_for_nobody
+      caught_by: invalid_route_gets_no_resp
+      may_also_break:
+        - invalid_route_ends_link
+        - invalid_route_is_fatal
+        - invalid_route_reported_on_rdi
+        - sideband_link_response_has_request
+    - name: linkerror_for_nobody
+      caught_by: invalid_route_gets_no_resp
+      may_also_break:
+        - invalid_route_is_fatal
+        - invalid_route_reported_on_rdi
+        - link_error_answered
+        - remote_end_logged
+        - sideband_link_response_has_request
+    - name: route_forwarded
+      caught_by: invalid_route_not_forwarded
+      may_also_break:
+        - forwarded_packet_unchanged
+        - local_route_defined
+    - name: route_hidden
+      caught_by: invalid_route_reported_on_rdi
+    - name: adapter_route_hidden
+      caught_by: invalid_route_reported_on_rdi
+    - name: fatal_packet_hidden
+      caught_by: invalid_route_is_fatal
+      may_also_break:
+        - failure_has_reason
+        - invalid_route_logged
+    - name: fatal_without_reason
+      caught_by: fatal_packet_has_reason
+    - name: fatal_for_adapter_route
+      caught_by: fatal_packet_has_reason
+    - name: parity_shown_for_route
+      caught_by: parity_error_has_reason
+    - name: adapter_route_ends_link
+      caught_by:
+        - failure_has_reason
+        - invalid_route_has_no_effect
+      may_also_break:
+        - receive_drop_matches_linkerror
+    - name: fatal_packet_hidden
+      caught_by: invalid_route_logged
+      may_also_break:
+        - failure_has_reason
+        - invalid_route_is_fatal
+    - name: end_of_sbinit_from_nobody
+      caught_by: invalid_route_has_no_effect
+    - name: bad_route_dropped
+      caught_by: invalid_route_ends_link
+      may_also_break:
+        - fatal_packet_has_reason
+        - invalid_route_is_fatal
+        - invalid_route_reported_on_rdi
+        - iterations_after_pattern
+        - start_pattern_stops
+  undefined_value_test:
+    - name: fatal_without_reason
+      caught_by: fatal_packet_has_reason
+    - name: good_message_logged
+      caught_by: fatal_packet_has_reason
+    - name: second_stray_logged
+      caught_by: fatal_packet_has_reason
+    - name: parity_told_behind_sbinit
+      caught_by: parity_error_has_reason
+    - name: undefined_taken
+      caught_by: undefined_value_shows
+      may_also_break:
+        - clock_driven
+        - corrupted_message_gets_no_resp
+        - data_driven
+        - done_answered_once
+        - injected_fault_detected
+        - lanes_released
+        - track_enabled
+        - valid_driven
+    - name: width_code_taken
+      caught_by:
+        - corrupted_message_gets_no_resp
+        - ends_without_delay
+      may_also_break:
+        - injected_fault_detected
+        - receiver_on_in_time
+  second_test_test:
+    - name: good_message_logged
+      caught_by: fatal_packet_has_reason
+    - name: second_test_hangs
+      caught_by: training_ends_in_time
+  cut_training_test:
+    - name: old_test_counts
+      caught_by: result_matches_lanes
+      may_also_break:
+        - sideband_packet_control_parity
+        - sideband_packet_reserved_fields_zero
+        - training_succeeds
+  pattern_in_linkerror_test:
+    - name: linkerror_short
+      caught_by: rdi_layer_link_error_min_residency
+      may_also_break:
+        - linkerror_held
+    - name: linkerror_ends_on_call
+      caught_by: linkerror_held
+      may_also_break:
+        - active_req_sent
+        - failure_escalated
+        - rdi_layer_link_error_min_residency
+    - name: pattern_is_an_error
+      caught_by: fatal_packet_has_reason
+      may_also_break:
+        - parity_error_has_reason
+  reset_in_flow_test:
+    - name: active_before_remote_agrees
+      caught_by: rdi_message_active_after_handshake
+      may_also_break:
+        - receive_drop_matches_linkerror
+    - name: active_before_own_answer
+      caught_by: rdi_message_active_after_handshake
+      may_also_break:
+        - receive_drop_matches_linkerror
+    - name: end_request_lost_after_reset
+      caught_by: state_ends_by_handshake
+  speed_exit_fault_test:
+    - name: answer_lost_untold
+      caught_by: fatal_packet_has_reason
+  timer_change_test:
+    - name: timers_keep_first_value
+      caught_by:
+        - state_timeout_expired
+        - end_req_without_resp
+        - exit_timeout
+      may_also_break:
+        - failure_has_reason
+        - rdi_layer_link_error_min_residency
+        - reset_residency
+        - sideband_link_one_link_request_open
+        - sideband_timeout_logged
+        - time_remaining
+        - timeout_after_full_time
+        - timeout_is_the_reason
+    - name: timers_swapped
+      caught_by:
+        - state_timeout_expired
+        - end_req_without_resp
+        - exit_timeout
+      may_also_break:
+        - failure_has_reason
+        - time_remaining
+        - timeout_after_full_time
+        - timeout_ends_training
+        - timeout_is_the_reason
+    - name: time_left_stuck
+      caught_by: time_remaining
+    - name: timers_narrow
+      caught_by:
+        - state_timeout_expired
+        - end_req_without_resp
+        - exit_timeout
+      may_also_break:
+        - failure_has_reason
+        - rdi_layer_link_error_min_residency
+        - reset_residency
+        - sideband_link_one_link_request_open
+        - sideband_timeout_logged
+        - time_remaining
+        - timeout_after_full_time
+        - timeout_is_the_reason
+  ready_in_linkerror_test:
+    - name: ready_in_reset
+      caught_by: rdi_layer_ready_only_in_active
+  start_together_test:
+    - name: first_request_ignored
+      caught_by: req_starts_training
+      may_also_break:
+        - trigger_starts_training
+    - name: withdrawn_request_kept
+      caught_by: reset_until_requested
+      may_also_break:
+        - req_starts_training
+        - trigger_starts_training
+  late_test_message_test:
+    - name: late_success_hidden_from_tuner
+      caught_by: tuner_sees_result
+  given_up_start_test:
+    - name: width_kept_into_start
+      caught_by: first_width_reported
+  lost_repair_test:
+    - name: width_choice_lost
+      caught_by: width_held_until_end
+    - name: end_asked_without_width
+      caught_by: repair_ends_with_width
+      may_also_break:
+        - repair_ends_behind_answer
+  early_repair_test:
+    - name: repair_code_wrong
+      caught_by: lane_code_matches_test
+      may_also_break:
+        - active_lanes_match_width
+        - data_driven
+        - pattern_as_specified
+    - name: repair_ends_in_training
+      caught_by: repair_waits_for_remote
+      may_also_break:
+        - link_rate
+        - repair_as_requested
+  remote_error_log_test:
+    - name: call_left_out
+      caught_by: start_pattern_before_done
+    - name: error_log_ignored
+      caught_by: link_error_lasts
+    - name: error_log_stuck
+      caught_by: software_ends_link_error
+  valid_edge_test:
+    - name: valid_errors_hidden
+      caught_by: result_matches_lanes
+  valid_end_test:
+    - name: high_behind_end_counts
+      caught_by: result_matches_lanes
+  pattern_end_test:
+    - name: high_behind_end_counts
+      caught_by: result_matches_lanes
+      may_also_break:
+        - link_rate
+    - name: lost_end_forgiven
+      caught_by: result_matches_lanes
+  early_phy_end_test:
+    - name: lost_end_forgiven
+      caught_by: result_matches_lanes
+  noisy_start_test:
+    - name: end_in_phy_passes
+      caught_by: result_matches_lanes
+    - name: noisy_start_passes
+      caught_by: result_matches_lanes
+    - name: start_splits_errors
+      caught_by: result_matches_lanes
+    - name: idle_word_forgiven
+      caught_by: result_matches_lanes
+    - name: old_start_spares_lane
+      caught_by: result_matches_lanes
+    - name: lone_start_lost
+      caught_by: result_matches_lanes
+    - name: crowd_not_seen
+      caught_by: result_matches_lanes
+    - name: errors_behind_start_lost
+      caught_by: result_matches_lanes
+    - name: sum_without_valid
+      caught_by: result_matches_lanes
+    - name: noisy_lanes_good
+      caught_by: result_matches_lanes
+    - name: noisy_lanes_bad
+      caught_by: result_matches_lanes
+  early_results_test:
+    - name: early_result_fails
+      caught_by: result_matches_lanes
+    - name: cut_word_fails
+      caught_by: result_matches_lanes
+  cut_count_test:
+    - name: last_frame_uncompared
+      caught_by: result_matches_lanes
+    - name: cut_frame_left_open
+      caught_by: pattern_as_specified
+      may_also_break:
+        - clock_gated
+    - name: cut_frame_ends_high
+      caught_by: pattern_as_specified
+      may_also_break:
+        - clock_postamble
+  lone_burst_test:
+    - name: last_frame_uncompared
+      caught_by: result_matches_lanes
+  last_error_test:
+    - name: last_frame_uncompared
+      caught_by: result_matches_lanes
+  noisy_all_out_test:
+    - name: noisy_start_passes
+      caught_by: result_matches_lanes
+  too_many_words_test:
+    - name: eight_words_borne
+      caught_by: result_matches_lanes
+    - name: one_word_too_many_borne
+      caught_by: result_matches_lanes
+    - name: more_words_borne
+      caught_by: result_matches_lanes
+  word_count_test:
+    - name: kept_count_stuck
+      caught_by: result_matches_lanes
+  words_held_test:
+    - name: kept_words_ignored
+      caught_by: result_matches_lanes
+      may_also_break:
+        - link_rate
+        - training_succeeds
+    - name: three_words_borne
+      caught_by: result_matches_lanes
+  own_valid_cut_test:
+    - name: cut_frame_left_open
+      caught_by: pattern_as_specified
+      may_also_break:
+        - clock_gated
+  noisy_early_test:
+    - name: errors_behind_start_lost
+      caught_by: result_matches_lanes
+    - name: sum_without_valid
+      caught_by: result_matches_lanes
+    - name: early_result_passes
+      caught_by: result_matches_lanes
+  pattern_ahead_test:
+    - name: noisy_start_passes
+      caught_by: result_matches_lanes
+  nearly_through_test:
+    - name: errors_so_far_lost
+      caught_by: result_matches_lanes
+  overtaken_active_test:
+    - name: down_shown_as_linkerror
+      caught_by: active_req_superseded
+      may_also_break:
+        - rdi_layer_link_error_min_residency
+    - name: retrain_ahead_of_down
+      caught_by: active_req_superseded
+      may_also_break:
+        - rdi_layer_transition_legal
+    - name: other_exit_first
+      caught_by: active_req_superseded
+      may_also_break:
+        - rdi_layer_transition_legal
+        - stale_req_discarded
+  lane_id_detection_test:
+    - name: order_hidden
+      caught_by: result_matches_lanes
+    - name: order_found_late
+      caught_by: detected_in_time
+      may_also_break:
+        - result_matches_lanes
+  target_width_test:
+    - name: target_width_ignored
+      caught_by: lane_code_matches_test
+      may_also_break:
+        - link_width_summary
+        - status_matches_link
+  early_width_test:
+    - name: lane_code_wrong
+      caught_by: lane_code_matches_test
+      may_also_break:
+        - fatal_packet_has_reason
+        - pattern_as_specified
+        - training_succeeds
+  own_loss_test:
+    - name: clock_result_ignored
+      caught_by: failed_result_ends
+    - name: valid_result_ignored
+      caught_by: failed_result_ends
+      may_also_break:
+        - lane_code_matches_test
+  own_valid_rate_test:
+    - name: link_valid_ignored
+      caught_by: link_rate
+  paused_burst_test:
+    - name: stray_request_at_reader
+      caught_by: data_from_remote
+  crowded_refusal_test:
+    - name: training_words_unheld
+      caught_by: refusal_at_remote_in_time
+      may_also_break:
+        - rdi_message_pm_refusal_in_time
+  down_at_end_test:
+    - name: linkinit_while_down
+      caught_by: no_linkinit_while_down
+      may_also_break:
+        - training_ends_with_rdi_link_error
+  unanswered_retrain_test:
+    - name: wait_counted_from_queue
+      caught_by: exit_timeout
+      may_also_break:
+        - sideband_timeout_logged
+    - name: exit_timeout_never
+      caught_by: unanswered_retrain
+      may_also_break:
+        - exit_timeout
+  timers_off_test:
+    - name: long_wait_shown_as_timeout
+      caught_by: wait_without_limit
+    - name: no_limit_is_short
+      caught_by:
+        - wait_without_limit
+        - training_succeeds
+        - failure_has_reason
+      may_also_break:
+        - exit_timeout
+        - fatal_packet_has_reason
+        - message_is_received
+        - recalibration_as_requested
+        - sideband_link_one_link_request_open
+        - sideband_link_response_has_request
+        - sideband_timeout_logged
+  own_width_lost_test:
+    - name: no_width_hidden
+      caught_by:
+        - local_width_loss_requested
+        - local_width_loss_ends_training
+      may_also_break:
+        - data_driven
+        - failure_has_reason
+        - lane_code_matches_test
+    - name: word_without_width
+      caught_by: no_word_without_width
+      may_also_break:
+        - clock_runs_in_burst
+        - data_driven
+    - name: trains_without_width
+      caught_by: local_width_loss_ends_training
+      may_also_break:
+        - data_driven
+        - no_word_without_width
+    # Wrapper delays the design's sideband, so the Lanes are off before the
+    # design sends its code 000b
+    - name: end_asked_without_width
+      caught_by: repair_ends_with_width
+      may_also_break:
+        - data_driven
+    - name: tested_lanes_forgotten
+      caught_by: lane_code_matches_repair
+      may_also_break:
+        - data_driven
+  remote_gives_up_test:
+    - name: end_answer_lost
+      caught_by:
+        - end_answered
+        - remote_end_taken
+  busy_recalibration_test:
+    - name: track_pattern_lost
+      caught_by: track_sent
+      may_also_break:
+        - track_during_accesses
+        - track_in_phase
+        - track_runs
+  unknown_opcode_test:
+    - name: opcode_dropped
+      caught_by:
+        - corrupted_message_reported_on_rdi
+        - ends_without_delay
+      may_also_break:
+        - fatal_packet_has_reason
+        - forwarded_packet_unchanged
+        - header_parity_error_ends_link
+        - injected_fault_detected
+        - invalid_route_logged
+        - parity_error_logged
+        - sideband_packet_destination_legal
+  repeated_request_test:
+    - name: active_waits_for_last
+      caught_by: active_with_first_resp
+  odd_request_test:
+    - name: fabric_header_is_bad
+      caught_by: undefined_req_forwarded
+      may_also_break:
+        - fatal_packet_has_reason
+        - forwarded_packet_arrives
+        - packet_after_undefined_one
+        - parity_error_has_reason
+        - training_succeeds
+    - name: reserved_route_lost
+      caught_by: forwarded_packet_arrives
+      may_also_break:
+        - forwarded_in_order
+        - undefined_req_forwarded
+  down_in_linkinit_test:
+    - name: down_lost_in_reset
+      caught_by: link_down_request_in_linkinit_followed
+      may_also_break:
+        - active_req_superseded
+    - name: down_shown_as_linkerror
+      caught_by: link_down_request_in_linkinit_followed
+      may_also_break:
+        - active_req_superseded
+        - rdi_layer_link_error_min_residency
+        - reset_residency
+  answered_active_test:
+    - name: down_shown_as_active
+      caught_by: active_req_superseded
+      may_also_break:
+        - failure_escalated
+        - rdi_layer_transition_legal
+        - rdi_message_active_after_handshake
+    - name: down_shown_as_reset
+      caught_by: active_req_superseded
+      may_also_break:
+        - failure_escalated
+        - rdi_waits_for_reset
+    - name: down_shown_as_linkerror
+      caught_by: active_req_superseded
+      may_also_break:
+        - rdi_layer_link_error_min_residency
+  crossed_active_test:
+    - name: retrain_behind_crossing
+      caught_by: active_req_superseded
+      may_also_break:
+        - rdi_layer_stall_ends_between_state_changes
+        - rdi_layer_stall_request_from_active
+        - rdi_message_state_change_announced
+        - receive_drop_matches_linkerror
+    - name: active_crosses_down
+      caught_by: rdi_layer_stall_before_active_exit
+      may_also_break:
+        - receive_drop_matches_linkerror
+  late_done_test:
+    - name: done_of_leaver_ignored
+      caught_by: done_is_answered
+      may_also_break:
+        - end_req_without_resp
+        - no_handshake_from_sbinit
+  done_copy_test:
+    - name: done_copy_answered
+      caught_by: repeated_done_req_gets_no_resp
+      may_also_break:
+        - done_answered_once
+        - training_succeeds
+    - name: done_copy_ends_link
+      caught_by: failure_has_reason
+      may_also_break:
+        - training_succeeds
+    - name: done_copy_sets_parity
+      caught_by: repeated_done_req_logged_once
+      may_also_break:
+        - parity_error_has_reason
+  valid_start_test:
+    - name: start_kept
+      caught_by: result_matches_lanes
+    - name: first_burst_guessed
+      caught_by: result_matches_lanes
+    - name: valid_burst_forgiven
+      caught_by: result_matches_lanes
+    - name: valid_later_words_forgiven
+      caught_by: result_matches_lanes
+    - name: valid_first_word_forgiven
+      caught_by: result_matches_lanes
+    - name: valid_burst_lost
+      caught_by: result_matches_lanes
+  valid_gap_test:
+    - name: valid_end_forgiven
+      caught_by: result_matches_lanes
+  down_in_retrain_test:
+    - name: down_lost_in_retrain
+      caught_by: link_down_request_in_retrain_followed
+  all_lanes_detection_test:
+    - name: order_found_late
+      caught_by: detected_in_time
+      may_also_break:
+        - result_matches_lanes
+  undefined_recalibration_test:
+    - name: undefined_taken
+      caught_by: undefined_value_shows
+      may_also_break:
+        - recalibration_end_logged
+        - recalibration_ends
+        - recalibration_outcome
+    - name: recalibration_end_unlogged
+      caught_by: recalibration_end_logged
+  stray_wish_test:
+    - name: stray_answered_twice
+      caught_by: one_resp_per_req
+      may_also_break:
+        - sideband_link_gap_length
+    - name: stray_compensated
+      caught_by: unexpected_req_refused
+    - name: undue_ends_link
+      caught_by: failure_has_reason
+      may_also_break:
+        - failure_escalated
+    - name: undue_reported_twice
+      caught_by: fatal_packet_has_reason
+  old_training_test:
+    - name: end_lost_behind_sbinit
+      caught_by: training_ends_with_rdi_link_error
+      may_also_break:
+        - time_remaining
+        - timeout_after_full_time
+    - name: down_over_in_trainerror
+      caught_by: rdi_waits_for_reset
+      may_also_break:
+        - trigger_starts_training
+    - name: request_lost_in_trainerror
+      caught_by:
+        - trigger_starts_training
+        - active_req_sent
+    - name: message_in_reset
+      caught_by: packet_ends_before_reset
+      may_also_break:
+        - no_new_message_at_end
+        - sideband_packet_message_info_legal
+        - trainerror_stops_training
+    - name: reset_short
+      caught_by: reset_residency
+      may_also_break:
+        - sideband_link_completion_has_request
+        - time_remaining
+    - name: reset_cuts_packet
+      caught_by: packet_ends_before_reset
+  start_edge_test:
+    - name: held_start_lost
+      caught_by: trigger_starts_training
+  failed_start_test:
+    - name: used_start_restarts
+      caught_by: trains_on_trigger
+  old_trigger_test:
+    - name: old_start_counts
+      caught_by: trains_on_trigger
+      may_also_break:
+        - stale_trigger_discarded
+  odd_pattern_test:
+    - name: start_on_one_pattern
+      caught_by: trains_on_trigger
+    - name: start_over_packet
+      caught_by: trains_on_trigger
+    - name: start_on_old_pattern
+      caught_by: trains_on_trigger
+  undue_request_test:
+    - name: undue_answered
+      caught_by: unexpected_req_gets_no_resp
+      may_also_break:
+        - clock_runs_in_calibration
+        - corrupted_message_gets_no_resp
+        - done_is_answered
+        - sideband_link_gap_length
+        - sideband_packet_message_info_legal
+        - track_runs_in_calibration
+  early_done_data_test:
+    - name: odd_data_taken
+      caught_by: data_not_taken_as_message
+      may_also_break:
+        - done_answered_once
+        - done_is_answered
+        - fatal_packet_has_reason
+        - req_after_resp
+        - sideband_link_response_has_request
+    - name: data_of_nobody_taken
+      caught_by: data_not_taken_as_message
+      may_also_break:
+        - done_answered_once
+        - done_is_answered
+        - fatal_packet_has_reason
+        - req_after_resp
+        - sideband_link_response_has_request
+    - name: true_answer_reported
+      caught_by: fatal_packet_has_reason
+      may_also_break:
+        - parity_error_has_reason
+    - name: true_answer_not_taken
+      caught_by: fatal_packet_has_reason
+      may_also_break:
+        - parity_error_has_reason
+        - state_ends_by_handshake
+    - name: true_request_ignored
+      caught_by: done_is_answered
+      may_also_break:
+        - no_handshake_from_sbinit
+        - sideband_link_word_length
+    - name: mbinit_asked_in_sbinit
+      caught_by: req_after_resp
+      may_also_break:
+        - done_is_answered
+        - end_req_without_resp
+        - state_transition_legal
+    - name: done_answered_in_mbinit
+      caught_by: done_answered_once
+      may_also_break:
+        - done_is_answered
+        - sideband_link_response_has_request
+  late_completion_test:
+    - name: completion_lost_in_end
+      caught_by: forwarded_packet_arrives
+  late_width_test:
+    - name: end_asked_before_answer
+      caught_by: repair_ends_behind_answer
+  chained_repair_test:
+    - name: width_choice_stuck
+      caught_by: width_choice
+      may_also_break:
+        - first_width_reported
+    - name: bad_half_kept
+      caught_by: lane_code_matches_repair
+    - name: tested_lanes_forgotten
+      caught_by: lane_code_matches_repair
+
+controls:
+  every_rate_test:
+    - name: sideband_delay_only
+  framing_error_test:
+    - name: sideband_delay_only
+  link_up_test:
+    - name: sideband_delay_only
+  message_fault_test:
+    - name: sideband_delay_only
+      may_also_break:
+        - end_req_without_resp
+  random_retrain_test:
+    - name: sideband_delay_only
+  recalibration_test:
+    - name: sideband_delay_only
+      may_also_break:
+        - track_after_resp
+  remote_exit_test:
+    - name: sideband_delay_only
+  late_request_test:
+    - name: sideband_delay_only
+      may_also_break:
+        - end_req_without_resp
+  even_idle_test:
+    - name: sideband_delay_only
+  lone_pattern_test:
+    - name: sideband_delay_only
+  width_test:
+    - name: sideband_delay_only
+  own_width_lost_test:
+    - name: sideband_delay_only
+      may_also_break:
+        - data_driven
+  software_tuning_test:
+    - name: sideband_delay_only
+  comparison_mode_test:
+    - name: sideband_delay_only
+  reset_in_flow_test:
+    - name: sideband_delay_only
+  paused_burst_test:
+    - name: stray_request_at_gate
+      has_to_act: true
+  busy_refusal_test:
+    - name: sideband_delay_only
+      may_also_break:
+        - track_after_resp
+  stray_wish_test:
+    - name: undue_wish_answered
+
+rules_not_triggered:
+  - reason: LogicalPhy has no pins for errors, checked in the Adapter
+      testbenches and tb_selftest_rdi
+    rules:
+      - rdi_layer_clock_before_error_report
+  - reason: LogicalPhy has no pins for Retimer credits, checked in tb_selftest_rdi
+    rules:
+      - rdi_layer_no_retimer_credit
+  - reason: a rule of this design's RDI controller, checked in rdi_controller
+    rules:
+      - rdi_layer_no_stall_in_link_error
+  - reason: the logical PHY refuses L1 and L2, so RDI never enters them, checked in tb_selftest_rdi
+    rules:
+      - rdi_layer_pm_requested
+  - reason: this is the link, checked in tb_selftest_fdi
+    rules:
+      - sideband_packet_allowed_on_fdi
+  - reason: the general limit is off, checked in tb_selftest_sideband.
+      done_is_answered, end_answered,
+      link_error_answered, remote_exit_answered, retrain_answered, refusal_at_remote_in_time,
+      adjustment_answered and calibration_answered judge the time here, and training_succeeds
+      for the answers of a training
+    rules:
+      - sideband_link_response_in_time
