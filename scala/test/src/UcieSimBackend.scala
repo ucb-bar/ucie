@@ -1,7 +1,7 @@
 /*
   Description:
     Simulator backend selector for all ChiselSim tests, applied invisibly via
-    the per-package `package object`s defined at the bottom of this file, so
+    the `package object` of `phy` at the bottom of this file, so
     test classes need no modification.
 
       ./mill test                              -> Verilator (default, fast)
@@ -91,22 +91,6 @@ object UcieSimBackend {
   val timedPeriod: Int = 1000000
 }
 
-package object d2dadapter {
-  implicit def ucieSimulator: HasSimulator = UcieSimBackend.fromEnv
-}
-
-package object logphy {
-  implicit def ucieSimulator: HasSimulator = UcieSimBackend.fromEnv
-}
-
 package object phy {
-  implicit def ucieSimulator: HasSimulator = UcieSimBackend.fromEnv
-}
-
-package object sideband {
-  implicit def ucieSimulator: HasSimulator = UcieSimBackend.fromEnv
-}
-
-package object utils {
   implicit def ucieSimulator: HasSimulator = UcieSimBackend.fromEnv
 }

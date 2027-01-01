@@ -1,84 +1,74 @@
-### Linux ###
-*~
+# Mill, and the results of the verification
+out/
 
-# temporary files which can be created if a process still has a handle open of a deleted file
-.fuse_hidden*
+# Simulations of the Scala tests
+/scala/build/
 
-# KDE directory preferences
-.directory
+# Generated Verilog
+chippy/
+generatedVerilog/
 
-# Linux trash folder which might appear on any partition or disk
-.Trash-*
+# Scala, JVM and editors
+*.class
+/scala/**/*.log
+hs_err_pid*
+.bloop/
+.bsp/
+.metals/
+.scala-build/
+.vscode/
 
-# .nfs files are created when an open file is removed but is still being accessed
-.nfs*
-
-### macOS ###
-# General
-.DS_Store
-.AppleDouble
-.LSOverride
-
-# Icon must end with two \r
-Icon
-
-
-# Thumbnails
-._*
-
-# Files that might appear in the root of a volume
-.DocumentRevisions-V100
-.fseventsd
-.Spotlight-V100
-.TemporaryItems
-.Trashes
-.VolumeIcon.icns
-.com.apple.timemachine.donotpresent
-
-# Directories potentially created on remote AFP share
-.AppleDB
-.AppleDesktop
-Network Trash Folder
-Temporary Items
-.apdisk
-
-### macOS Patch ###
-# iCloud generated files
-*.icloud
-
-### Windows ###
-# Windows thumbnail cache files
-Thumbs.db
-Thumbs.db:encryptable
-ehthumbs.db
-ehthumbs_vista.db
-
-# Dump file
-*.stackdump
-
-# Folder config file
-[Dd]esktop.ini
-
-# Recycle Bin used on file shares
-$RECYCLE.BIN/
-
-# Windows Installer files
-*.cab
-*.msi
-*.msix
-*.msm
-*.msp
-
-# Windows shortcuts
-*.lnk
-
+# Rust
+/rs/build/
+/rs/debug/
 target/
+Cargo.lock
+*.rs.bk
+*.pdb
+
+# Python
+__pycache__/
+
+# VCS and Xcelium
+.fsm.sch.verilog.xml
 xrun.history
 xrun.log
 
-out/
-.metals/
-.vscode/
+# Spectre
+.ahdl*
+*.ahdlSimDB/
+.cadence/
+*.dsn
+*.err
+*.init
+*.psf/
+*.raw
+*.raw+
+.spectre*
+*.wdb
+/verilog/**/*.log
+/verilog/**/*.log.*
 
-chippy/
-generatedVerilog/
+# Backups and network file systems
+*~
+*.bak
+.fuse_hidden*
+.nfs*
+
+# Linux
+.directory
+.Trash-*
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Windows
+Thumbs.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.lnk
