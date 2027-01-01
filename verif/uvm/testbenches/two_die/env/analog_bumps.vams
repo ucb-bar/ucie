@@ -1,0 +1,28 @@
+// The bumps of the analog PHY towards the testbench's channel, which is digital.
+// The simulator's own converters would read a driver of a lower supply against
+// the core supply and miss every level. These load the driver as the partner's
+// termination does and give the receiver the swing that is left then.
+`include "constants.vams"
+`include "disciplines.vams"
+
+module tx_bump_level (bump, level);
+  input  bump;
+  output level;
+  electrical bump;
+  reg level;
+
+  analog I(bump) <+ V(bump) / `RX_R_IN;
+
+  initial level = 1'b0;
+  always @(cross(V(bump) - `RX_V_HIGH / 2, +1)) level = 1'b1;
+  always @(cross(V(bump) - `RX_V_HIGH / 2, -1)) level = 1'b0;
+endmodule
+
+module rx_bump_level (level, bump);
+  input  level;
+  output bump;
+  electrical bump;
+
+  // An unknown level counts as low
+  analog V(bump) <+ transition(level === 1'b1 ? `RX_V_HIGH : 0.0, 0, 20p);
+endmodule

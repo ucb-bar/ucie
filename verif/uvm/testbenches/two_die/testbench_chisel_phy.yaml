@@ -1,0 +1,773 @@
+# Rows of two dies that train each other with the behavioral PHY.
+# running_tests.md describes the commands and adding_tests.md the keys.
+
+design: two_die
+prepare: scripts/prepare.py
+
+# Longest rows contain several time limits of 8 ms
+time_limit_hours: 16
+default_seeds: 1
+faults_are_marked: true
+
+# Warnings of the clock tile's models. Each is allowed only in the tests listed
+# here and only while the log has the matching window of warning_window.sv open
+expected_warnings:
+  - text: "main_clk_sel_core: /2 or /4 selected from a"
+    during: tx_clock_gate_shut
+    reason: >-
+      the main clock changes from 16 to 8 GHz with its divider, and the model
+      still counts one edge of the fast clock
+    # Whether the model counts that edge depends on the phase of the two clocks,
+    # which the seed changes
+    may_stay_away: true
+    tests:
+      - chisel_32g_down
+      - chisel_32g_lanes
+      - chisel_32g_lanes_late
+      - chisel_32g_lanes_retrain
+      - chisel_32g_late_error
+      - chisel_32g_parity
+      - chisel_32g_repair
+
+# Two models of the clock tile compute a delay from a value that isn't defined
+# yet at time 0. They belong to the PHY
+run_options:
+  xcelium: "-nowarn TRNEGDEL"
+
+rules_not_triggered:
+  - reason: >-
+      only checked if a job or a step is still on at the limit of an abort,
+      abort_job checks each abort
+    rules:
+      - abort_busy
+      - abort_stays
+  - reason: >-
+      only checked if a die owes an answer of 8 ms at a reset,
+      sbinit_rounds_found checks each training
+    rules:
+      - answer_owed_at_end
+  - reason: >-
+      only checked if the clock runs on after a burst, clk_postamble checks
+      each burst
+    rules:
+      - clk_postamble_long
+  - reason: >-
+      only checked if FDI or RDI is in a state that is not allowed,
+      destination_error checks each such message
+    rules:
+      - destination_followed
+  - reason: >-
+      only checked if FDI or RDI is in a state that is not allowed,
+      parity_status checks each such packet
+    rules:
+      - packet_with_parity_error_ignored
+  - reason: >-
+      only checked if RDI leaves a state that FDI has not shown, down_states
+      checks each way down
+    rules:
+      - down_not_shown
+  - reason: >-
+      only checked if FDI leaves LinkError ahead of RDI, down_order checks each
+      way out of LinkError
+    rules:
+      - error_left_early
+  - reason: >-
+      only checked if the trigger is still set at the limit,
+      mailbox_access_succeeds checks each access
+    rules:
+      - mailbox_stuck
+  - reason: >-
+      only checked if a request has no answer, overrun_error checks each burst
+      of requests
+    rules:
+      - overrun_silent
+  - reason: >-
+      only checked if a request has no answer, pm_answer_time checks each
+      request
+    rules:
+      - pm_answer_at_end
+      - pm_answer_next
+  - reason: >-
+      only checked if a request has no answer, rdi_pm_answer_time checks each
+      request
+    rules:
+      - rdi_pm_answer_at_end
+  - reason: >-
+      only checked if a good word follows pl_error, rdi_error_state checks each
+      pl_error
+    rules:
+      - rdi_error_data
+  - reason: >-
+      only checked if data is high without a clock, the monitor of the sideband
+      checks each idle time
+    rules:
+      - sb_rest_level
+  - reason: >-
+      only checked if a pattern falls into the last low time, alone_moves
+      checks it at the pins
+    rules:
+      - sbinit_times_last
+  - reason: >-
+      only checked if a pattern has another rate or a switched clock,
+      sbinit_rounds_found checks each training
+    rules:
+      - slowest_rate
+      - switch_held
+  - reason: >-
+      only checked if a Lane or the clock has the wrong level, table_let_go
+      checks each state
+    rules:
+      - table_clock
+      - table_not_low
+      - table_valid_on
+  - reason: >-
+      only checked if Track is missing at the end of its step, track_level
+      checks each recalibration
+    rules:
+      - track_missing
+  - reason: >-
+      only checked if a die requests Active twice, waiting_remote_timeout
+      checks each try
+    rules:
+      - waiting_remote_again
+  - reason: only checked in a run whose injected fault was missed
+    rules:
+      - not_caught
+  - reason: checked in two_die, whose rows cover the controller with an ideal PHY
+    rules:
+      - abort_job
+      - abort_result
+      - access_answered_before_active
+      - active_timeout_bit
+      - active_timeout_early
+      - active_timeout_none
+      - active_timeout_time
+      - alone_finds
+      - alone_moves
+      - alone_start
+      - alone_stretches
+      - alone_timeout
+      - answer_owed_late
+      - asked_early_answer
+      - asked_early_remote
+      - asked_early_state
+      - asked_early_stays
+      - asked_early_training
+      - busy_words
+      - bw_changed_kept
+      - bw_changed_lost
+      - bw_changed_told
+      - capability_word
+      - dead_adapter_bit
+      - dead_adapter_time
+      - destination_error
+      - disable_behind_early
+      - disable_behind_passed
+      - disable_behind_sent
+      - disable_behind_timeout
+      - disable_sent_after_late_answer
+      - disable_sweep_answer
+      - disable_sweep_passed
+      - down_order
+      - down_states
+      - down_status
+      - down_stuck
+      - down_traffic_held
+      - down_traffic_lost
+      - drop_without_error
+      - early_entry
+      - early_leaves_error
+      - early_no_pattern
+      - early_not_quiet
+      - error_access_answer
+      - error_access_cut
+      - error_access_stuck
+      - error_access_timeout
+      - error_held_shows
+      - error_message
+      - error_threshold
+      - error_twice
+      - error_twice_leaves
+      - event_bw_changed
+      - event_changed
+      - event_interrupt
+      - event_link_status
+      - exchange_retrain_bit
+      - exchange_retrain_time
+      - exchange_stalled
+      - exchange_timeout
+      - extra_cycle_cost
+      - extra_cycle_harmless_on_running_clock
+      - extra_cycle_loss_reported
+      - failure_not_told
+      - fdi_waits_for_remote_answer
+      - frame_loss
+      - frame_no_error
+      - frame_no_request
+      - frame_not_on_fdi
+      - frame_word_kept
+      - frame_wrong_die
+      - held_die_trains
+      - held_reset
+      - init_errors_lanes
+      - init_errors_step
+      - init_errors_width
+      - invalid_exchange_logged
+      - lane_map_kept
+      - late_request_lost
+      - late_start_bit
+      - late_start_trains_once
+      - left_valid_data
+      - left_valid_result
+      - link_error_missing
+      - link_error_unasked
+      - link_in_vain
+      - link_status_changed_after_loss
+      - link_test_busy_value
+      - link_test_kept
+      - link_test_map
+      - link_test_rate
+      - link_test_start
+      - link_up
+      - lost_in_queue
+      - lost_when_taken
+      - mailbox_edit
+      - mailbox_log_changes
+      - mailbox_log_header
+      - mailbox_lost_answer
+      - mailbox_lost_busy
+      - mailbox_lost_in_reset
+      - mailbox_lost_link
+      - mailbox_lost_other
+      - mailbox_lost_status
+      - mailbox_lost_stuck
+      - mailbox_poison
+      - mailbox_refuse
+      - mailbox_spill
+      - mailbox_write_status
+      - model_kept_ui
+      - new_request_starts_training
+      - next_link_alone
+      - next_link_width
+      - no_answer_time
+      - no_lane_passes
+      - no_lanes_nobody
+      - no_pattern_without_start
+      - no_result
+      - no_trainerror
+      - no_training_from_active
+      - no_training_without_new_trigger
+      - not_both_failed
+      - nothing_judged
+      - offer_link
+      - old_request
+      - old_request_answer
+      - old_request_bit
+      - old_trigger_leaves
+      - old_trigger_trains
+      - overrun_error
+      - own_regs_data
+      - own_regs_time
+      - packet_made_up
+      - param_request
+      - parity_status
+      - pattern_cut_bits
+      - pattern_cut_clock
+      - pattern_cut_count
+      - pattern_cut_gap
+      - pause_broken
+      - phy_flags
+      - phy_word_counts_after_reset
+      - phy_words_result
+      - pm_answer_time
+      - pm_count
+      - pm_eager_late
+      - pm_grant_sent
+      - pm_order_fdi
+      - pm_order_wire
+      - pm_stuck
+      - pm_stuck_remote
+      - presence_low_while_link_down
+      - race_adapters_ask
+      - race_ends_by_param_exchange
+      - race_late_answer
+      - race_no_answer_wait
+      - race_remote_early
+      - race_remote_leaves
+      - race_remote_not_told
+      - race_remote_passes
+      - race_showed_link
+      - rate_req_held_until_answer
+      - rdi_error_state
+      - rdi_pm_answer_time
+      - rdi_pm_no_answer
+      - rdi_pm_order
+      - rdi_presence_lost
+      - rdi_state_expected
+      - rdi_state_reached_in_time
+      - rdi_train_error_ends
+      - reg_answer
+      - reg_form_header
+      - reg_timeout_bit
+      - reg_timeout_link
+      - reg_timeout_off
+      - reg_timeout_old
+      - reg_timeout_status
+      - reg_timeout_time
+      - remote_state_follows
+      - repair_end_early
+      - repair_end_sent
+      - repairmb_lanes
+      - repeat_no_answer
+      - repeat_own
+      - repeat_result
+      - reserved_no_link
+      - retrain_bit_clears_itself
+      - retrain_code
+      - retrain_count
+      - retrain_held_left
+      - retrain_lost
+      - retrain_once
+      - retrain_second_lost
+      - sb_cut
+      - sb_short
+      - sb_unheard
+      - sbinit_found_late
+      - sbinit_times_each
+      - split_access
+      - split_status
+      - stale_request_bit
+      - stale_request_retrain
+      - start_bit_in_error
+      - start_bit_in_reset
+      - start_bit_pattern
+      - start_bit_taken
+      - start_bit_value
+      - state_log_cleared
+      - state_log_error
+      - state_log_order
+      - state_record
+      - stay_cut
+      - stays_behind_request
+      - stays_in_training
+      - stays_not_asked
+      - stray_status
+      - stuck_lane
+      - sweeps_never_end
+      - table_given_up
+      - table_still_on
+      - target_width
+      - test_result_lanes
+      - test_result_none
+      - training_broken
+      - tries_count
+      - tries_end
+      - waiting_remote_down
+      - waiting_remote_timeout
+      - waits_full_time_before_giving_up
+      - wake_ack_drops
+      - wake_req_drops
+      - width_named
+      - word_twice
+      - word_with_enough_time_arrives
+      - words_before_reset_arrive
+
+rules_without_fault:
+  - reason: >-
+      it reports a stop of the clock that no row names, which is a limit of the
+      PHY
+    rules:
+      - clock_stopped
+  - reason: it checks the row of a known limit, not the design
+    rules:
+      - limit_stayed_away
+  - reason: it checks whether the test changed the packet, not the design
+    rules:
+      - mailbox_edit
+  - reason: it checks the test, not the design
+    rules:
+      - own_part_not_judged
+      - rest_too_short
+      - main_clock_not_judged
+
+tests:
+  - chisel_4g
+  - chisel_32g
+  - chisel_24g
+  - chisel_4g_w8
+  - chisel_8g_gated
+  - chisel_16g_w8
+  - chisel_16g_table
+  - chisel_down_run
+  - chisel_down_gated
+  - chisel_4g_retry
+  - chisel_4g_recal
+  - chisel_4g_recal_g
+  - chisel_12g_recal_g
+  - chisel_16g_recal
+  - chisel_16g_recal_part
+  - chisel_16g_recal_g
+  - chisel_32g_recal
+  - chisel_32g_sweep
+  - chisel_16g_sweep_g
+  - chisel_4g_16ui
+  - chisel_4g_no_start
+  - chisel_4g_no_eye
+  - chisel_24g_w8
+  - chisel_32g_w8
+  - chisel_down_24g_w8
+  - chisel_down_32g_w8
+  - chisel_4g_lanes
+  - chisel_32g_words
+  - chisel_4g_long_pause_g
+  - chisel_4g_bursts_16_g
+  - chisel_4g_bursts_24_g
+  - chisel_4g_bursts_32_g
+  - chisel_4g_bursts_40_g
+  - chisel_4g_lanes_gc
+  - chisel_4g_fixed
+  - chisel_8g_fixed
+  - chisel_12g_fixed
+  - chisel_16g_fixed
+  - chisel_24g_fixed
+  - chisel_32g_fixed
+  - chisel_4g_wrong_valid
+  - chisel_16g_wrong_valid
+  - chisel_32g_wrong_valid
+  - chisel_4g_wrong_valid_g
+  - chisel_16g_wrong_valid_g
+  - chisel_32g_wrong_valid_g
+  - chisel_8g
+  - chisel_12g
+  - chisel_16g
+  - chisel_32g_skew
+  - chisel_32g_800mhz
+  - chisel_32g_bypass
+  - chisel_4g_w3
+  - chisel_12g_w8
+  - chisel_4g_table
+  - chisel_32g_long_active
+  - chisel_32g_long_active_2ms
+  - chisel_4g_long_active
+  - chisel_4g_long_active_g
+  - chisel_12g_long_active_g
+  - chisel_32g_retrain
+  - chisel_4g_retrain_g
+  - chisel_32g_frame
+  - chisel_4g_frame_g
+  - chisel_32g_late_error
+  - chisel_4g_late_error_g
+  - chisel_32g_parity
+  - chisel_32g_down
+  - chisel_32g_lanes
+  - chisel_32g_lanes_late
+  - chisel_32g_lanes_retrain
+  - chisel_4g_lanes_retrain_g
+  - chisel_32g_repair
+  - chisel_4g_repair_g
+
+# Each row is a test class with its own settings
+rows:
+  chisel_4g:
+    test: ucie_link_test
+    plusargs: "+known_limit=clock_stops_for_phase_write"
+  chisel_32g:
+    test: ucie_link_test
+    plusargs: "+RATE=32 +TRAINER=full +known_limit=clock_stops_for_phase_write"
+  chisel_24g:
+    test: ucie_link_test
+    plusargs: "+RATE=24 +TRAINER=full +known_limit=clock_stops_for_phase_write"
+  chisel_4g_w8:
+    test: ucie_gated_test
+    plusargs: "+CLK_MODE=gated"
+  chisel_8g_gated:
+    test: ucie_gated_test
+    plusargs: "+RATE=8 +CLK_MODE=gated"
+  chisel_16g_w8:
+    test: ucie_gated_test
+    plusargs: "+RATE=16 +CLK_MODE=gated +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost"
+  chisel_16g_table:
+    test: ucie_two_pass_test
+    plusargs: "+RATE=16 +CLK_MODE=gated +known_limit=clock_stops_for_phase_write"
+  chisel_down_run:
+    test: ucie_step_down_test
+    plusargs: "+RATE=32 +STEP_DOWN_TO=4 +known_limit=clock_stops_for_phase_write"
+  chisel_down_gated:
+    test: ucie_step_down_test
+    plusargs: "+RATE=16 +CLK_MODE=gated +STEP_DOWN_TO=4 +PHASE_STEP=4 +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost"
+  chisel_4g_retry:
+    test: ucie_gated_test
+    plusargs: "+CLK_MODE=gated +INIT_PHASE=52"
+  chisel_4g_recal:
+    test: ucie_recal_test
+    plusargs: "+known_limit=clock_stops_for_phase_write"
+  chisel_4g_recal_g:
+    test: ucie_recal_test
+    plusargs: "+CLK_MODE=gated"
+  chisel_12g_recal_g:
+    test: ucie_recal_test
+    plusargs: "+RATE=12 +CLK_MODE=gated +TX_ADJUST +known_limit=phy_rx_07_track_level +limit_errors=track_level"
+  chisel_16g_recal:
+    test: ucie_recal_test
+    plusargs: "+RATE=16 +known_limit=phy_rx_07_track_level +limit_errors=track_level"
+  chisel_16g_recal_part:
+    test: ucie_recal_test
+    plusargs: "+RATE=16 +PHASE_FROM=18 +PHASE_TO=29 +known_limit=clock_stops_for_phase_write"
+  chisel_16g_recal_g:
+    test: ucie_recal_test
+    plusargs: "+RATE=16 +CLK_MODE=gated +TX_ADJUST +known_limit=phy_rx_07_track_level +limit_errors=eye_first_ui_lost,track_level"
+  chisel_32g_recal:
+    test: ucie_recal_test
+    plusargs: "+RATE=32 +known_limit=clock_stops_for_phase_write"
+  chisel_32g_sweep:
+    test: ucie_link_test
+    plusargs: "+RATE=32 +TRAINER=sweep +TRAIN_LIMIT_US=1500 +known_limit=clock_stops_for_phase_write"
+  chisel_16g_sweep_g:
+    test: ucie_gated_test
+    plusargs: "+RATE=16 +CLK_MODE=gated +TRAINER=sweep +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost"
+  chisel_4g_16ui:
+    test: ucie_gated_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=0 +known_limit=phy_rx_01_postamble +limit_errors=clk_word_left,sb_lost_answer,word_missing/clk_word_left,sb_lost_request,word_missing"
+  chisel_4g_no_start:
+    test: ucie_gated_test
+    plusargs: "+CLK_MODE=gated +INIT_PHASE=52 +START_PHASES=1 +known_limit=broken_on_purpose +limit_errors=search_not_started"
+  chisel_4g_no_eye:
+    test: ucie_dead_sweep_test
+    plusargs: "+CLK_MODE=gated +START_PHASES=2 +TRAIN_LIMIT_US=600 +known_limit=broken_on_purpose +limit_errors=search_empty"
+  chisel_24g_w8:
+    test: ucie_gated_test
+    plusargs: "+RATE=24 +CLK_MODE=gated +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost,link_rate"
+  chisel_32g_w8:
+    test: ucie_gated_test
+    plusargs: "+RATE=32 +CLK_MODE=gated +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost,link_rate"
+  chisel_down_24g_w8:
+    test: ucie_step_down_test
+    plusargs: "+RATE=24 +CLK_MODE=gated +STEP_DOWN_TO=4 +PHASE_STEP=4 +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost"
+  chisel_down_32g_w8:
+    test: ucie_step_down_test
+    plusargs: "+RATE=32 +CLK_MODE=gated +STEP_DOWN_TO=4 +PHASE_STEP=4 +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost"
+  chisel_4g_lanes:
+    test: ucie_lanes_test
+    plusargs: "+PHASE_STEP=32 +QUICK_SWEEP +PART=open_both +known_limit=clock_stops_for_phase_write"
+  chisel_32g_words:
+    test: ucie_words_test
+    plusargs: "+RATE=32 +known_limit=clock_stops_for_phase_write"
+  chisel_4g_long_pause_g:
+    test: ucie_long_pause_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP"
+  chisel_4g_bursts_16_g:
+    test: ucie_burst_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP +PART=bursts +BURST_UI=16 +BURST_IDLE=64 +known_limit=phy_rx_01_postamble +limit_errors=burst_result"
+  chisel_4g_bursts_24_g:
+    test: ucie_burst_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP +PART=bursts +BURST_UI=24 +BURST_IDLE=64 +known_limit=phy_rx_01_postamble +limit_errors=burst_result"
+  chisel_4g_bursts_32_g:
+    test: ucie_burst_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP +PART=bursts +BURST_UI=32 +BURST_IDLE=64 +known_limit=phy_rx_01_postamble +limit_errors=burst_result"
+  chisel_4g_bursts_40_g:
+    test: ucie_burst_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP +PART=bursts +BURST_UI=40 +BURST_IDLE=64 +known_limit=phy_rx_01_postamble +limit_errors=burst_result"
+  chisel_4g_lanes_gc:
+    test: ucie_lanes_test
+    plusargs: "+CLK_MODE=gated +PHASE_STEP=32 +QUICK_SWEEP +PART=open_both"
+  chisel_4g_fixed:
+    test: ucie_link_test
+    plusargs: "+TRAINER=fixed"
+    seeds: 3
+  chisel_8g_fixed:
+    test: ucie_link_test
+    plusargs: "+RATE=8 +TRAINER=fixed"
+    seeds: 3
+  chisel_12g_fixed:
+    test: ucie_link_test
+    plusargs: "+RATE=12 +TRAINER=fixed"
+  chisel_16g_fixed:
+    test: ucie_link_test
+    plusargs: "+RATE=16 +TRAINER=fixed"
+    seeds: 3
+  chisel_24g_fixed:
+    test: ucie_link_test
+    plusargs: "+RATE=24 +TRAINER=fixed +INIT_PHASE=14"
+  chisel_32g_fixed:
+    test: ucie_link_test
+    plusargs: "+RATE=32 +TRAINER=fixed"
+    seeds: 3
+  chisel_4g_wrong_valid:
+    test: ucie_link_test
+    plusargs: "+PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +known_limit=clock_stops_for_phase_write"
+  chisel_16g_wrong_valid:
+    test: ucie_link_test
+    plusargs: "+RATE=16 +PHASE_STEP=2 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +known_limit=clock_stops_for_phase_write"
+  chisel_32g_wrong_valid:
+    test: ucie_link_test
+    plusargs: "+RATE=32 +PHASE_STEP=2 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +known_limit=clock_stops_for_phase_write"
+  chisel_4g_wrong_valid_g:
+    test: ucie_link_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500"
+  chisel_16g_wrong_valid_g:
+    test: ucie_link_test
+    plusargs: "+RATE=16 +CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost/eye_first_ui_lost,usual_test_keeps_first_ui"
+  chisel_32g_wrong_valid_g:
+    test: ucie_link_test
+    plusargs: "+RATE=32 +CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +known_limit=phy_rx_04_clock_delay +limit_errors=eye_first_ui_lost,usual_test_keeps_first_ui,link_rate"
+  chisel_8g:
+    test: ucie_link_test
+    plusargs: "+RATE=8 +TRAINER=full +known_limit=clock_stops_for_phase_write"
+  chisel_12g:
+    test: ucie_link_test
+    plusargs: "+RATE=12 +TRAINER=full +known_limit=clock_stops_for_phase_write"
+  chisel_16g:
+    test: ucie_link_test
+    plusargs: "+RATE=16 +TRAINER=full +known_limit=clock_stops_for_phase_write"
+  chisel_32g_skew:
+    test: ucie_link_test
+    plusargs: "+RATE=32 +TRAINER=full +LANE_SKEW=20 +RX_DELAY_STEP=1 +PHASE_STEP=1 +FINE_STEP=1 +QUICK_SWEEP +known_limit=clock_stops_for_phase_write"
+    seeds: 3
+  chisel_32g_800mhz:
+    test: ucie_link_test
+    plusargs: "+RATE=32 +CHIP_MHZ=800 +known_limit=clock_stops_for_phase_write"
+  chisel_32g_bypass:
+    test: ucie_link_test
+    plusargs: "+RATE=32 +BYPASS_REPAIRCLK +known_limit=clock_stops_for_phase_write"
+  chisel_4g_w3:
+    test: ucie_gated_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=3"
+    seeds: 5
+  chisel_12g_w8:
+    test: ucie_gated_test
+    plusargs: "+RATE=12 +CLK_MODE=gated"
+  chisel_4g_table:
+    test: ucie_two_pass_test
+    plusargs: "+CLK_MODE=gated +known_limit=clock_stops_for_phase_write"
+  chisel_32g_long_active:
+    test: ucie_long_active_test
+    plusargs: "+RATE=32 +TRAINER=fixed"
+  chisel_32g_long_active_2ms:
+    test: ucie_long_active_test
+    plusargs: "+RATE=32 +TRAINER=fixed +ACTIVE_US=2000"
+  chisel_4g_long_active:
+    test: ucie_long_active_test
+    plusargs: "+TRAINER=fixed"
+  chisel_4g_long_active_g:
+    test: ucie_long_active_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP"
+  chisel_12g_long_active_g:
+    test: ucie_long_active_test
+    plusargs: "+RATE=12 +CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP"
+  chisel_32g_retrain:
+    test: ucie_retrain_test
+    plusargs: "+RATE=32 +TRAINER=fixed"
+
+  # Each Retrain repeats the phase search, so six of them take 1.7 ms
+  chisel_4g_retrain_g:
+    test: ucie_retrain_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP +TRAFFIC_LIMIT_US=2500"
+  chisel_32g_frame:
+    test: ucie_frame_error_test
+    plusargs: "+RATE=32 +TRAINER=fixed"
+  chisel_4g_frame_g:
+    test: ucie_frame_error_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP"
+  chisel_32g_late_error:
+    test: ucie_late_error_test
+    plusargs: "+RATE=32 +TRAINER=fixed"
+  chisel_4g_late_error_g:
+    test: ucie_late_error_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP"
+  chisel_32g_parity:
+    test: ucie_parity_test
+    plusargs: "+RATE=32 +TRAINER=fixed"
+  chisel_32g_down:
+    test: ucie_link_down_test
+    plusargs: "+RATE=32 +TRAINER=fixed"
+  chisel_32g_lanes:
+    test: ucie_lanes_test
+    plusargs: "+RATE=32 +TRAINER=fixed +PART=open"
+
+  # Wires open once the clock is centered, so software has to search the
+  # phase. A trainer with a fixed phase would expect every Lane to pass
+  # afterwards as well
+  chisel_32g_lanes_late:
+    test: ucie_lanes_test
+    plusargs: "+RATE=32 +PART=late +known_limit=clock_stops_for_phase_write"
+  chisel_32g_lanes_retrain:
+    test: ucie_lanes_test
+    plusargs: "+RATE=32 +TRAINER=fixed +PART=retrain"
+
+  # Each die drops Lanes in a separate pass, so such a Retrain searches the
+  # phase three times. One search takes 260 us at 4 GT/s, more than the usual
+  # limit of a training.
+  chisel_4g_lanes_retrain_g:
+    test: ucie_lanes_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP +PART=retrain +TRAIN_LIMIT_US=1200"
+  chisel_4g_repair_g:
+    test: ucie_lane_repair_test
+    plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=32 +QUICK_SWEEP +TRAIN_LIMIT_US=1200"
+
+  # Repair that isn't possible lowers the rate. The center of the eye at 32
+  # GT/s is outside the eye at 24 GT/s, so each training searches the phase.
+  chisel_32g_repair:
+    test: ucie_lane_repair_test
+    plusargs: "+RATE=32 +known_limit=clock_stops_for_phase_write"
+
+faults:
+  ucie_gated_test:
+    - name: short_postamble_early
+      caught_by: [clk_postamble]
+      may_also_break: [clk_word_left, eye_width]
+      plusargs: "+RATE=8 +CLK_MODE=gated +FAULT=short_postamble"
+    - name: never_a_link
+      caught_by: [search_no_link]
+      may_also_break: [pattern_count]
+      plusargs: "+CLK_MODE=gated +START_PHASES=2 +FAULT=never_a_link"
+    - name: eye_near_an_edge
+      caught_by: [eye_width]
+      plusargs: "+RATE=16 +CLK_MODE=gated +PHASE_STEP=2 +FAULT=wide_aperture +AT_STATE=SPEEDIDLE"
+    - name: search_never_starts
+      caught_by: [search_not_started]
+
+      # Only the clock of the sideband is dead, so its data moves on its own
+      may_also_break: [sb_rest_level]
+      plusargs: "+CLK_MODE=gated +START_PHASES=1 +FAULT=sideband_dead +AT_START +FOR_NS=99000000"
+    - name: search_finds_nothing
+      caught_by: [search_empty]
+      may_also_break: [pattern_count]
+      plusargs: "+CLK_MODE=gated +START_PHASES=1 +FAULT=valid_dead_in_sweep"
+  ucie_link_test:
+    - name: skew_eye_edge_unseen
+      caught_by: [eye_width]
+      may_also_break: [eye_without_edge]
+      plusargs: "+RATE=32 +TRAINER=full +LANE_SKEW=20 +RX_DELAY_STEP=4 +PHASE_STEP=4 +FINE_STEP=1 +QUICK_SWEEP +FAULT=write_changes +WORD=clkPhaseSel +WRITES=FFFFFF +COUNT=1000000 +AT_STATE=DATATRAINCENTER2"
+    - name: clock_misplaced
+      caught_by: [phase_pick]
+      plusargs: "+RATE=32 +PHASE_STEP=4 +FAULT=clock_misplaced"
+    - name: first_ui_lost
+      caught_by: [usual_test_keeps_first_ui]
+      plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +FAULT=clock_wakes_late +AT_STATE=VALTRAINCENTER +IN_DEBUG"
+    - name: first_ui_lost_sweep
+      caught_by: [eye_first_ui_lost]
+      may_also_break: [pattern_clock]
+      plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +FAULT=clock_wakes_late +AT_STATE=DATATRAINCENTER1 +UPON=MBTRAIN.VALTRAINCENTER~start~req"
+    - name: eye_lost_no_reason
+      caught_by: [no_eye]
+      plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +FAULT=field_lies +WORD=train_result_pass_vec +READS_AS=0 +COUNT=1000000 +AT_STATE=DATATRAINCENTER1 +UPON=MBTRAIN.VALTRAINCENTER~start~req"
+    - name: first_ui_count_1
+      caught_by: [loss_counted]
+      may_also_break: [pattern_clock, usual_test_keeps_first_ui]
+      plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +FAULT=clock_wakes_late +AT_STATE=VALTRAINCENTER +IN_DEBUG +LOSES=1 +COUNTS"
+    - name: first_ui_count_2
+      caught_by: [loss_counted]
+      may_also_break: [usual_test_keeps_first_ui]
+      plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +FAULT=clock_wakes_late +AT_STATE=VALTRAINCENTER +IN_DEBUG +LOSES=2 +COUNTS"
+    - name: first_ui_count_3
+      caught_by: [loss_counted]
+      may_also_break: [pattern_clock, usual_test_keeps_first_ui, wrong_valid_result]
+      plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +FAULT=clock_wakes_late +AT_STATE=VALTRAINCENTER +IN_DEBUG +LOSES=3 +COUNTS"
+    - name: first_ui_count_4
+      caught_by: [loss_counted]
+      may_also_break: [usual_test_keeps_first_ui, wrong_valid_result]
+      plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +FAULT=clock_wakes_late +AT_STATE=VALTRAINCENTER +IN_DEBUG +LOSES=4 +COUNTS"
+    - name: first_ui_count_8
+      caught_by: [loss_counted]
+      may_also_break: [usual_test_keeps_first_ui, wrong_valid_result]
+      plusargs: "+CLK_MODE=gated +POSTAMBLE_WORDS=4 +PHASE_STEP=8 +QUICK_SWEEP +TRAINER=wrong_valid +TRAIN_LIMIT_US=2500 +FAULT=clock_wakes_late +AT_STATE=VALTRAINCENTER +IN_DEBUG +LOSES=8 +COUNTS"
