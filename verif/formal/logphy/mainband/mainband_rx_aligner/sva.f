@@ -1,1 +1,9 @@
-logphy/mainband/mainband_rx_aligner/MainbandRxAligner_checker.sv
+interfaces/rx_test_grid_props.sv
+interfaces/burst_remote_model.sv
+interfaces/first_start_model.sv
+logphy/mainband/mainband_rx_aligner/mainband_rx_aligner_fv.sv
+logphy/mainband/mainband_rx_aligner/aligner_bursts_fv.sv
+logphy/mainband/mainband_rx_aligner/aligner_bursts_inv.sv
+logphy/mainband/mainband_rx_aligner/first_start_fv.sv
+logphy/mainband/mainband_rx_aligner/first_start_inv.sv
+logphy/mainband/mainband_rx_aligner/aligner_bursts_bind.sv
