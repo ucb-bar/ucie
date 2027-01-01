@@ -1,0 +1,3 @@
+# X check doesn't finish on this target. Its copies check covers the same
+# property and leaves nothing open.
+d2d_adapter

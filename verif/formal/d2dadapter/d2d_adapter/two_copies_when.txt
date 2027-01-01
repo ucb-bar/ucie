@@ -1,0 +1,18 @@
+# Register, or `out.` and the output, followed by the condition under which
+# its value matters
+dut\.d2dSideband\.mailbox\.ctx(Write|Is64|Offset|Be|Wdata|Tag|Header|Status|Rdata)_(\d) a.dut.d2dSideband.mailbox.ctxValid_\2
+dut\.d2dSideband\.mailbox\.mapperContext a.dut.d2dSideband.mailbox.mapperBusy
+dut\.d2dSideband\.mailbox\.requestHeaderReg a.dut.d2dSideband.mailbox.requesterState == 3
+dut\.d2dSideband\.mailbox\.request(Opcode|Be|Addr|Wdata|Tag|Is64|IsRead) a.dut.d2dSideband.mailbox.requesterState != 0
+dut\.d2dSideband\.mailbox\.response(Status|Rdata|Header) a.dut.d2dSideband.mailbox.requesterState == 4
+dut\.d2dSideband\.arrivedShown_pipe_b a.dut.d2dSideband.arrivedShown_pipe_v
+dut\.d2dSideband\.io_sb_left_bits_r a.dut.d2dSideband.io_sb_left_valid_r
+dut\.d2dSideband\.io_sb_left_bits_r_1 a.dut.d2dSideband.io_sb_left_valid_r_1
+dut\.linkManager\.initSM\.advCapSentPayload a.dut.linkManager.initSM.advCapQueued || a.dut.linkManager.initSM.advCapSentFlag || a.dut.linkManager.initSM.waiting
+dut\.linkManager\.initSM\.advCapRcvdPayload a.dut.linkManager.initSM.advCapRcvdFlag
+dut\.d2dSideband\.mailbox\.leftTags_(\d)_bits a.dut.d2dSideband.mailbox.leftTags_\1_valid
+out\.fdi_pl(Data|Stream) a_fdi_plValid
+out\.rdi_lpData a_rdi_lpValid && a_rdi_lpIrdy
+out\.regs_mailboxSideband_resp_bits_\w+ a_regs_mailboxSideband_resp_valid
+out\.regs_sidebandRegTarget_req_bits_\w+ a_regs_sidebandRegTarget_req_valid
+out\.regs_sideband_advCapAdapter_bits a_regs_sideband_advCapAdapter_valid
