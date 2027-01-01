@@ -1,0 +1,2 @@
+interfaces/sideband_clocks_props.sv
+sideband/sideband_link_deserializer/sideband_link_deserializer_fv.sv

@@ -1,0 +1,4 @@
+# X check doesn't finish on the word at the queue output. The two-copies
+# check of this target has the same Verilog, starts from any state and leaves
+# nothing open
+sideband_link_deserializer

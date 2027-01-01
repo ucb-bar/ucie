@@ -1,0 +1,3 @@
+# Mode flag accompanies a word, and the link node reads it only with the
+# word's valid
+rx_out_packet rx_valid
