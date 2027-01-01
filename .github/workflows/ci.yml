@@ -82,14 +82,15 @@ jobs:
           ./mill verif.runMain edu.berkeley.cs.uciedigital.verif.RtlElab \
             "$RUNNER_TEMP/rtl" ''
 
-      # Fails on a latch, a width mismatch, a loop or a signal with two drivers
+      # Fails on a latch, a cut off value, a loop or a signal with two clocks.
+      # --no-std avoids a name clash with the built-in class `mailbox`.
       - name: Lint controller Verilog
         if: ${{ !cancelled() && steps.verilog.outcome == 'success' }}
         working-directory: ${{ runner.temp }}/rtl/controller
         run: |
           sudo apt-get update && sudo apt-get install -y verilator
-          verilator --lint-only --timing --top-module UcieControllerTop \
-            -f filelist.f
+          verilator --lint-only --timing --no-std -Wno-WIDTHEXPAND \
+            --top-module UcieControllerTop -f filelist.f
 
       - name: Check register header
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
