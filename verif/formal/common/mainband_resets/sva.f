@@ -1,1 +1,1 @@
-common/mainband_resets/MainbandResets_checker.sv
+common/mainband_resets/mainband_resets_fv.sv
