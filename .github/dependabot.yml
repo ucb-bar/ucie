@@ -1,0 +1,10 @@
+# Weekly pull request with newer versions of the pinned actions
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
