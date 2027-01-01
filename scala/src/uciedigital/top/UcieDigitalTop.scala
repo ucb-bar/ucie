@@ -3,6 +3,7 @@ package edu.berkeley.cs.uciedigital.top
 import chisel3._
 import chisel3.util.{Decoupled, Valid}
 import edu.berkeley.cs.uciedigital.common.{
+  FlitVerdict,
   MainbandClkRstIO,
   MainbandDivClkIO,
   MainbandResets
@@ -29,6 +30,8 @@ class UcieDigitalTopChipIO(protocolParams: ProtocolTopParams) extends Bundle {
     Decoupled(new ProtocolRawBeat(protocolParams.fdi.nBytes))
   )
   val mainbandRx = Valid(new ProtocolRawBeat(protocolParams.fdi.nBytes))
+  val mainbandRxFlit =
+    if (protocolParams.fdi.flits) Some(new FlitVerdict) else None
   val clkRst = Output(new MainbandClkRstIO)
 
   val rxOverflow = Input(Bool())
@@ -143,7 +146,9 @@ class UcieDigitalTop(params: UcieDigitalTopParams)(implicit p: Parameters)
           case (_, base, size) => (base, size)
         },
         separateDivClocks = separateDivClocks,
-        mbSerializerRatio = validatedParams.logPhy.afe.mbSerializerRatio
+        mbSerializerRatio = validatedParams.logPhy.afe.mbSerializerRatio,
+        flits = validatedParams.adapter.flits,
+        packageType = validatedParams.regs.packageType
       )
     )
     val logicalPhy = Module(
@@ -178,6 +183,9 @@ class UcieDigitalTop(params: UcieDigitalTopParams)(implicit p: Parameters)
 
     protocolLayer.io.mainbandTx <> io.chipFacingIo.mainbandTx
     io.chipFacingIo.mainbandRx <> protocolLayer.io.mainbandRx
+    io.chipFacingIo.mainbandRxFlit
+      .zip(protocolLayer.io.mainbandRxFlit)
+      .foreach { case (chip, layer) => chip := layer }
     io.chipFacingIo.rxDrop := logicalPhy.io.rxDrop
 
     // RDI enters LinkError only once its receive path is shut

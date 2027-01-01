@@ -122,6 +122,10 @@ object UcieRegHeader {
     "reset_min_cycles" -> ("RESET_TIMING", "Stay in RESET"),
     "link_error_min_cycles" -> ("LINK_ERROR_TIMING", "Stay in LinkError"),
     "adapter_timeout_cycles" -> ("ADAPTER_TIMING", "Adapter timeout"),
+    "retry_drain_cycles" ->
+      ("RETRY_DRAIN", "Wait for the last Acks of the flit formats"),
+    "retry_ignore_ns" -> ("RETRY_IGNORE", "Time that a second Nak is ignored"),
+    "flit68_fill_nops" -> ("FLIT68_FILL", "NOPs that fill a gap in the stream"),
     "sb_fault_route_adapter" -> ("SIDEBAND_FAULTS", "Sideband faults"),
     "part_terminated_link" -> ("PART_CAPABILITY", "What this part can do"),
     "tx_words_in_phy" -> ("PHY_WORDS", "What our PHY can hold"),

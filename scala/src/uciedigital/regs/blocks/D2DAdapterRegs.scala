@@ -32,9 +32,9 @@ object D2DAdapterOffsets {
   *
   * Errors arrive as pulses and stay until software clears them. The header log
   * describes the first error, and holds until software clears that one. An
-  * error in the clock of the clear counts as a new one. The fields for the
-  * runtime link test and for CRC errors just store their value, as Raw Format
-  * has neither.
+  * error in the clock of the clear counts as a new one. With only Raw Format,
+  * the fields for the runtime link test and for CRC errors just store their
+  * value.
   */
 class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
   import D2DAdapterOffsets._
@@ -135,40 +135,62 @@ class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
   )
   out.remoteRegAccessThreshold := remoteRegAccessThreshold.reg
 
-  // Capability bit of the runtime link test reads 0, so these only store a
-  // value
+  // Without a flit format these only store a value, and the runtime link test's
+  // capability bit reads 0
   val runtimeTestTxEn = f.RW(
     1,
     0,
     "runtime_link_test_tx_en",
-    "Runtime Link Testing Tx Enable, only stored, not built in Raw Format"
+    "Runtime Link Testing Tx Enable. The next Retrain asks the remote to " +
+      "take parity bytes and waits for its answer. Only stored in Raw Format"
   )
   val runtimeTestRxEn = f.RW(
     1,
     0,
     "runtime_link_test_rx_en",
-    "Runtime Link Testing Rx Enable, only stored, not built in Raw Format"
+    "Runtime Link Testing Rx Enable. A request of the remote gets an Ack " +
+      "in the next Retrain. Without it, and in Raw Format, it gets a Nak"
   )
   val num64bInserts = f.RW(
     3,
     0,
     "num_64b_inserts",
-    "Number of 64 Byte Inserts, only stored, not built in Raw Format"
+    "Number of 64 Byte Inserts, 0 for one, 1 for two and 2 for four. All " +
+      "else is reserved. Both ends of the Link need the same number, or the " +
+      "log shows errors that aren't there. Taken with the next Retrain. If " +
+      "they are less than one RDI word, no request goes out and the remote's " +
+      "gets a Nak"
   )
+  out.linkParity.foreach { parity =>
+    parity.txEnable := runtimeTestTxEn.reg.asBool
+    parity.rxEnable := runtimeTestRxEn.reg.asBool
+    parity.inserts := num64bInserts.reg
+  }
 
   // Raw Format has no CRC to corrupt, so these only store a value
   val crcInjectionEnable = f.RW(
     2,
     0,
     "crc_injection_enable",
-    "CRC Injection Enable, only stored, not built in Raw Format"
+    "CRC Injection Enable, 1 to 3 inverted bits, and 0 is off. A new value " +
+      "of this or of the count starts anew, also after a single flit. The " +
+      "same value written again changes nothing. In a flit with a CRC for " +
+      "each half they are in the first one. Nothing is injected in Raw Format"
   )
   val crcInjectionCount = f.RW(
     2,
     0,
     "crc_injection_count",
-    "CRC Injection Count, only stored, not built in Raw Format"
+    "CRC Injection Count, 0 for a single flit, 1 to 3 for one in every 8, " +
+      "16 or 64. Each flit with a CRC counts, replays and NOPs among them, " +
+      "so the replay of a flit can be hit again, and after several times " +
+      "Retry goes to Retrain"
   )
+
+  out.crcInjection.foreach { injection =>
+    injection.enable := crcInjectionEnable.reg
+    injection.count := crcInjectionCount.reg
+  }
 
   // Capabilities that the Adapters exchanged
   def capLog64(
@@ -196,12 +218,18 @@ class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
       "Finalized Adapter Capability Log"
     )
 
-  def parityLog64(offset: Int, name: String): Seq[RegField.Map] = {
-    val d = "Runtime Link Testing Parity Log (feature off), RW1C tied 0"
+  // One bit for each Lane. Reads 0 without a flit format and for modules that
+  // don't exist, as parity isn't checked there.
+  def parityLog64(
+      offset: Int,
+      name: String,
+      errors: UInt = 0.U(64.W)
+  ): Seq[RegField.Map] = {
+    val d = "Runtime Link Testing Parity Log, a bit for each Lane with an error"
     f.rows64(
       offset,
-      f.RW1C(32, 0.U(32.W), s"${name}_lo", d).field,
-      f.RW1C(32, 0.U(32.W), s"${name}_hi", d).field
+      f.RW1C(32, errors(31, 0), s"${name}_lo", d).field,
+      f.RW1C(32, errors(63, 32), s"${name}_hi", d).field
     )
   }
 
@@ -264,25 +292,35 @@ class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
         runtimeTestRxEn.field,
         num64bInserts.field,
 
-        // Reads 0, as no request is ever sent
+        // Reads 0 without a flit format, as no request is sent
         f.RW1C(
           1,
-          false.B,
+          io.linkParity.map(_.nak.asUInt).getOrElse(0.U),
           "parity_feature_nak_received",
-          "Always 0, as Raw Format has no parity feature"
+          "Remote refused parity bytes, so none are sent until a Retrain"
         ).field,
         f.RsvdP(3, "elt_rsvd_12_10"),
         crcInjectionEnable.field,
         crcInjectionCount.field,
 
-        // Reads 0, as no injection ever starts
-        f.RO(1, 0.U, "crc_injection_busy", "CRC Injection Busy"),
+        // Reads 0 without a flit format, as no injection starts
+        f.RO(
+          1,
+          io.crcInjectionBusy.map(_.asUInt).getOrElse(0.U),
+          "crc_injection_busy",
+          "CRC Injection Busy, from the start until the single flit is out, " +
+            "or until CRC Injection Enable is 0"
+        ),
         f.RsvdP(14, "elt_rsvd_31_18")
       )
     )
 
     val parityLogRows: Seq[RegField.Map] =
-      parityLog64(at(ParityLog0), "parity_log0") ++
+      parityLog64(
+        at(ParityLog0),
+        "parity_log0",
+        io.linkParity.map(_.laneErrors).getOrElse(0.U(64.W))
+      ) ++
         parityLog64(at(ParityLog1), "parity_log1") ++
         parityLog64(at(ParityLog2), "parity_log2") ++
         parityLog64(at(ParityLog3), "parity_log3")

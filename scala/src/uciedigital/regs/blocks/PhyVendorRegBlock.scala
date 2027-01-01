@@ -436,6 +436,50 @@ class PhyVendorRegBlock(
     )
   )
 
+  // Only with a flit format. Sticky, as they are set for the round trip of the
+  // Link.
+  val retryRows: Seq[(Int, Seq[RegField])] = vOut.retry.toSeq.flatMap { retry =>
+    val drain = f.RWS(
+      UcieTiming.timerWidth,
+      params.retryDrainCycles,
+      "retry_drain_cycles",
+      "RETRY_DRAIN Longest wait for the last Acks before LinkReset and " +
+        "Disabled in sideband clock cycles, 0 for none"
+    )
+    val ignore = f.RWS(
+      RetryRegs.ignoreWidth,
+      params.retryIgnoreNs,
+      "retry_ignore_ns",
+      "RETRY_IGNORE Longest time in ns in which a second Nak for a flit " +
+        "that was just sent again is ignored. Taken with the next Retrain"
+    )
+    retry.drainCycles := drain.reg
+    retry.ignoreNs := ignore.reg
+    Seq(
+      0xa4 -> Seq(
+        drain.field,
+        f.RsvdP(32 - UcieTiming.timerWidth, "retry_drain_rsvd")
+      ),
+      0xa8 -> Seq(
+        ignore.field,
+        f.RsvdP(32 - RetryRegs.ignoreWidth, "retry_ignore_rsvd")
+      )
+    ) ++ retry.fillNops.map { fillNops =>
+      val fill = f.RWS(
+        RetryRegs.fillWidth,
+        params.retryFillNops,
+        "flit68_fill_nops",
+        "FLIT68_FILL NOPs in a row that fill a gap between 68B flits before " +
+          "the stream pauses. Taken with the next Retrain"
+      )
+      fillNops := fill.reg
+      0xac -> Seq(
+        fill.field,
+        f.RsvdP(32 - RetryRegs.fillWidth, "flit68_fill_rsvd")
+      )
+    }
+  }
+
   // Each bit stays set from its fault until the next reset
   val faultRows: Seq[(Int, Seq[RegField])] = {
     val faults = Seq(
@@ -917,7 +961,8 @@ class PhyVendorRegBlock(
   def entries(base: BigInt): Seq[RegField.Map] = {
     val builtIn =
       headerRows ++ linkRows ++ trainerRows ++ calRows ++ recalRows ++
-        timerRows ++ faultRows ++ partRows ++ wordsRows ++ vendorIdRows
+        timerRows ++ faultRows ++ partRows ++ wordsRows ++ retryRows ++
+        vendorIdRows
     val occupied = builtIn.map(_._1).toSet
     require(
       builtIn.forall(_._1 < FirstCustom),

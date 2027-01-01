@@ -2,6 +2,7 @@ package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
 import chisel3.util.Valid
+import edu.berkeley.cs.uciedigital.common._
 
 /** Fields of Header Log 2. */
 class HeaderLog2Fields extends Bundle {
@@ -14,7 +15,7 @@ class HeaderLog2Fields extends Bundle {
 }
 
 /** Adapter's errors, and the information for the header logs. */
-class AdapterToRegs extends Bundle {
+class AdapterToRegs(flits: FlitParams = FlitParams()) extends Bundle {
   val uncorrErrSet = Vec(6, Bool())
   val corrErrSet = Vec(5, Bool())
 
@@ -24,12 +25,17 @@ class AdapterToRegs extends Bundle {
 
   val advCapAdapter = Valid(UInt(64.W))
   val finCapAdapter = Valid(UInt(64.W))
+
+  val crcInjectionBusy = Option.when(flits.built)(Bool())
+  val linkParity = Option.when(flits.built)(new LinkParityStatus)
 }
 
 /** Masks, severities and the limit of consecutive timeouts. */
-class RegsToAdapter extends Bundle {
+class RegsToAdapter(flits: FlitParams = FlitParams()) extends Bundle {
   val uncorrMask = UInt(6.W)
   val uncorrSeverity = UInt(6.W)
   val corrMask = UInt(5.W)
   val remoteRegAccessThreshold = UInt(4.W)
+  val crcInjection = Option.when(flits.built)(new CrcInjectionRegs)
+  val linkParity = Option.when(flits.built)(new LinkParityRegs)
 }

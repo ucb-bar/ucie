@@ -12,7 +12,7 @@ import edu.berkeley.cs.uciedigital.logphy.{
 }
 
 /** Software's settings for the training and the timers. */
-class VendorToPhy(slots: PhySlots) extends Bundle {
+class VendorToPhy(slots: PhySlots, flits: FlitParams) extends Bundle {
   val tsOverrideEnable = Bool()
 
   // Whether the remote's Receiver is terminated at all, and at each rate as in
@@ -41,6 +41,7 @@ class VendorToPhy(slots: PhySlots) extends Bundle {
 
   // Adapter's timeout, 0 for none
   val adapterTimeout = UInt(UcieTiming.timerWidth.W)
+  val retry = if (flits.built) Some(new RetryRegs(flits.has68B)) else None
 }
 
 /** Faults on the PHY's sideband since the last reset. Error Log 1 has one bit
@@ -75,6 +76,10 @@ class VendorToD2d extends Bundle {
 }
 
 /** Reports of the Adapter to its vendor registers. */
-class D2dToVendor extends Bundle {
+class D2dToVendor(flits: FlitParams = FlitParams()) extends Bundle {
   val plErrorReceived = Bool()
+
+  // Parity is sent and checked since the last Retrain
+  val parityTxRuns = Option.when(flits.built)(Bool())
+  val parityRxRuns = Option.when(flits.built)(Bool())
 }
