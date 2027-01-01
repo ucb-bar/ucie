@@ -1,1 +1,2 @@
-logphy/mainband/mainband_rx_domain/MainbandRxDomain_checker.sv
+interfaces/mainband_rx_gate_model.sv
+logphy/mainband/mainband_rx_domain/mainband_rx_domain_fv.sv

@@ -1,0 +1,4 @@
+# Flag set by the control side is unknown here, as this target leaves the
+# control side free. The copies check of the target below has the same receiver
+# together with the control side, and leaves nothing open.
+rdi_reset_values
