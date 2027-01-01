@@ -1,0 +1,2 @@
+d2dadapter/flit_record_queue/flit_record_queue_fv.sv
+d2dadapter/flit_record_queue/flit_record_queue_inv.sv

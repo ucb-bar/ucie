@@ -51,6 +51,13 @@ This file describes:
 | `regRequestQueueDepth` | 32 | `sbCredits` or more | Queue for register requests |
 | `otherQueueDepth` | 32 | `sbCredits` or more | Queue for all other packets |
 
+### Flit formats
+
+| Setting | Default | Allowed | Effect |
+|---|---|---|---|
+| `formats` | None | 2 to 6, as the word width permits | [Flit formats](flit_formats.md) built beside Raw Format, with CRC and Retry. Without one, the Verilog contains no logic for them |
+| `retryBufferRows` | 64 | Power of two, 16 or more | Words that the retry buffer holds |
+
 ### PHY latency
 
 | Setting | Default | Allowed | Effect |
@@ -119,7 +126,8 @@ UCIE_SETTINGS="preset=ownPhy ncWidth=16" make rtl
 
 - The names are those of the tables above. An unknown name is an error. `rxWords` is short for
   `rxWordsInPhy`.
-- `terminatedAtRate` takes rates as in `terminatedAtRate=24:32`.
+- `terminatedAtRate` takes rates as in `terminatedAtRate=24:32`. `formats` takes `all`, `raw`
+  or numbers as in `formats=3+4`.
 - With `UCIE_SETTINGS`, `make rtl` writes only the controller and not the complete IP. `UcieTL`
   and the `Main...` generators ignore it.
 - Some targets fix a value. Each has either one clock or separate clocks, regardless of

@@ -1,0 +1,4 @@
+# Come from flops of the transmit clock in RetryTx
+D2DMainbandModule io_state_flit_retry_(quiet|waitsForAck)_REG 1'b0
+# Come from flops of the receive clock in LinkParityRx
+D2DMainbandModule errorBytes_REG.* 1'b0

@@ -161,6 +161,7 @@ The design waits forever in these cases, and no checker reports it:
 | Word in transmission at the end of a run | The number of matched words is reported |
 | Register requests of the Protocol Layer | Not checked. The design has no port that starts one |
 | Clearing of the stored protocol when `pl_inband_pres` falls | Proof of `protocol_layer` |
+| Formats 2 to 6 | Proofs of the parts |
 
 ## Two dies
 

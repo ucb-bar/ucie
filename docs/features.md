@@ -19,8 +19,8 @@ feature is in the RTL. If it is off by default, a register or a build setting en
 | Feature | Spec | Required | State |
 |---|---|---|---|
 | Streaming in Raw Format | 2.4.1, 3.3.1 | one format | Built |
-| Streaming in 68B and 256B Flit Formats | 2.4.2 to 2.4.4, 3.3.2 to 3.3.4 | no | Not built |
-| CRC and Retry | 3.7, 3.8 | above 8 GT/s with a Flit Format | Not built, as Raw Format has neither |
+| Streaming in 68B and 256B Flit Formats | 2.4.2 to 2.4.4, 3.3.2 to 3.3.4 | no | Built with the setting `formats`, off by default |
+| CRC and Retry | 3.7, 3.8 | above 8 GT/s with a Flit Format | Built with the formats |
 | PCIe and CXL protocols | 2.1 to 2.3 | no | Not built |
 | Two stacks on one Link | 3.1 | no | Not built, not offered |
 | Management Transport Protocol | 2.5, 8.1, 8.2 | no | Not built, not offered |
@@ -32,7 +32,7 @@ feature is in the RTL. If it is off by default, a register or a build setting en
 |---|---|---|---|
 | Parameter exchange and Link bring up | 3.2.1, 10.2.8 | yes | Built |
 | Link states with Retrain, LinkReset, Disabled, LinkError | 3.5, 10.3.3 | yes | Built |
-| Runtime testing with parity | 3.9 | no | Not built. Refused in Raw Format |
+| Runtime testing with parity | 3.9 | no | Built with the formats. Refused in Raw Format |
 | Retimer as the remote | 1.3, 4.1.2.1 | no | Refused. The Link does not come up |
 | Clock gating on FDI and RDI | 10.1.3, 10.2.3 | yes | Built |
 | One or three clocks on FDI and RDI | 10.1.2, 10.2.2 | one | Both built. Separate clocks are an addition to the specification |

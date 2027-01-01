@@ -1,0 +1,4 @@
+interfaces/spec_flit_crc_pkg.sv
+interfaces/spec_flit_crc_props.sv
+d2dadapter/flit_68b_crc/flit68_b_crc_fv.sv
+d2dadapter/flit_68b_crc/flit68_b_crc_inv.sv

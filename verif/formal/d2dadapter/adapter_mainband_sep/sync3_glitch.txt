@@ -1,0 +1,6 @@
+# Driven by a flop of the control clock in MainbandRxGate
+D2DMainbandModule rxDevice_late_REG 1'b0
+# Driven by flops of the transmit clock in RetryTx
+D2DMainbandModule io_state_flit_retry_(quiet|waitsForAck)_REG 1'b0
+# Driven by flops of the receive clock in LinkParityRx
+D2DMainbandModule errorBytes_REG.* 1'b0

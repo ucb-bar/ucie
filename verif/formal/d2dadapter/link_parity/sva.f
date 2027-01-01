@@ -1,0 +1,3 @@
+interfaces/link_parity_model.sv
+d2dadapter/link_parity/link_parity_fv.sv
+d2dadapter/link_parity/link_parity_inv.sv

@@ -1,0 +1,3 @@
+interfaces/sideband_packet_pkg.sv
+d2dadapter/parity_negotiation/parity_negotiation_fv.sv
+d2dadapter/parity_negotiation/parity_negotiation_inv.sv

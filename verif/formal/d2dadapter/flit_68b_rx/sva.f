@@ -1,0 +1,5 @@
+interfaces/spec_flit_pkg.sv
+interfaces/spec_retry_pkg.sv
+interfaces/retry_receive_model.sv
+d2dadapter/flit_68b_rx/flit68b_rx_fv.sv
+d2dadapter/flit_68b_rx/flit68b_rx_inv.sv

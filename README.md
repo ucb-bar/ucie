@@ -7,7 +7,8 @@ The controller implements the Protocol Layer, the Die-to-Die Adapter and the Log
 
 - **Package:** Standard Package, 16 or 8 Lanes
 - **Data rate:** 4 to 32 GT/s
-- **Protocol:** Streaming, Raw Format
+- **Protocol:** Streaming, all formats. Raw Format by default, Formats 2 to 6 with CRC and
+  Retry as a build setting
 - **Control:** Link training and status by software through registers
 
 ## Quick start
@@ -52,6 +53,7 @@ minutes, as it downloads the build tool Mill and compiles the Chisel code.
 | [Architecture](docs/architecture.md) | Layers, clocks, resets and data paths |
 | [Configuration](docs/configuration.md) | Build settings and presets |
 | [Assumptions](docs/assumptions.md) | Requirements on the PHY, the chip and the software |
+| [Flit formats](docs/flit_formats.md) | Build, use and limits of Formats 2 to 6 |
 | [Software](docs/software.md) | Link bring-up and use of the features |
 | [PHY tester bring-up](docs/phytest_bringup.md) | Registers and sequences of the PHY tester |
 

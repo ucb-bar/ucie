@@ -1,0 +1,7 @@
+# Rules proven in this target that exclude states the step can't exclude itself.
+#
+# Adapter ends a flit only with the gate shut,
+# assert_flit_rx_no_fill_with_gate_open.
+!a.dut.rx.io_over || !a.dut.rx.io_open
+# One format at a time, assert_flit_rx_format_built
+$onehot0({a.dut.rx.io_format_endHeader, a.dut.rx.io_format_startHeader, a.dut.rx.io_format_latOpt, a.dut.rx.io_format_latOptOptional})

@@ -10,7 +10,8 @@ describes:
 - [Clocks and resets](#clocks-and-resets)
 - [Timeouts](#timeouts)
 
-The figures show the default build in Raw Format.
+The figures show the default build in Raw Format. [Flit formats](flit_formats.md) describes the
+blocks that the setting `formats` adds.
 
 ## Layers
 

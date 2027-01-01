@@ -1,0 +1,16 @@
+# What a build with flit formats has besides controller.sgdc. run.sh reads both.
+current_design UcieController
+
+# Format changes only while every gate is shut, and the first flit comes
+# after sideband messages that are sent once it is in use. rxDivClk may stand
+# still until that flit, so no synchronizer can bring it over.
+cdc_false_path -from "UcieController.ucieDigital_d2dAdapter.d2dMainband.inUse_*" -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+
+# Whether Retry is on changes with the format, and the epoch flips while all is
+# shut. The receive side needs both on the first edge after a rest, too.
+cdc_false_path -from "UcieController.ucieDigital_d2dAdapter.d2dMainband.retryOn*" -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+cdc_false_path -from "UcieController.ucieDigital_d2dAdapter.d2dMainband.epoch*" -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+
+# Parity between the flits is agreed in a Retrain and taken over with every gate
+# shut. The first flit behind that already counts.
+cdc_false_path -from "UcieController.ucieDigital_d2dAdapter.d2dMainband.parityInUse*" -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock

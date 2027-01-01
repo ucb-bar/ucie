@@ -1,0 +1,2 @@
+interfaces/spec_fdi_pkg.sv
+regs/adapter_flit_regs/adapter_flit_regs_fv.sv

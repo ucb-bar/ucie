@@ -86,6 +86,7 @@ UVM coverage in percent, with VCS and 20 seeds, after exclusions:
 |---|---|---|
 | Defaults | See above | See above |
 | One of `serRatio=16`, `serRatio=8`, `serRatio=64 bytes=128`, `lanes=8`, `ncWidth=8`, `ncWidth=16` | Single blocks | Adapter, RDI controller and Protocol Layer |
+| `formats=all` | Single blocks at 64, 128 and 256 bytes | None |
 
 ## Analog Lanes
 
