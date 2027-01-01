@@ -1,0 +1,1 @@
+regs/controller_reset/controller_reset_fv.sv

@@ -1,0 +1,7 @@
+# Proof starts from any state, so every register would be unknown here.
+# register_resets covers the registers and the top level with the layers left
+# out, and the other targets cover one layer each.
+register_resets
+protocol_layer_sep
+d2d_adapter_regs
+rdi_reset_values
