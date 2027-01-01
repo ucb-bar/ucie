@@ -1,1 +1,2 @@
-logphy/linktraining/runtime_recal/RuntimeRecal_checker.sv
+interfaces/sideband_tx_count_props.sv
+logphy/linktraining/runtime_recal/runtime_recal_fv.sv
