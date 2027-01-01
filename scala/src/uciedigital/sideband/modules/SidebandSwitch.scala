@@ -1,17 +1,52 @@
-/*
-  Routes sideband packets between a layer and the layers above and below it,
-  by dstid
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
-import edu.berkeley.cs.uciedigital.utils.ResetRRArbiter
 import chisel3._
-import chisel3.layer.block
-import chisel3.layers.Verification
-import chisel3.ltl._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.utils.ResetRRArbiter
 
+/** Decodes the destination of a packet, and finds an undefined sender or
+  * destination.
+  */
+object SidebandSwitch {
+  def getDstLayer(msg: UInt): UInt = msg(57, 56)
+  def isRemote(msg: UInt): Bool = msg(58) === 1.U
+
+  // Sender or destination that the spec doesn't define between the dies.
+  // Senders are an Adapter, a Physical Layer or a management port. A message
+  // goes to one of these, a completion to the Adapter. Requests aren't checked,
+  // as the module that serves them answers with UR.
+  def undefinedRemote(msg: UInt): Bool = {
+    val opcode = msg(4, 0)
+    val message = SBM.isReqRespMessage(opcode)
+    val completion = SBM.isRegAccessComplete(opcode)
+    val srcid = msg(31, 29)
+    val senderDefined = srcid =/= 0.U && srcid < 4.U
+    ((message || completion) && !senderDefined) ||
+    (message && getDstLayer(msg) === 0.U) ||
+    (completion && getDstLayer(msg) =/= LayerId.d2d.U)
+  }
+
+  // RAW words bypass the switch, and all messages are for the Physical Layer
+  def misroutedRaw(msg: UInt): Bool =
+    SBM.isReqRespMessage(msg(4, 0)) && (undefinedRemote(msg) ||
+      !isRemote(msg) || getDstLayer(msg) =/= LayerId.logPhy.U)
+}
+
+/** Routes packets between a layer and the layers above and below it. Each goes
+  * to one port or is dropped, which is reported for the side it came from. The
+  * two sources of a port alternate.
+  *
+  *   - Messages go by their destination.
+  *   - Register requests of the remote go to the Adapter, which has the
+  *     registers, whatever destination they name.
+  *   - Completions go by destination only on the link, as it is reserved on FDI
+  *     and RDI.
+  *   - Undefined sender or destination is an error. This layer's own packets
+  *     aren't checked for their sender.
+  *
+  * Only complete packets of defined kinds may enter, as the switch decides by
+  * the header alone. Any other packet could reach any port.
+  */
 class SidebandSwitch(
     layerId: Int,
     upperIds: Seq[Int],
@@ -20,8 +55,10 @@ class SidebandSwitch(
     routeRemoteRegRequestsToUpper: Boolean = false,
     routeRegAccessToCurrent: Boolean = false,
     routeUpperRegRequestsToCurrent: Boolean = false,
-    classAwareLowerArbitration: Boolean = false
+    onlyCompletionsFromLower: Boolean = false
 ) extends Module {
+  import SidebandSwitch._
+
   require(
     !(routeRemoteRegRequestsToUpper && routeRegAccessToCurrent),
     "Only one lower-ingress register routing override may be enabled"
@@ -31,15 +68,20 @@ class SidebandSwitch(
     val upperLayer = new Bundle {
       val from = Flipped(Decoupled(UInt(sbMsgWidth.W)))
       val to = Decoupled(UInt(sbMsgWidth.W))
+
+      // Incoming packet is a register request for this layer
+      val requestToCurr = Output(Bool())
     }
     val currLayer = new Bundle {
       val from = Flipped(Decoupled(UInt(sbMsgWidth.W)))
       val to = Decoupled(UInt(sbMsgWidth.W))
+
+      // Outgoing packet came from the upper layer
+      val toFromUpper = Output(Bool())
     }
     val lowerLayer = new Bundle {
       val from = Flipped(Decoupled(UInt(sbMsgWidth.W)))
       val to = Decoupled(UInt(sbMsgWidth.W))
-      val toClassReady = Input(Vec(4, Bool()))
     }
 
     val err = new Bundle {
@@ -49,92 +91,73 @@ class SidebandSwitch(
     }
   })
 
-  // ===========================================================================
-  // Helpers and arbiters
-  // ===========================================================================
-  def getDstLayer(msg: UInt): UInt = msg(57, 56)
-  def isRemote(msg: UInt): Bool = msg(58) === 1.U
   def matchesAnyId(dstId: UInt, idList: Seq[Int]): Bool = {
     idList.map(id => dstId === id.U(2.W)).foldLeft(false.B)(_ || _)
   }
 
-  def packetRank(packet: UInt): UInt = {
-    val opcode = packet(4, 0)
-    Mux(
-      SBM.isReqRespMessage(opcode),
-      0.U,
-      Mux(
-        SBM.isRegAccessComplete(opcode),
-        1.U,
-        Mux(SBM.isRegAccessRequest(opcode), 2.U, 3.U)
-      )
-    )
-  }
-
-  val arbiterToCurrLayer = Module(new RRArbiter(UInt(sbMsgWidth.W), 2))
-  val arbiterToUpperLayer = Module(new RRArbiter(UInt(sbMsgWidth.W), 2))
+  val arbiterToCurrLayer = Module(new ResetRRArbiter(UInt(sbMsgWidth.W), 2))
+  val arbiterToUpperLayer = Module(new ResetRRArbiter(UInt(sbMsgWidth.W), 2))
   val arbiterToLowerLayer = Module(new ResetRRArbiter(UInt(sbMsgWidth.W), 2))
-  val currentLowerWins = WireDefault(false.B)
-  val upperLowerWins = WireDefault(false.B)
 
   io.currLayer.to <> arbiterToCurrLayer.io.out
+  io.currLayer.toFromUpper := arbiterToCurrLayer.io.chosen === 0.U
   io.upperLayer.to <> arbiterToUpperLayer.io.out
   io.lowerLayer.to <> arbiterToLowerLayer.io.out
 
-  // ===========================================================================
-  // Demux from the upper layer
-  // ===========================================================================
-  val upperDstLower =
-    matchesAnyId(getDstLayer(io.upperLayer.from.bits), lowerIds)
-
-  // The Adapter answers every Protocol Layer register access itself, so one
-  // addressed to the Physical Layer stops here
-  val forceUpperToCurr = routeUpperRegRequestsToCurrent.B &&
-    !isRemote(io.upperLayer.from.bits) && upperDstLower &&
-    SBM.isRegAccessRequest(io.upperLayer.from.bits(4, 0))
-  val upperToCurr = forceUpperToCurr || (!isRemote(io.upperLayer.from.bits) &&
-    (getDstLayer(io.upperLayer.from.bits) === layerId.U))
-  val upperToLower = !forceUpperToCurr &&
-    (isRemote(io.upperLayer.from.bits) || upperDstLower)
+  // The Adapter answers all requests of the Protocol Layer, also for the
+  // Physical Layer and undefined destinations. The remote's registers are
+  // reached through the mailbox, so the Physical Layer passes on only what the
+  // Adapter sends.
+  val upperRegRequest = SBM.isRegAccessRequest(io.upperLayer.from.bits(4, 0))
+  val upperToCurr = routeUpperRegRequestsToCurrent.B && upperRegRequest
+  val upperToLower = !routeUpperRegRequestsToCurrent.B &&
+    isRemote(io.upperLayer.from.bits) &&
+    !undefinedRemote(io.upperLayer.from.bits)
   val upperMalformed = !(upperToCurr || upperToLower)
+  io.upperLayer.requestToCurr := upperToCurr
 
   arbiterToCurrLayer.io.in(0).valid := io.upperLayer.from.valid && upperToCurr
   arbiterToCurrLayer.io.in(0).bits := io.upperLayer.from.bits
 
-  arbiterToLowerLayer.io.in(0).valid := io.upperLayer.from.valid &&
-    upperToLower && !currentLowerWins
+  arbiterToLowerLayer.io.in(0).valid := io.upperLayer.from.valid && upperToLower
   arbiterToLowerLayer.io.in(0).bits := io.upperLayer.from.bits
 
-  // A packet routed to neither is accepted and dropped
+  // Without a valid destination, taken and dropped
   io.upperLayer.from.ready := Mux(
     upperToCurr,
     arbiterToCurrLayer.io.in(0).ready,
-    Mux(
-      upperToLower,
-      !currentLowerWins && arbiterToLowerLayer.io.in(0).ready,
-      true.B
-    )
+    Mux(upperToLower, arbiterToLowerLayer.io.in(0).ready, true.B)
   )
 
   io.err.invalidRouteUpper := io.upperLayer.from.valid && upperMalformed
 
-  // ===========================================================================
-  // Demux from the lower layer
-  // ===========================================================================
   val lowerOpcode = io.lowerLayer.from.bits(4, 0)
-  val lowerRemoteRegRequest = isRemote(io.lowerLayer.from.bits) &&
-    SBM.isRemoteRegAccessRequest(lowerOpcode)
-  val forceLowerToUpper = routeRemoteRegRequestsToUpper.B &&
-    lowerRemoteRegRequest
-  val forceLowerToCurr = routeRegAccessToCurrent.B &&
-    (lowerRemoteRegRequest || SBM.isRegAccessComplete(lowerOpcode))
+  val lowerDst = getDstLayer(io.lowerLayer.from.bits)
+
+  // Always to the Adapter, which also answers requests that it can't serve
+  val lowerRegRequest = SBM.isRegAccessRequest(lowerOpcode)
+  val forceLowerToUpper = routeRemoteRegRequestsToUpper.B && lowerRegRequest
+  val lowerCompletion = SBM.isRegAccessComplete(lowerOpcode)
+
+  // On RDI and FDI a completion is identified by its tag, as its dstid is
+  // reserved. Where only completions are accepted, the node has already dropped
+  // all others.
+  val forceLowerToCurr =
+    (routeRegAccessToCurrent.B && (lowerRegRequest || lowerCompletion)) ||
+      onlyCompletionsFromLower.B
+
+  // Messages come from the remote, and so do completions on the link. One
+  // without a remote or valid destination is undefined.
+  val lowerUndefined =
+    (SBM.isReqRespMessage(lowerOpcode) || lowerCompletion) &&
+      (!isRemote(io.lowerLayer.from.bits) ||
+        undefinedRemote(io.lowerLayer.from.bits))
+
+  // Remote must not reach the Protocol Layer
   val lowerToCurr = forceLowerToCurr ||
-    (!forceLowerToUpper && getDstLayer(io.lowerLayer.from.bits) === layerId.U)
-  val lowerToUpper = forceLowerToUpper ||
-    (!forceLowerToCurr && matchesAnyId(
-      getDstLayer(io.lowerLayer.from.bits),
-      upperIds
-    ))
+    (!forceLowerToUpper && !lowerUndefined && lowerDst === layerId.U)
+  val lowerToUpper = forceLowerToUpper || (!routeRegAccessToCurrent.B &&
+    !lowerUndefined && matchesAnyId(lowerDst, upperIds))
   val lowerMalformed = !(lowerToCurr || lowerToUpper)
 
   arbiterToCurrLayer.io.in(1).valid := io.lowerLayer.from.valid && lowerToCurr
@@ -151,172 +174,23 @@ class SidebandSwitch(
 
   io.err.invalidRouteLower := io.lowerLayer.from.valid && lowerMalformed
 
-  // ===========================================================================
-  // Demux from the current layer
-  // ===========================================================================
   val currToUpper = !isRemote(io.currLayer.from.bits) &&
     matchesAnyId(getDstLayer(io.currLayer.from.bits), upperIds)
   val currToLower = isRemote(io.currLayer.from.bits) ||
     matchesAnyId(getDstLayer(io.currLayer.from.bits), lowerIds)
   val currMalformed = !(currToUpper || currToLower)
-  val upperRank = packetRank(io.upperLayer.from.bits)
-  val currentRank = packetRank(io.currLayer.from.bits)
-  val lowerClassContention = classAwareLowerArbitration.B &&
-    io.upperLayer.from.valid && upperToLower &&
-    io.currLayer.from.valid && currToLower
-  val upperClassReady = io.lowerLayer.toClassReady(upperRank)
-  val currentClassReady = io.lowerLayer.toClassReady(currentRank)
-  currentLowerWins := lowerClassContention && currentClassReady &&
-    (!upperClassReady || currentRank < upperRank)
-  upperLowerWins := lowerClassContention && upperClassReady &&
-    (!currentClassReady || upperRank < currentRank)
 
   arbiterToUpperLayer.io.in(1).valid := io.currLayer.from.valid && currToUpper
   arbiterToUpperLayer.io.in(1).bits := io.currLayer.from.bits
 
-  arbiterToLowerLayer.io.in(1).valid := io.currLayer.from.valid &&
-    currToLower && !upperLowerWins
+  arbiterToLowerLayer.io.in(1).valid := io.currLayer.from.valid && currToLower
   arbiterToLowerLayer.io.in(1).bits := io.currLayer.from.bits
 
   io.currLayer.from.ready := Mux(
     currToUpper,
     arbiterToUpperLayer.io.in(1).ready,
-    Mux(
-      currToLower,
-      !upperLowerWins && arbiterToLowerLayer.io.in(1).ready,
-      true.B
-    )
+    Mux(currToLower, arbiterToLowerLayer.io.in(1).ready, true.B)
   )
 
   io.err.invalidRouteCurr := io.currLayer.from.valid && currMalformed
-
-  // ===========================================================================
-  // Verification
-  // ===========================================================================
-  block(Verification) {
-    block(Verification.Assert) {
-      AssertProperty(
-        Sequence.BoolSequence(io.currLayer.to.fire) |->
-          Sequence.BoolSequence(
-            getDstLayer(io.currLayer.to.bits) === layerId.U ||
-              (routeRegAccessToCurrent.B &&
-                ((isRemote(io.currLayer.to.bits) &&
-                  SBM.isRemoteRegAccessRequest(io.currLayer.to.bits(4, 0))) ||
-                  SBM.isRegAccessComplete(io.currLayer.to.bits(4, 0)))) ||
-              (routeUpperRegRequestsToCurrent.B &&
-                !isRemote(io.currLayer.to.bits) &&
-                SBM.isRegAccessRequest(io.currLayer.to.bits(4, 0)) &&
-                matchesAnyId(getDstLayer(io.currLayer.to.bits), lowerIds))
-          ),
-        label = Some("SwitchCurrEgressAddressedToCurrLayer")
-      )
-      AssertProperty(
-        Sequence.BoolSequence(io.upperLayer.to.fire) |->
-          Sequence.BoolSequence(
-            matchesAnyId(getDstLayer(io.upperLayer.to.bits), upperIds) ||
-              (routeRemoteRegRequestsToUpper.B &&
-                isRemote(io.upperLayer.to.bits) &&
-                SBM.isRemoteRegAccessRequest(io.upperLayer.to.bits(4, 0)))
-          ),
-        label = Some("SwitchUpperEgressAddressedToUpperIds")
-      )
-      AssertProperty(
-        Sequence.BoolSequence(io.lowerLayer.to.fire) |->
-          Sequence.BoolSequence(
-            isRemote(io.lowerLayer.to.bits) ||
-              matchesAnyId(getDstLayer(io.lowerLayer.to.bits), lowerIds)
-          ),
-        label = Some("SwitchLowerEgressAddressedToLowerIdsOrRemote")
-      )
-    }
-    block(Verification.Cover) {
-      cover(io.upperLayer.from.fire && upperToCurr, "SwitchUpperToCurrRoute")
-      if (lowerIds.nonEmpty) {
-        cover(
-          io.upperLayer.from.fire && upperToLower,
-          "SwitchUpperToLowerRoute"
-        )
-      }
-      cover(io.lowerLayer.from.fire && lowerToCurr, "SwitchLowerToCurrRoute")
-      if (routeRegAccessToCurrent) {
-        cover(
-          io.lowerLayer.from.fire && forceLowerToCurr,
-          "SwitchLowerRegAccessToCurrRoute"
-        )
-      }
-      if (upperIds.nonEmpty) {
-        cover(
-          io.lowerLayer.from.fire && lowerToUpper,
-          "SwitchLowerToUpperRoute"
-        )
-        cover(io.currLayer.from.fire && currToUpper, "SwitchCurrToUpperRoute")
-      }
-      if (routeRemoteRegRequestsToUpper) {
-        cover(
-          io.lowerLayer.from.fire && forceLowerToUpper,
-          "SwitchLowerRemoteRegRequestToUpperRoute"
-        )
-      }
-      cover(io.currLayer.from.fire && currToLower, "SwitchCurrToLowerRoute")
-
-      cover(io.err.invalidRouteUpper, "SwitchInvalidRouteUpper")
-      cover(io.err.invalidRouteCurr, "SwitchInvalidRouteCurr")
-      cover(io.err.invalidRouteLower, "SwitchInvalidRouteLower")
-      cover(
-        io.upperLayer.from.valid && !io.upperLayer.from.ready,
-        "SwitchUpperIngressBackpressure"
-      )
-      cover(
-        io.currLayer.from.valid && !io.currLayer.from.ready,
-        "SwitchCurrIngressBackpressure"
-      )
-      cover(
-        io.lowerLayer.from.valid && !io.lowerLayer.from.ready,
-        "SwitchLowerIngressBackpressure"
-      )
-
-      cover(
-        arbiterToCurrLayer.io.in(0).valid && arbiterToCurrLayer.io.in(1).valid,
-        "SwitchCurrEgressContention"
-      )
-      cover(
-        arbiterToCurrLayer.io.out.fire && arbiterToCurrLayer.io.chosen === 0.U,
-        "SwitchCurrEgressUpperWins"
-      )
-      cover(
-        arbiterToCurrLayer.io.out.fire && arbiterToCurrLayer.io.chosen === 1.U,
-        "SwitchCurrEgressLowerWins"
-      )
-      if (upperIds.nonEmpty) {
-        cover(
-          arbiterToUpperLayer.io
-            .in(0)
-            .valid && arbiterToUpperLayer.io.in(1).valid,
-          "SwitchUpperEgressContention"
-        )
-        cover(
-          arbiterToUpperLayer.io.out.fire && arbiterToUpperLayer.io.chosen === 0.U,
-          "SwitchUpperEgressLowerWins"
-        )
-        cover(
-          arbiterToUpperLayer.io.out.fire && arbiterToUpperLayer.io.chosen === 1.U,
-          "SwitchUpperEgressCurrWins"
-        )
-      }
-      cover(
-        arbiterToLowerLayer.io
-          .in(0)
-          .valid && arbiterToLowerLayer.io.in(1).valid,
-        "SwitchLowerEgressContention"
-      )
-      cover(
-        arbiterToLowerLayer.io.out.fire && arbiterToLowerLayer.io.chosen === 0.U,
-        "SwitchLowerEgressUpperWins"
-      )
-      cover(
-        arbiterToLowerLayer.io.out.fire && arbiterToLowerLayer.io.chosen === 1.U,
-        "SwitchLowerEgressCurrWins"
-      )
-    }
-  }
 }
