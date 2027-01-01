@@ -1,0 +1,5 @@
+interfaces/spec_flit_crc_pkg.sv
+interfaces/spec_flit_crc_props.sv
+interfaces/flit_crcs_model.sv
+d2dadapter/flit_256b_crc/flit256_b_crc_fv.sv
+d2dadapter/flit_256b_crc/flit256_b_crc_inv.sv
