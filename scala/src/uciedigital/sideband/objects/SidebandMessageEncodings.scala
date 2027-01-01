@@ -1,12 +1,9 @@
-/*
-  Sideband opcodes and message encodings
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
 import chisel3.util._
 
+/** Opcodes of sideband packets. */
 object SBMsgOpcode extends ChiselEnum {
   val MemoryRead_32b = Value("b00000".U(5.W))
   val MemoryWrite_32b = Value("b00001".U(5.W))
@@ -51,6 +48,7 @@ object SBMsgOpcode extends ChiselEnum {
   ) ++ OpsWithoutData
 }
 
+/** Status codes and messages of the sideband. */
 object SBM {
   val SC = "b000".U(3.W)
   val UR = "b001".U(3.W)
@@ -709,7 +707,7 @@ object SBM {
     "h0A".U(8.W)
   )
 
-  // Named DONE as in the message table. The training chapter calls it END.
+  // DONE as in the message table. The training chapter calls it END.
   def MBTRAIN_VALTRAINVREF_DONE_REQ = MixedVecInit(
     SBMsgOpcode.MessageWithoutData.asUInt,
     "hB5".U(8.W),
@@ -863,7 +861,8 @@ object SBM {
     "h1A".U(8.W)
   )
 
-  // Shares 1Fh with the unused RXDESKEW EQ Preset, so decode it by state
+  // Same code as the unused RXDESKEW EQ Preset, so the state decides which one
+  // it is
   def MBTRAIN_LINKSPEED_EXIT_TO_PHY_RETRAIN_REQ = MixedVecInit(
     SBMsgOpcode.MessageWithoutData.asUInt,
     "hB5".U(8.W),
@@ -1110,9 +1109,6 @@ object SBM {
     "h1C".U(8.W)
   )
 
-  // ===========================================================================
-  // Vendor Defined messages
-  // ===========================================================================
   def VENDOR_DEFINED_MESSAGE =
     MixedVecInit(SBMsgOpcode.MessageWithoutData.asUInt, "hFF".U(8.W))
   def VENDOR_DEFINED_MESSAGE_WITH_DATA =
@@ -1126,9 +1122,23 @@ object SBM {
       opcode === SBMsgOpcode.CompletionWith32bData.asUInt |
       opcode === SBMsgOpcode.CompletionWith64bData.asUInt)
 
+  // Upper half of a 32 bit payload is sent as 0 on RDI and FDI
+  def has32bData(opcode: UInt) = Seq(
+    SBMsgOpcode.MemoryWrite_32b,
+    SBMsgOpcode.DMSRegisterWrite_32b,
+    SBMsgOpcode.ConfigurationWrite_32b,
+    SBMsgOpcode.CompletionWith32bData
+  ).map(_.asUInt === opcode).reduce(_ || _)
+
   def isReqRespMessage(opcode: UInt) =
     (opcode === SBMsgOpcode.MessageWithoutData.asUInt |
       opcode === SBMsgOpcode.MessageWith64bData.asUInt)
+
+  // Kinds of packet on a Link without management transport, which this design
+  // never negotiates
+  def isSupported(opcode: UInt) =
+    isReqRespMessage(opcode) || isRegAccessRequest(opcode) ||
+      isRegAccessComplete(opcode)
 
   def isRegAccessRequest(opcode: UInt) = Seq(
     SBMsgOpcode.MemoryRead_32b,
@@ -1157,7 +1167,7 @@ object SBM {
   ).map(_.asUInt === opcode).reduce(_ || _)
 }
 
-// srcid and dstid encodings
+/** Encodings of srcid and dstid. */
 object SBSourceDestination {
   val codes: Map[String, String] = Map(
     "Stack0ProtocolLayer" -> "b000",
@@ -1178,12 +1188,16 @@ object SBSourceDestination {
       )
 }
 
+/** Code of each layer in the lower two bits of dstid. */
 object LayerId {
   val protocol = 0
   val d2d = 1
   val logPhy = 2
 }
 
+/** Creates a packet with its parity bits at 0, which the node that sends it
+  * sets.
+  */
 object SBMsgCreate {
   def apply(
       base: MixedVec[UInt],
@@ -1240,17 +1254,134 @@ object SBMsgCreate {
   }
 }
 
+/** Fields of a packet by name. */
 object SBMsgField {
-  // Read SBMsgCreate packet fields only through these
+  // Read the fields of a packet from SBMsgCreate only through these
   def msgInfo(msg: UInt): UInt = msg(55, 40)
   def data(msg: UInt): UInt = msg(127, 64)
   def opcode(msg: UInt): UInt = msg(4, 0)
   def msgCode(msg: UInt): UInt = msg(21, 14)
+  def srcid(msg: UInt): UInt = msg(31, 29)
 
-  // msgCode FFh, which is exempt from sinking
+  // msgCode FFh. An unsupported one doesn't have to be taken.
   def isVendorDefined(msg: UInt): Bool = msgCode(msg) === "hFF".U(8.W)
 }
 
+/** Spec's messages for an Adapter, including features that this one never
+  * negotiates.
+  */
+object AdapterMessages {
+  // Defined values of MsgInfo. A field that is only Reserved is ignored.
+  private val anyInfo = (_: UInt) => true.B
+  private val stall = "hFFFF".U(16.W)
+  private val regularOrStall = (info: UInt) => info === 0.U || info === stall
+  private val stackOrStall = (info: UInt) => info <= 1.U || info === stall
+  private val creditReturn = (info: UInt) => info <= 4.U
+
+  private def defined: Seq[(MixedVec[UInt], UInt => Bool)] = Seq(
+    SBM.NOP_CRD -> creditReturn,
+    SBM.LINKMGMT_ADAPTER0_REQ_ACTIVE -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER0_REQ_L1 -> anyInfo,
+    SBM.LINKMGMT_ADAPTER0_REQ_L2 -> anyInfo,
+    SBM.LINKMGMT_ADAPTER0_REQ_LINKRESET -> anyInfo,
+    SBM.LINKMGMT_ADAPTER0_REQ_DISABLE -> anyInfo,
+    SBM.LINKMGMT_ADAPTER0_RSP_ACTIVE -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER0_RSP_PMNAK -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER0_RSP_L1 -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER0_RSP_L2 -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER0_RSP_LINKRESET -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER0_RSP_DISABLE -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER1_REQ_ACTIVE -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER1_REQ_L1 -> anyInfo,
+    SBM.LINKMGMT_ADAPTER1_REQ_L2 -> anyInfo,
+    SBM.LINKMGMT_ADAPTER1_REQ_LINKRESET -> anyInfo,
+    SBM.LINKMGMT_ADAPTER1_REQ_DISABLE -> anyInfo,
+    SBM.LINKMGMT_ADAPTER1_RSP_ACTIVE -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER1_RSP_PMNAK -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER1_RSP_L1 -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER1_RSP_L2 -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER1_RSP_LINKRESET -> regularOrStall,
+    SBM.LINKMGMT_ADAPTER1_RSP_DISABLE -> regularOrStall,
+    SBM.PARITY_FEATURE_REQ -> anyInfo,
+    SBM.PARITY_FEATURE_ACK -> regularOrStall,
+    SBM.PARITY_FEATURE_NAK -> regularOrStall,
+    SBM.ERRMSG_CORRECTABLE -> anyInfo,
+    SBM.ERRMSG_NONFATAL -> anyInfo,
+    SBM.ERRMSG_FATAL -> anyInfo,
+    SBM.ADVCAP_ADAPTER -> regularOrStall,
+    SBM.FINCAP_ADAPTER -> regularOrStall,
+    SBM.ADVCAP_CXL -> stackOrStall,
+    SBM.FINCAP_CXL -> stackOrStall,
+    SBM.MULTIPROT_ADVCAP_ADAPTER -> regularOrStall,
+    SBM.MULTIPROT_FINCAP_ADAPTER -> regularOrStall
+  )
+
+  // Unsupported vendor defined message is dropped and isn't an error
+  def isUndefined(packet: UInt): Bool =
+    SBM.isReqRespMessage(SBMsgField.opcode(packet)) &&
+      !SBMsgField.isVendorDefined(packet) &&
+      !defined
+        .map { case (message, infoDefined) =>
+          SBMsgCompare(packet, message) &&
+          infoDefined(SBMsgField.msgInfo(packet))
+        }
+        .reduce(_ || _)
+}
+
+/** Defined values of MsgInfo in the training messages. A field that is only
+  * Reserved is ignored.
+  */
+object PhyMessages {
+  private val anyInfo = (_: UInt) => true.B
+  private val zero = (info: UInt) => info === 0.U
+  private val zeroOrStall = (info: UInt) =>
+    info === 0.U || info === "hFFFF".U(16.W)
+  private val retrainEncoding = (info: UInt) =>
+    Seq(1, 2, 4).map(info(2, 0) === _.U).reduce(_ || _)
+  private val adjustStatus = (info: UInt) => info(1, 0) =/= 0.U
+
+  // All other supported messages have 0000h
+  private def notZero: Seq[(MixedVec[UInt], UInt => Bool)] = Seq(
+    // Error threshold or results
+    SBM.START_TX_INIT_D2C_POINT_TEST_REQ -> anyInfo,
+    SBM.START_TX_INIT_D2C_EYE_SWEEP_REQ -> anyInfo,
+    SBM.START_RX_INIT_D2C_POINT_TEST_REQ -> anyInfo,
+    SBM.START_RX_INIT_D2C_EYE_SWEEP_REQ -> anyInfo,
+    SBM.TX_INIT_D2C_RESULTS_RESP -> anyInfo,
+    SBM.RX_INIT_D2C_RESULTS_RESP -> anyInfo,
+    SBM.SBINIT_OUT_OF_RESET -> anyInfo,
+    SBM.MBINIT_REPAIRCLK_RESULT_RESP -> anyInfo,
+    SBM.MBINIT_REPAIRCLK_CHECK_RESULT_RESP -> anyInfo,
+    SBM.MBINIT_REPAIRVAL_RESULT_RESP -> anyInfo,
+    SBM.MBINIT_REVERSALMB_RESULT_RESP -> anyInfo,
+
+    // Defined Lane maps depend on the width, so the receiving state checks
+    // the code
+    SBM.MBINIT_REPAIRMB_APPLY_DEGRADE_REQ -> anyInfo,
+    SBM.MBTRAIN_REPAIR_APPLY_DEGRADE_REQ -> anyInfo,
+    SBM.MBTRAIN_LINKSPEED_DONE_RESP -> zeroOrStall,
+    SBM.PHYRETRAIN_RETRAIN_START_REQ -> retrainEncoding,
+    SBM.PHYRETRAIN_RETRAIN_START_RESP -> retrainEncoding,
+    SBM.RECAL_TRACK_TX_ADJUST_REQ -> anyInfo,
+    SBM.RECAL_TRACK_TX_ADJUST_RESP -> adjustStatus,
+
+    // Remote ends the Link anyway, as an error here would
+    SBM.TRAINERROR_ENTRY_REQ -> anyInfo
+  )
+
+  def isInfoDefined(packet: UInt): Bool = {
+    val info = SBMsgField.msgInfo(packet)
+    val listed = notZero.map { case (message, infoDefined) =>
+      (SBMsgCompare(packet, message), infoDefined(info))
+    }
+    val isListed = listed.map(_._1).reduce(_ || _)
+    Mux(isListed, Mux1H(listed), zero(info))
+  }
+}
+
+/** Compares only the opcode and the message codes, not MsgInfo, the sender or
+  * the data.
+  */
 object SBMsgCompare {
   def apply(incMsg: UInt, base: MixedVec[UInt]): Bool = {
     val opcode = base(0)

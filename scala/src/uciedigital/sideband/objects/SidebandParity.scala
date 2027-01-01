@@ -1,23 +1,21 @@
-/*
-  The sideband packet parity, shared by both nodes so they cannot drift. A
-  parity error is an Uncorrectable Internal Error.
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
 import chisel3.util._
 
+/** Parity of sideband packets, for sender and receiver. */
 object SidebandParity {
-  // Priority packets and Management Port messages with data use a different
-  // header layout
+  // Priority packets and Management Port messages with data have another header
+  // format
   def usesDp(opcode: UInt): Bool =
     !(SBMsgOpcode.OpsThatDontUseDPField.map(_.asUInt === opcode).reduce(_ || _))
 
-  // CP at [62] is even parity over header [61:0], so it excludes CP and DP
+  // CP at [62] is the even parity of header bits [61:0], without CP and DP
   def cp(packet: UInt): Bool = packet(61, 0).xorR
 
-  // DP at [63] is even parity over payload [127:64]
+  def cpWrong(packet: UInt): Bool = packet(62) ^ cp(packet)
+
+  // DP at [63] is the even parity of the payload [127:64]
   def dp(packet: UInt, applies: Bool): Bool =
     Mux(applies, packet(127, 64), 0.U).xorR
 
@@ -33,11 +31,11 @@ object SidebandParity {
     def any: Bool = cp || dp
   }
 
-  // A packet with no data payload sets DP to 0b, so a set bit is the error
+  // DP is 0 without a payload, so a set bit is an error
   def check(packet: UInt): Errors = {
     val opcode = packet(4, 0)
 
-    val cpError = packet(62) ^ cp(packet)
+    val cpError = cpWrong(packet)
 
     val standardNoData = Seq(
       SBMsgOpcode.MemoryRead_32b,
