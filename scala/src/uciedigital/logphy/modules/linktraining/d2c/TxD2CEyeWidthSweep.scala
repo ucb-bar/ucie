@@ -1,26 +1,30 @@
-/*
-  Transmitter-initiated Data to Clock eye width sweep, requester and
-  responder
- */
-
 package edu.berkeley.cs.uciedigital.logphy
-
-import edu.berkeley.cs.uciedigital.sideband._
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.{AfeParams, SidebandParams}
+import edu.berkeley.cs.uciedigital.sideband._
 
-// Directions are from the module that uses the requester
+/** Ports of the requester. */
 class TxInitEyeWidthSweepRequesterInterfaceIO(afeParams: AfeParams)
     extends Bundle {
   val done = Input(Bool())
-  val eyeSweepTestResults = Flipped(Valid(Vec(afeParams.mbLanes, UInt(1.W))))
+  val eyeSweepTestResults = Flipped(
+    Valid(new D2CTestResults(afeParams.mbLanes))
+  )
 
   val start = Output(Bool())
   val linkTrainingParameters = Flipped(new LinkOperationParameters)
   val patternType = Output(PatternSelect())
 }
 
+/** Requester of the Transmitter initiated eye width sweep, for our Transmitter.
+  *
+  * It gets the remote's result for each step and then waits for the tuner,
+  * which moves the phase and decides to repeat or to finish. While `txHold` is
+  * high, the tuner must not change the timing of our Transmitter, or a step
+  * would mix two settings.
+  */
 class TxD2CEyeWidthSweepRequester(
     afeParams: AfeParams,
     sbParams: SidebandParams
@@ -33,15 +37,19 @@ class TxD2CEyeWidthSweepRequester(
     val patternWriterIo = Flipped(new PatternWriterIO)
     val usingPatternWriter = Output(Bool())
     val linkTrainingParameters = new LinkOperationParameters
-    val txInitEyeWidthSweepResults = Valid(Vec(afeParams.mbLanes, UInt(1.W)))
+    val txInitEyeWidthSweepResults =
+      Valid(new D2CTestResults(afeParams.mbLanes))
     val decision = Flipped(Decoupled(PhyEyeDecisionKind()))
     val txHold = Output(Bool())
   })
 
-  // ===========================================================================
-  // State and sideband
-  // ===========================================================================
-  val sbMsgExchanger = Module(new SidebandMessageExchanger(sbParams))
+  val sbMsgExchanger = Module(
+    new SidebandMessageExchanger(
+      sbParams,
+      readsSent = false,
+      readsReceived = false
+    )
+  )
 
   val patternTypeReg = RegInit(PatternSelect.VALTRAIN)
   val comparisonModeReg = RegInit(ComparisonMode.PERLANE)
@@ -54,59 +62,42 @@ class TxD2CEyeWidthSweepRequester(
   sbMsgExchanger.io.clear := currentState =/= nextState
   sbMsgExchanger.io.sbLaneIo <> io.sbLaneIo
 
-  // ===========================================================================
-  // Results
-  // ===========================================================================
   val txInitEyeWidthSweepResults = WireInit(
-    VecInit(Seq.fill(afeParams.mbLanes)(0.U(1.W)))
+    0.U.asTypeOf(new D2CTestResults(afeParams.mbLanes))
   )
-  switch(comparisonModeReg) {
-    is(ComparisonMode.AGGREGATE) {
-      // MsgInfo[4] is the aggregate result
-      txInitEyeWidthSweepResults(0) := SBMsgField.msgInfo(
-        sbMsgExchanger.io.resp.bits
-      )(4)
-    }
-    is(ComparisonMode.PERLANE) {
-      switch(patternTypeReg) {
-        is(PatternSelect.VALTRAIN) {
-          // MsgInfo[5] is the Valid Lane result
-          txInitEyeWidthSweepResults(0) := SBMsgField.msgInfo(
-            sbMsgExchanger.io.resp.bits
-          )(5)
-        }
-        is(PatternSelect.LFSR, PatternSelect.PERLANEID) {
-          for (i <- 0 until afeParams.mbLanes) {
-            txInitEyeWidthSweepResults(i) := sbMsgExchanger.io.resp.bits(64 + i)
-          }
-        }
-      }
-    }
+
+  // MsgInfo[5] is the result of the Valid Lane, MsgInfo[4] that of all Lanes
+  // together
+  txInitEyeWidthSweepResults.validPass :=
+    SBMsgField.msgInfo(sbMsgExchanger.reply.bits)(5)
+  txInitEyeWidthSweepResults.cumulative.valid :=
+    comparisonModeReg === ComparisonMode.AGGREGATE
+  txInitEyeWidthSweepResults.cumulative.bits :=
+    SBMsgField.msgInfo(sbMsgExchanger.reply.bits)(4)
+  for (i <- 0 until afeParams.mbLanes) {
+    txInitEyeWidthSweepResults.lanes(i) :=
+      SBMsgField.data(sbMsgExchanger.reply.bits)(i)
   }
 
   val resultValid = RegInit(false.B)
-  val resultsReg = RegInit(VecInit(Seq.fill(afeParams.mbLanes)(0.U(1.W))))
+  val resultsReg = RegInit(0.U.asTypeOf(new D2CTestResults(afeParams.mbLanes)))
 
   io.txInitEyeWidthSweepResults.valid := resultValid
   io.txInitEyeWidthSweepResults.bits := resultsReg
 
-  // ===========================================================================
-  // Start and pattern writer
-  // ===========================================================================
   val inProgress = RegInit(false.B)
 
-  // Latched at start with patternType, so the start req and this test use
-  // the same params.
+  // Stored, so that the start req and this test use the same settings
   val startReqData = RegInit(0.U(64.W))
   val startReqThreshold = RegInit(0.U(16.W))
 
-  // Callers hold or pulse start, so latch its edge
+  // `start` can be a pulse or a level, so its edge is stored
   val startArmed = RegInit(false.B)
   val startPrev = RegNext(io.start, false.B)
   when(io.start && !startPrev && !inProgress) {
     startArmed := true.B
 
-    // MBTrainSM drives patternType for about a cycle, so sample it here
+    // MBTrainSM drives patternType for about a cycle, so it is stored
     patternTypeReg := io.patternType
     startReqData := LinkOperationParameters.startReqData(
       io.linkTrainingParameters
@@ -120,6 +111,8 @@ class TxD2CEyeWidthSweepRequester(
   io.done := false.B
   io.patternWriterIo.req.valid := false.B
   io.patternWriterIo.req.bits.patternType := patternTypeReg
+  io.patternWriterIo.req.bits.mode :=
+    LinkOperationParameters.patternModeFromReq(startReqData)
   io.usingPatternWriter := inProgress
 
   io.decision.ready := false.B
@@ -127,8 +120,8 @@ class TxD2CEyeWidthSweepRequester(
   // ===========================================================================
   // State machine
   // ===========================================================================
-  // Low from the results resp to the decision, when the tuner moves the
-  // phase for the next step
+  // Low from the results resp to the decision, as the tuner then moves the
+  // phase
   io.txHold := (currentState === 0.U && startArmed) || currentState === 1.U ||
     (currentState === 2.U && !sbMsgExchanger.io.exchDone)
 
@@ -173,7 +166,7 @@ class TxD2CEyeWidthSweepRequester(
       sbMsgExchanger.io.rxRefBitPattern.valid := true.B
       sbMsgExchanger.io.rxRefBitPattern.bits := SBM.TX_INIT_D2C_RESULTS_RESP
 
-      when(sbMsgExchanger.io.resp.valid) {
+      when(sbMsgExchanger.reply.valid) {
         resultValid := true.B
         resultsReg := txInitEyeWidthSweepResults
       }
@@ -207,13 +200,17 @@ class TxD2CEyeWidthSweepRequester(
   }
 }
 
+/** Ports of the responder. */
 class TxInitEyeWidthSweepResponderInterfaceIO extends Bundle {
-  val done = Input(Bool())
-
   val start = Output(Bool())
   val patternType = Output(PatternSelect())
 }
 
+/** Responder of the Transmitter initiated eye width sweep, which compares the
+  * remote's pattern at each step and sends only the final result. While
+  * `rxHold` is high, the tuner must not change the timing of our Receiver, or a
+  * step would mix two settings.
+  */
 class TxD2CEyeWidthSweepResponder(
     afeParams: AfeParams,
     sbParams: SidebandParams
@@ -223,22 +220,20 @@ class TxD2CEyeWidthSweepResponder(
     val done = Output(Bool())
     val sbLaneIo = new SidebandLaneIO(sbParams)
     val patternType = Input(PatternSelect())
+    val rxLaneMask = Input(UInt(afeParams.mbLanes.W))
     val patternReaderIo = Flipped(new PatternReaderClientIO(afeParams.mbLanes))
     val usingPatternReader = Output(Bool())
     val rxHold = Output(Bool())
   })
 
-  // ===========================================================================
-  // State and sideband
-  // ===========================================================================
   val sbMsgExchanger = Module(new SidebandMessageExchanger(sbParams))
 
   val numStates = 5
   val currentState = RegInit(0.U(log2Ceil(numStates).W))
   val nextState = WireInit(currentState)
 
-  // State 3 already took the next step's LFSR_CLEAR_ERROR_REQ, so state 1
-  // answers it without waiting
+  // State 3 has already taken the LFSR_CLEAR_ERROR_REQ of the next step, so
+  // state 1 answers without waiting
   val gotLFSRClearReq = RegInit(
     false.B
   )
@@ -246,6 +241,10 @@ class TxD2CEyeWidthSweepResponder(
   val patternTypeReg = RegInit(PatternSelect.VALTRAIN)
   val comparisonModeReg = RegInit(ComparisonMode.PERLANE)
   val maxErrorThresholdReg = RegInit(0.U(16.W))
+  val burstModeReg = RegInit(false.B)
+  val patternUiReg = RegInit(0.U(16.W))
+  val idleUiReg = RegInit(0.U(LinkOperationParameters.idleUiWidth.W))
+  val iterationCountReg = RegInit(0.U(16.W))
 
   SidebandMessageExchanger.tieOff(sbMsgExchanger)
   sbMsgExchanger.io.clear := currentState =/= nextState
@@ -253,7 +252,7 @@ class TxD2CEyeWidthSweepResponder(
   sbMsgExchanger.io.sbLaneIo.rx.valid := io.sbLaneIo.rx.valid
   sbMsgExchanger.io.sbLaneIo.rx.bits.data := io.sbLaneIo.rx.bits.data
 
-  // State 3 waits for either of two messages, so it drives rx.ready itself
+  // State 3 waits for one of two messages, so it drives rx.ready itself
   when(currentState === 3.U) {
     io.sbLaneIo.rx.ready := false.B
   }.otherwise {
@@ -265,9 +264,6 @@ class TxD2CEyeWidthSweepResponder(
   val inProgress = RegInit(false.B)
   io.usingPatternReader := inProgress
 
-  // ===========================================================================
-  // Pattern reader
-  // ===========================================================================
   val readerArmed = RegInit(false.B)
   when(currentState =/= nextState) {
     readerArmed := false.B
@@ -278,26 +274,29 @@ class TxD2CEyeWidthSweepResponder(
   io.patternReaderIo.req.bits.comparisonMode := comparisonModeReg
   io.patternReaderIo.req.bits.errorThreshold := maxErrorThresholdReg
 
-  // Link operations never use the consecutive count
+  // Only MBINIT counts consecutive iterations
   io.patternReaderIo.req.bits.doConsecutiveCount := false.B
+  io.patternReaderIo.req.bits.burstMode := burstModeReg
+  io.patternReaderIo.req.bits.patternUi := patternUiReg
+  io.patternReaderIo.req.bits.idleUi := idleUiReg
+  io.patternReaderIo.req.bits.iterationCount := iterationCountReg
   io.patternReaderIo.done := false.B
   io.patternReaderIo.resp.ready := false.B
 
-  // ===========================================================================
-  // Message fields
-  // ===========================================================================
   val dataField = Wire(UInt(64.W))
   val msgInfoField = Wire(UInt(16.W))
 
   val valTrain = patternTypeReg === PatternSelect.VALTRAIN
   val laneBits = io.patternReaderIo.resp.bits.perLaneStatusBits.asUInt
+
+  // Lane whose Receiver is off has received nothing, so it fails
   dataField := Cat(
     0.U((64 - afeParams.mbLanes).W),
-    laneBits | Fill(afeParams.mbLanes, valTrain)
+    (laneBits | Fill(afeParams.mbLanes, valTrain)) & io.rxLaneMask
   )
   msgInfoField := Cat(
     0.U(10.W),
-    !valTrain || laneBits(0), // Valid Lane
+    io.patternReaderIo.resp.bits.validStatus,
     io.patternReaderIo.resp.bits.aggregateStatus.asUInt,
     0.U(4.W)
   )
@@ -305,35 +304,55 @@ class TxD2CEyeWidthSweepResponder(
   // ===========================================================================
   // State machine
   // ===========================================================================
-  // The remote moves only its own clock, so this holds across every step
-  // from our start resp to our End resp
+  // High from our start resp to our End resp, as only the remote's clock
+  // changes between steps
   val startTaken =
-    currentState === 0.U && io.start && sbMsgExchanger.io.msgReceived
+    currentState === 0.U && io.start && sbMsgExchanger.received
   io.rxHold := startTaken ||
     (currentState =/= 0.U &&
-      !(currentState === 4.U && sbMsgExchanger.io.msgSent))
+      !(currentState === 4.U && sbMsgExchanger.sent))
 
   currentState := nextState
   switch(currentState) {
     is(0.U) {
       when(io.start) {
-        patternTypeReg := io.patternType
+        // Local setting applies until the remote's start req arrives
+        when(!sbMsgExchanger.received) {
+          patternTypeReg := io.patternType
+        }
+        when(sbMsgExchanger.reply.valid) {
+          patternTypeReg := LinkOperationParameters.patternFromReq(
+            io.patternType,
+            SBMsgField.data(sbMsgExchanger.reply.bits)(2, 0)
+          )
+        }
         gotLFSRClearReq := false.B
 
         sbMsgExchanger.io.rxRefBitPattern.valid := true.B
         sbMsgExchanger.io.rxRefBitPattern.bits := SBM.START_TX_INIT_D2C_EYE_SWEEP_REQ
 
-        when(sbMsgExchanger.io.resp.valid) {
+        when(sbMsgExchanger.reply.valid) {
           maxErrorThresholdReg := SBMsgField.msgInfo(
-            sbMsgExchanger.io.resp.bits
+            sbMsgExchanger.reply.bits
           )
 
-          // Comparison Mode is data bit 59
           comparisonModeReg := SBMsgField
-            .data(sbMsgExchanger.io.resp.bits)(59)
+            .data(sbMsgExchanger.reply.bits)(59)
             .asTypeOf(ComparisonMode())
+
+          val reqData = SBMsgField.data(sbMsgExchanger.reply.bits)
+          burstModeReg := reqData(10)
+          val patternMode = LinkOperationParameters.patternModeFromReq(reqData)
+          patternUiReg := LinkOperationParameters.patternUi(
+            LinkOperationParameters
+              .patternFromReq(io.patternType, reqData(2, 0)),
+            patternMode,
+            afeParams.mbSerializerRatio
+          )
+          iterationCountReg := patternMode.iterationCount
+          idleUiReg := LinkOperationParameters.idleUi(patternMode)
         }
-        sbMsgExchanger.io.req.valid := sbMsgExchanger.io.msgReceived
+        sbMsgExchanger.io.req.valid := sbMsgExchanger.received
         sbMsgExchanger.io.req.bits := PhyLinkMsg.create(
           SBM.START_TX_INIT_D2C_EYE_SWEEP_RESP
         )
@@ -349,11 +368,11 @@ class TxD2CEyeWidthSweepResponder(
         sbMsgExchanger.io.rxRefBitPattern.bits := SBM.LFSR_CLEAR_ERROR_REQ
       }
 
-      // The reader runs on rxDivClk, which starts only once the remote sends
-      // its pattern, so we can't wait for the reader. Post the req into the
-      // crossing before the resp, and the reader takes it on the first edges
+      // Reader's clock, rxDivClk, starts only with the remote's pattern. So
+      // the request enters the crossing before the response is sent, and the
+      // reader takes it on the first edges.
       io.patternReaderIo.req.valid :=
-        (sbMsgExchanger.io.msgReceived || gotLFSRClearReq) && !readerArmed
+        (sbMsgExchanger.received || gotLFSRClearReq) && !readerArmed
       when(io.patternReaderIo.req.fire) {
         readerArmed := true.B
       }
@@ -361,7 +380,7 @@ class TxD2CEyeWidthSweepResponder(
       sbMsgExchanger.io.req.valid := readerArmed
       sbMsgExchanger.io.req.bits := PhyLinkMsg.create(SBM.LFSR_CLEAR_ERROR_RESP)
 
-      when(sbMsgExchanger.io.msgSent) {
+      when(sbMsgExchanger.sent) {
         gotLFSRClearReq := false.B
         nextState := 2.U
       }
@@ -370,10 +389,10 @@ class TxD2CEyeWidthSweepResponder(
       sbMsgExchanger.io.rxRefBitPattern.valid := true.B
       sbMsgExchanger.io.rxRefBitPattern.bits := SBM.TX_INIT_D2C_RESULTS_REQ
 
-      io.patternReaderIo.done := sbMsgExchanger.io.msgReceived
+      io.patternReaderIo.done := sbMsgExchanger.received
 
-      // The results req can beat the last words through the crossing, so
-      // wait for the final verdict
+      // Last words may still be in the crossing, so the results req waits
+      // for the final result
       sbMsgExchanger.io.req.valid :=
         io.patternReaderIo.resp.valid && io.patternReaderIo.verdictFinal
       sbMsgExchanger.io.req.bits := PhyLinkMsg.create(
@@ -394,8 +413,8 @@ class TxD2CEyeWidthSweepResponder(
           gotLFSRClearReq := true.B
           nextState := 1.U
         }.elsewhen(
-          // Only the sweep's End req ends it. The point test's has its own
-          // responder
+          // Only the End req of the sweep ends it. The one of the point test
+          // goes to that test's responder.
           SBMsgCompare(
             io.sbLaneIo.rx.bits.data,
             SBM.END_TX_INIT_D2C_EYE_SWEEP_REQ
@@ -411,7 +430,7 @@ class TxD2CEyeWidthSweepResponder(
       sbMsgExchanger.io.req.bits := PhyLinkMsg.create(
         SBM.END_TX_INIT_D2C_EYE_SWEEP_RESP
       )
-      when(sbMsgExchanger.io.msgSent) {
+      when(sbMsgExchanger.sent) {
         nextState := 0.U
         io.done := true.B
         inProgress := false.B

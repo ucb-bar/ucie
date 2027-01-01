@@ -1,24 +1,24 @@
-/*
-  Receiver-initiated Data to Clock point test, requester and responder
- */
-
 package edu.berkeley.cs.uciedigital.logphy
-
-import edu.berkeley.cs.uciedigital.sideband._
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.{AfeParams, SidebandParams}
+import edu.berkeley.cs.uciedigital.sideband._
 
-// Directions are from the module that uses the requester
+/** Ports of the requester. */
 class RxInitPtTestRequesterInterfaceIO(afeParams: AfeParams) extends Bundle {
   val done = Input(Bool())
-  val ptTestResults = Flipped(Valid(Vec(afeParams.mbLanes, UInt(1.W))))
+  val ptTestResults = Flipped(Valid(new D2CTestResults(afeParams.mbLanes)))
 
   val start = Output(Bool())
   val linkTrainingParameters = Flipped(new LinkOperationParameters)
   val patternType = Output(PatternSelect())
 }
 
+/** Requester of the Receiver initiated point test, for our Receiver. A rising
+  * edge of `start` starts the test with the pattern and the settings of that
+  * cycle. The pattern reader starts before the remote may send.
+  */
 class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
     extends Module {
   val io = IO(new Bundle {
@@ -30,18 +30,25 @@ class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
     val usingPatternReader = Output(Bool())
     val linkTrainingParameters = new LinkOperationParameters
     val rxInitPtTestLocalResults =
-      Output(Valid(Vec(afeParams.mbLanes, UInt(1.W))))
+      Output(Valid(new D2CTestResults(afeParams.mbLanes)))
     val rxHold = Output(Bool())
   })
 
-  // ===========================================================================
-  // State and sideband
-  // ===========================================================================
-  val sbMsgExchanger = Module(new SidebandMessageExchanger(sbParams))
+  val sbMsgExchanger = Module(
+    new SidebandMessageExchanger(
+      sbParams,
+      readsReply = false,
+      readsSent = false
+    )
+  )
 
   val patternTypeReg = RegInit(PatternSelect.VALTRAIN)
   val comparisonModeReg = RegInit(0.U(1.W))
   val maxErrorThresholdReg = RegInit(0.U(16.W))
+  val burstModeReg = RegInit(false.B)
+  val patternUiReg = RegInit(0.U(16.W))
+  val idleUiReg = RegInit(0.U(LinkOperationParameters.idleUiWidth.W))
+  val iterationCountReg = RegInit(0.U(16.W))
 
   val numStates = 4
   val currentState = RegInit(0.U(log2Ceil(numStates).W))
@@ -51,35 +58,25 @@ class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
   sbMsgExchanger.io.clear := currentState =/= nextState
   sbMsgExchanger.io.sbLaneIo <> io.sbLaneIo
 
-  // ===========================================================================
-  // Results
-  // ===========================================================================
   val rxInitPtTestLocalResults = WireInit(
-    VecInit(Seq.fill(afeParams.mbLanes)(false.B))
+    0.U.asTypeOf(new D2CTestResults(afeParams.mbLanes))
   )
-  switch(comparisonModeReg) {
-    is(1.U) {
-      rxInitPtTestLocalResults(
-        0
-      ) := io.patternReaderIo.resp.bits.aggregateStatus
-    }
-    is(0.U) {
-      for (i <- 0 until afeParams.mbLanes) {
-        rxInitPtTestLocalResults(i) := io.patternReaderIo.resp.bits
-          .perLaneStatusBits(i)
-      }
-    }
+  rxInitPtTestLocalResults.validPass :=
+    io.patternReaderIo.resp.bits.validStatus
+  rxInitPtTestLocalResults.cumulative.valid := comparisonModeReg.asBool
+  rxInitPtTestLocalResults.cumulative.bits :=
+    io.patternReaderIo.resp.bits.aggregateStatus
+  for (i <- 0 until afeParams.mbLanes) {
+    rxInitPtTestLocalResults.lanes(i) :=
+      io.patternReaderIo.resp.bits.perLaneStatusBits(i)
   }
 
   val resultValid = RegInit(false.B)
-  val resultReg = RegInit(VecInit(Seq.fill(afeParams.mbLanes)(0.U(1.W))))
+  val resultReg = RegInit(0.U.asTypeOf(new D2CTestResults(afeParams.mbLanes)))
 
   io.rxInitPtTestLocalResults.valid := resultValid
   io.rxInitPtTestLocalResults.bits := resultReg
 
-  // ===========================================================================
-  // Start and pattern reader
-  // ===========================================================================
   io.patternReaderIo.req.valid := false.B
   io.patternReaderIo.req.bits.patternType := patternTypeReg
   io.patternReaderIo.req.bits.comparisonMode := comparisonModeReg.asTypeOf(
@@ -87,8 +84,12 @@ class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
   )
   io.patternReaderIo.req.bits.errorThreshold := maxErrorThresholdReg
 
-  // Link operations never use the consecutive count
+  // Only MBINIT counts consecutive iterations
   io.patternReaderIo.req.bits.doConsecutiveCount := false.B
+  io.patternReaderIo.req.bits.burstMode := burstModeReg
+  io.patternReaderIo.req.bits.patternUi := patternUiReg
+  io.patternReaderIo.req.bits.idleUi := idleUiReg
+  io.patternReaderIo.req.bits.iterationCount := iterationCountReg
   io.patternReaderIo.done := false.B
   io.patternReaderIo.resp.ready := false.B
 
@@ -96,23 +97,31 @@ class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
 
   val inProgress = RegInit(false.B)
 
-  // Latched at start with patternType, so the start req and this test use
-  // the same params.
+  // Stored, so that the start req and this test use the same settings
   val startReqData = RegInit(0.U(64.W))
 
-  // Callers hold or pulse start, so latch its edge
+  // `start` can be a pulse or a level, so its edge is stored
   val startArmed = RegInit(false.B)
   val startPrev = RegNext(io.start, false.B)
   when(io.start && !startPrev && !inProgress) {
     startArmed := true.B
 
-    // MBTrainSM drives patternType for about a cycle, so sample it here
+    // MBTrainSM drives patternType for about a cycle, so it is stored
     patternTypeReg := io.patternType
-    startReqData := LinkOperationParameters.startReqData(
-      io.linkTrainingParameters
-    )
+    val reqData =
+      LinkOperationParameters.startReqData(io.linkTrainingParameters)
+    startReqData := reqData
     comparisonModeReg := io.linkTrainingParameters.comparisonMode
     maxErrorThresholdReg := io.linkTrainingParameters.maxErrorThreshold
+    burstModeReg := io.linkTrainingParameters.patternMode.asBool
+    val patternMode = LinkOperationParameters.patternModeFromReq(reqData)
+    patternUiReg := LinkOperationParameters.patternUi(
+      io.patternType,
+      patternMode,
+      afeParams.mbSerializerRatio
+    )
+    iterationCountReg := patternMode.iterationCount
+    idleUiReg := LinkOperationParameters.idleUi(patternMode)
   }
   io.usingPatternReader := inProgress
 
@@ -124,8 +133,8 @@ class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
   // ===========================================================================
   // State machine
   // ===========================================================================
-  // Held from the start req to the End resp, so the tuner leaves our Rx
-  // settings alone while we compare
+  // High from the start req to the End resp, so that the tuner doesn't change
+  // our Rx settings during the test
   io.rxHold := (currentState === 0.U && startArmed) ||
     (currentState =/= 0.U &&
       !(currentState === 3.U && sbMsgExchanger.io.exchDone))
@@ -155,11 +164,11 @@ class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
       sbMsgExchanger.io.rxRefBitPattern.valid := true.B
       sbMsgExchanger.io.rxRefBitPattern.bits := SBM.LFSR_CLEAR_ERROR_REQ
 
-      // The reader runs on rxDivClk, which starts only once the remote sends
-      // its pattern, so we can't wait for the reader. Post the req into the
-      // crossing before the resp, and the reader takes it on the first edges
+      // Reader's clock, rxDivClk, starts only with the remote's pattern. So
+      // the request enters the crossing before the response is sent, and the
+      // reader takes it on the first edges.
       io.patternReaderIo.req.valid :=
-        sbMsgExchanger.io.msgReceived && !readerArmed
+        sbMsgExchanger.received && !readerArmed
       when(io.patternReaderIo.req.fire) {
         readerArmed := true.B
       }
@@ -175,9 +184,10 @@ class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
       sbMsgExchanger.io.rxRefBitPattern.valid := true.B
       sbMsgExchanger.io.rxRefBitPattern.bits := SBM.RX_INIT_D2C_TX_COUNT_DONE_REQ
 
-      io.patternReaderIo.done := sbMsgExchanger.io.msgReceived
+      io.patternReaderIo.done := sbMsgExchanger.received
 
-      // req can beat the last words through the crossing, so wait for the final verdict
+      // Last words may still be in the crossing, so the done req waits for
+      // the final result
       sbMsgExchanger.io.req.valid :=
         io.patternReaderIo.resp.valid && io.patternReaderIo.verdictFinal
       sbMsgExchanger.io.req.bits := PhyLinkMsg.create(
@@ -217,15 +227,18 @@ class RxD2CPointTestRequester(afeParams: AfeParams, sbParams: SidebandParams)
   }
 }
 
+/** Ports of the responder. */
 class RxInitPtTestResponderInterfaceIO extends Bundle {
-  val done = Input(Bool())
-
   val start = Output(Bool())
   val patternType = Output(PatternSelect())
 }
 
-class RxD2CPointTestResponder(afeParams: AfeParams, sbParams: SidebandParams)
-    extends Module {
+/** Responder of the Receiver initiated point test, which sends the pattern for
+  * the remote's Receiver. It answers the request only once the tuner has set
+  * the clock phase that the remote requested, and has the eye center set again
+  * at the end.
+  */
+class RxD2CPointTestResponder(sbParams: SidebandParams) extends Module {
   val io = IO(new Bundle {
     val start = Input(Bool())
     val done = Output(Bool())
@@ -237,12 +250,17 @@ class RxD2CPointTestResponder(afeParams: AfeParams, sbParams: SidebandParams)
     val txHold = Output(Bool())
   })
 
-  // ===========================================================================
-  // State and sideband
-  // ===========================================================================
-  val sbMsgExchanger = Module(new SidebandMessageExchanger(sbParams))
+  val sbMsgExchanger = Module(
+    new SidebandMessageExchanger(
+      sbParams,
+      readsSent = false
+    )
+  )
 
   val patternTypeReg = RegInit(PatternSelect.VALTRAIN)
+
+  // Pattern is for the remote's Receiver, so its start req sets the length
+  val patternModeReg = RegInit(PatternModeSetup.fixed)
   val phaseRequest = RegInit(TxClockPhase.Center)
   val phaseRequestValid = RegInit(false.B)
   val phaseApplied = RegInit(false.B)
@@ -255,14 +273,12 @@ class RxD2CPointTestResponder(afeParams: AfeParams, sbParams: SidebandParams)
   sbMsgExchanger.io.clear := currentState =/= nextState
   sbMsgExchanger.io.sbLaneIo <> io.sbLaneIo
 
-  // ===========================================================================
-  // Pattern writer
-  // ===========================================================================
   io.patternWriterIo.req.bits.patternType := patternTypeReg
+  io.patternWriterIo.req.bits.mode := patternModeReg
   io.patternWriterIo.req.valid := false.B
   io.done := false.B
 
-  // The request stays up until the tuner says the phase has settled
+  // Holds until the tuner reports that the phase has settled
   io.txClockPhase.req.valid := phaseRequestValid
   io.txClockPhase.req.bits := phaseRequest
   when(phaseRequestValid && io.txClockPhase.done) {
@@ -281,11 +297,11 @@ class RxD2CPointTestResponder(afeParams: AfeParams, sbParams: SidebandParams)
   // ===========================================================================
   // State machine
   // ===========================================================================
-  // Held from the asked phase to the End req. A phase request lowers it,
-  // since the tuner moves the phase then
+  // High from the requested phase to the End req, except while the tuner
+  // changes the phase
   io.txHold := (currentState === 0.U && phaseApplied) ||
     currentState === 1.U || currentState === 2.U ||
-    (currentState === 3.U && !sbMsgExchanger.io.msgReceived)
+    (currentState === 3.U && !sbMsgExchanger.received)
 
   currentState := nextState
   switch(currentState) {
@@ -293,12 +309,25 @@ class RxD2CPointTestResponder(afeParams: AfeParams, sbParams: SidebandParams)
       when(io.start) {
         sbMsgExchanger.io.rxRefBitPattern.valid := true.B
         sbMsgExchanger.io.rxRefBitPattern.bits := SBM.START_RX_INIT_D2C_POINT_TEST_REQ
-        patternTypeReg := io.patternType
+
+        // Local setting applies until the remote's start req arrives
+        when(!sbMsgExchanger.received) {
+          patternTypeReg := io.patternType
+        }
+        when(sbMsgExchanger.reply.valid) {
+          patternTypeReg := LinkOperationParameters.patternFromReq(
+            io.patternType,
+            SBMsgField.data(sbMsgExchanger.reply.bits)(2, 0)
+          )
+          patternModeReg := LinkOperationParameters.patternModeFromReq(
+            SBMsgField.data(sbMsgExchanger.reply.bits)
+          )
+        }
 
         when(
-          sbMsgExchanger.io.resp.valid && !phaseRequestValid && !phaseApplied
+          sbMsgExchanger.reply.valid && !phaseRequestValid && !phaseApplied
         ) {
-          val encodedPhase = sbMsgExchanger.io.resp.bits(73, 70)
+          val encodedPhase = sbMsgExchanger.reply.bits(73, 70)
           when(encodedPhase === 0.U) {
             phaseRequest := TxClockPhase.Center
             phaseRequestValid := true.B
@@ -309,9 +338,11 @@ class RxD2CPointTestResponder(afeParams: AfeParams, sbParams: SidebandParams)
             phaseRequest := TxClockPhase.RightEdge
             phaseRequestValid := true.B
           }.otherwise {
-            // A reserved code names no phase, so the test runs at the one we
-            // have rather than stalling into the remote's timeout
-            phaseApplied := true.B
+            // Codes 3h to Fh are undefined. The eye center is the safest
+            // point, and a Link that fails there would not have trained in any
+            // case.
+            phaseRequest := TxClockPhase.Center
+            phaseRequestValid := true.B
           }
         }
         when(phaseApplied) {
@@ -356,13 +387,13 @@ class RxD2CPointTestResponder(afeParams: AfeParams, sbParams: SidebandParams)
       sbMsgExchanger.io.rxRefBitPattern.bits := SBM.END_RX_INIT_D2C_POINT_TEST_REQ
 
       when(
-        sbMsgExchanger.io.resp.valid && !phaseRequestValid && !phaseApplied
+        sbMsgExchanger.reply.valid && !phaseRequestValid && !phaseApplied
       ) {
         phaseRequest := TxClockPhase.Center
         phaseRequestValid := true.B
       }
 
-      sbMsgExchanger.io.req.valid := sbMsgExchanger.io.msgReceived && phaseApplied
+      sbMsgExchanger.io.req.valid := sbMsgExchanger.received && phaseApplied
       sbMsgExchanger.io.req.bits := PhyLinkMsg.create(
         SBM.END_RX_INIT_D2C_POINT_TEST_RESP
       )
