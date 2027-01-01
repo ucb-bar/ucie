@@ -1,0 +1,4 @@
+interfaces/sideband_packet_pkg.sv
+interfaces/sideband_link_serializer_props.sv
+interfaces/sideband_serializer_time_props.sv
+sideband/sideband_link_serializer_time/serializer_time_bind.sv
