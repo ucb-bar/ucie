@@ -1,29 +1,27 @@
-/*
-  Both TRAINERROR handshake modules, each on its own sideband client lane,
-  with the LTSM controls as free inputs
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
+import edu.berkeley.cs.uciedigital.config.SidebandParams
 import edu.berkeley.cs.uciedigital.logphy.{
   TrainErrorRequester,
   TrainErrorResponder
 }
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
 
-class TrainErrorView extends RawModule {
+/** Both handshake modules of TRAINERROR, each on its own sideband lane. The
+  * LTSM's controls are free.
+  */
+class TrainErrorView(sb: SidebandParams) extends RawModule {
   override def desiredName = "TrainErrorView"
 
   val clk = IO(Input(Clock()))
   val rst = IO(Input(Bool()))
 
-  // The LTSM's controls, as LinkTrainingSM drives them
+  // Controls from the LTSM
   val send_req = IO(Input(Bool()))
   val wake_up = IO(Input(Bool()))
   val send_resp = IO(Input(Bool()))
 
-  // Each word goes to every client in the same cycle, as in the LTSM
+  // Every client receives each word in the same cycle, as in the LTSM
   val rx_valid = IO(Input(Bool()))
   val rx_data = IO(Input(UInt(128.W)))
   val req_rx_ready = IO(Output(Bool()))
@@ -36,17 +34,17 @@ class TrainErrorView extends RawModule {
   val resp_tx_ready = IO(Input(Bool()))
   val resp_tx_data = IO(Output(UInt(128.W)))
 
+  val req_sent = IO(Output(Bool()))
   val req_done = IO(Output(Bool()))
   val remote_requesting = IO(Output(Bool()))
   val resp_done = IO(Output(Bool()))
 
-  val sbParams = SidebandParams()
-
   withClockAndReset(clk, rst.asAsyncReset) {
-    val requester = Module(new TrainErrorRequester(sbParams))
-    val responder = Module(new TrainErrorResponder(sbParams))
+    val requester = Module(new TrainErrorRequester(sb))
+    val responder = Module(new TrainErrorResponder(sb))
 
     requester.io.sendReq := send_req
+    req_sent := requester.io.sent
     req_done := requester.io.done
     responder.io.wakeUp := wake_up
     responder.io.sendResp := send_resp

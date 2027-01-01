@@ -1,16 +1,16 @@
-/*
-  MBInitSM with MainbandWidth, wired as LinkTrainingSM wires them in MBINIT.
-  The pattern engines, the D2C point test and the sideband are ports.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
-import chisel3.util._
-import edu.berkeley.cs.uciedigital.logphy.{AfeParams, MBInitSM, MainbandWidth}
-import edu.berkeley.cs.uciedigital.logphy.{PatternSelect, ComparisonMode}
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
+import edu.berkeley.cs.uciedigital.config.{AfeParams, SidebandParams}
+import edu.berkeley.cs.uciedigital.logphy.{
+  ComparisonMode,
+  MBInitSM,
+  MainbandWidth
+}
 
+/** MBInitSM with MainbandWidth, connected as in LinkTrainingSM. The pattern
+  * engines, the D2C point test and the sideband are ports.
+  */
 class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   override def desiredName = "MBInitView"
 
@@ -18,9 +18,9 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val msgWidth = sb.sbNodeMsgWidth
 
   val clk = IO(Input(Clock()))
-  // por starts the proof. The LTSM resets MBInitSM again on every pass through
-  // RESET, so sub_rst may reset it at any time, and the checker sees both as
-  // rst.
+
+  // `por` starts the proof. The LTSM resets MBInitSM with every pass through
+  // RESET, so `sub_rst` can come at any time. The checker sees both as `rst`.
   val por = IO(Input(Bool()))
   val sub_rst = IO(Input(Bool()))
   val rst = dontTouch(WireDefault(por || sub_rst))
@@ -31,8 +31,9 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val cal_done = IO(Input(Bool()))
   val init_width_code = IO(Input(UInt(3.W)))
   val width_reset = IO(Input(Bool()))
-  // REPAIRCLK's clock-detect switch: pass without checking, the PHY's RX
-  // clock source as asked, and the request the LTSM registers
+
+  // REPAIRCLK can pass without a check. The other two are the PHY's clock
+  // source as requested and the request from the LTSM's register.
   val repair_clk_bypass = IO(Input(Bool()))
   val rx_clk_src_settled = IO(Input(Bool()))
   val rx_clk_from_txq_req = IO(Output(Bool()))
@@ -55,6 +56,7 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val pause_resume = IO(Output(Bool()))
   val cal_start = IO(Output(Bool()))
   val lane_reversal = IO(Output(Bool()))
+
   // What the LTSM reads, for the shared interface properties
   val step = IO(Output(Bool()))
   val stall = IO(Output(Bool()))
@@ -71,22 +73,26 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val neg_vswing = IO(Output(UInt(5.W)))
   val neg_bits = IO(Output(UInt(16.W)))
 
-  // MainbandWidth, written by the apply degrade step
+  // MainbandWidth, written as a degrade is applied
   val tx_code = IO(Output(UInt(3.W)))
   val rx_code = IO(Output(UInt(3.W)))
-  // The codes MBInitSM hands the LTSM on an apply
+
+  // Codes that the LTSM receives with it
   val apply_tx_code = IO(Output(UInt(3.W)))
   val apply_rx_code = IO(Output(UInt(3.W)))
 
   val tx_data_en = IO(Output(UInt(nLanes.W)))
   val tx_clk_en = IO(Output(Bool()))
-  val tx_clk_low = IO(Output(Bool()))
   val tx_valid_en = IO(Output(Bool()))
   val tx_track_en = IO(Output(Bool()))
   val tx_track_pattern = IO(Output(Bool()))
+  val rx_data_en = IO(Output(UInt(nLanes.W)))
+  val rx_clk_en = IO(Output(Bool()))
+  val rx_valid_en = IO(Output(Bool()))
+  val rx_track_en = IO(Output(Bool()))
 
-  // Sideband. Each received message is offered for one cycle only, since
-  // LogicalPhy drops what no one takes.
+  // Sideband. Each received message is offered for only one cycle, as
+  // LogicalPhy drops what nobody takes.
   val req_tx_valid = IO(Output(Bool()))
   val req_tx_ready = IO(Input(Bool()))
   val req_tx_data = IO(Output(UInt(msgWidth.W)))
@@ -96,18 +102,22 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val rx_valid = IO(Input(Bool()))
   val rx_data = IO(Input(UInt(msgWidth.W)))
   val rx_ready = IO(Output(Bool()))
-  // Each half's claim, which the LTSM sees apart
+
+  // Claim of each half, which the LTSM sees separately
   val rx_req_ready = IO(Output(Bool()))
   val rx_rsp_ready = IO(Output(Bool()))
 
-  // Pattern writer crossing. CLKREPAIR 0, VALTRAIN 1, PERLANEID 2, LFSR 3.
-  // Its own claim on the pattern writer and reader
+  // MBInitSM's claims on the pattern writer and reader, and the writer's
+  // crossing. Types are CLKREPAIR 0, VALTRAIN 1, PERLANEID 2 and LFSR 3.
   val pw_using = IO(Output(Bool()))
   val pr_using = IO(Output(Bool()))
   val pw_req_valid = IO(Output(Bool()))
   val pw_req_ready = IO(Input(Bool()))
   val pw_req_type = IO(Output(UInt(2.W)))
+  val pw_req_burst = IO(Output(Bool()))
+  val pw_req_count = IO(Output(UInt(16.W)))
   val pw_complete = IO(Input(Bool()))
+  val pw_sending = IO(Input(Bool()))
 
   // Pattern reader crossing
   val pr_req_valid = IO(Output(Bool()))
@@ -116,10 +126,13 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val pr_req_aggregate = IO(Output(Bool()))
   val pr_req_threshold = IO(Output(UInt(16.W)))
   val pr_req_consecutive = IO(Output(Bool()))
+  val pr_req_burst = IO(Output(Bool()))
+  val pr_req_ui = IO(Output(UInt(16.W)))
   val pr_done = IO(Output(Bool()))
   val pr_resp_valid = IO(Input(Bool()))
   val pr_resp_ready = IO(Output(Bool()))
   val pr_resp_lanes = IO(Input(UInt(nLanes.W)))
+  val pr_resp_valid_lane = IO(Input(Bool()))
   val pr_verdict_final = IO(Input(Bool()))
 
   // Transmitter-initiated D2C point test, both halves
@@ -128,6 +141,8 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val d2c_tx_done = IO(Input(Bool()))
   val d2c_tx_results_valid = IO(Input(Bool()))
   val d2c_tx_results = IO(Input(UInt(nLanes.W)))
+  val d2c_tx_valid_pass = IO(Input(Bool()))
+  val d2c_tx_cumulative = IO(Input(UInt(2.W)))
   val d2c_data_pattern = IO(Output(UInt(3.W)))
   val d2c_valid_pattern = IO(Output(UInt(3.W)))
   val d2c_clock_phase = IO(Output(UInt(4.W)))
@@ -139,6 +154,7 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
   val d2c_aggregate = IO(Output(Bool()))
   val d2c_rx_start = IO(Output(Bool()))
   val d2c_rx_type = IO(Output(UInt(2.W)))
+  val d2c_rx_detect = IO(Output(Bool()))
   val d2c_rx_done = IO(Input(Bool()))
 
   withClockAndReset(clk, rst.asAsyncReset) {
@@ -188,7 +204,7 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
     neg_vswing := neg.bits.voltageSwing
     neg_bits := neg.bits.asUInt
 
-    // LinkTrainingSM writes both directions on the apply
+    // LinkTrainingSM writes both directions at the same time
     width.io.resetWidth := width_reset
     width.io.hw.txValid := mbi.io.widthApply.valid
     width.io.hw.txCode := mbi.io.widthApply.txCode
@@ -202,10 +218,13 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
     val lanes = mbi.io.mbLaneCtrlIo
     tx_data_en := lanes.txDataEn.asUInt
     tx_clk_en := lanes.txClkEn
-    tx_clk_low := lanes.txClkHeldLow
     tx_valid_en := lanes.txValidEn
     tx_track_en := lanes.txTrackEn
     tx_track_pattern := lanes.txTrackPattern
+    rx_data_en := lanes.rxDataEn.asUInt
+    rx_clk_en := lanes.rxClkEn
+    rx_valid_en := lanes.rxValidEn
+    rx_track_en := lanes.rxTrackEn
 
     req_tx_valid := mbi.io.requesterSbLaneIo.tx.valid
     req_tx_data := mbi.io.requesterSbLaneIo.tx.bits.data
@@ -222,14 +241,17 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
     rx_req_ready := mbi.io.requesterSbLaneIo.rx.ready
     rx_rsp_ready := mbi.io.responderSbLaneIo.rx.ready
 
-    // The LTSM passes the engines through only to the client using them
+    // LTSM connects the engines only to the client that uses them
     val pw = mbi.io.patternWriterIo
     val pwUsing = mbi.io.usingPatternWriter
     pw_using := pwUsing
     pw_req_valid := pw.req.valid && pwUsing
     pw_req_type := pw.req.bits.patternType.asUInt
+    pw_req_burst := pw.req.bits.mode.burstMode
+    pw_req_count := pw.req.bits.mode.burstCount
     pw.req.ready := pw_req_ready && pwUsing
     pw.resp.complete := pw_complete
+    mbi.io.patternSending := pw_sending
 
     val pr = mbi.io.patternReaderIo
     val prUsing = mbi.io.usingPatternReader
@@ -239,12 +261,15 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
     pr_req_aggregate := pr.req.bits.comparisonMode === ComparisonMode.AGGREGATE
     pr_req_threshold := pr.req.bits.errorThreshold
     pr_req_consecutive := pr.req.bits.doConsecutiveCount
+    pr_req_burst := pr.req.bits.burstMode
+    pr_req_ui := pr.req.bits.patternUi
     pr.req.ready := pr_req_ready && prUsing
     pr_done := pr.done && prUsing
     pr_resp_ready := pr.resp.ready && prUsing
     pr.resp.valid := pr_resp_valid
     pr.resp.bits.perLaneStatusBits := pr_resp_lanes.asBools
     pr.resp.bits.aggregateStatus := false.B
+    pr.resp.bits.validStatus := pr_resp_valid_lane
     pr.verdictFinal := pr_verdict_final
 
     val txPt = mbi.io.txPtTestReqInterfaceIo
@@ -252,7 +277,11 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
     d2c_tx_type := txPt.patternType.asUInt
     txPt.done := d2c_tx_done
     txPt.ptTestResults.valid := d2c_tx_results_valid
-    txPt.ptTestResults.bits := VecInit(d2c_tx_results.asBools.map(_.asUInt))
+    txPt.ptTestResults.bits.lanes :=
+      VecInit(d2c_tx_results.asBools.map(_.asUInt))
+    txPt.ptTestResults.bits.validPass := d2c_tx_valid_pass
+    txPt.ptTestResults.bits.cumulative.valid := d2c_tx_cumulative(1)
+    txPt.ptTestResults.bits.cumulative.bits := d2c_tx_cumulative(0)
     val params = txPt.linkTrainingParameters
     d2c_data_pattern := params.dataPattern
     d2c_valid_pattern := params.validPattern
@@ -267,6 +296,7 @@ class MBInitView(afe: AfeParams, sb: SidebandParams) extends RawModule {
     val rxPt = mbi.io.txPtTestRespInterfaceIo
     d2c_rx_start := rxPt.start
     d2c_rx_type := rxPt.patternType.asUInt
+    d2c_rx_detect := rxPt.detectIterations
     rxPt.done := d2c_rx_done
   }
 }

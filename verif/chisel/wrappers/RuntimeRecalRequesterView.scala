@@ -1,16 +1,13 @@
-/*
-  Wraps RuntimeRecalRequester with snake case port names for the checker.
-  `in_active`, `tarr` and software's control are free, and the 8 ms adjust
-  timeout is 6 cycles here.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
+import edu.berkeley.cs.uciedigital.config.{SidebandParams, UcieTiming}
 import edu.berkeley.cs.uciedigital.logphy.RuntimeRecalRequester
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
+import edu.berkeley.cs.uciedigital.sideband.SidebandTxCount
 
-class RuntimeRecalRequesterView extends RawModule {
+/** RuntimeRecalRequester with `in_active`, `tarr` and software's control free.
+  */
+class RuntimeRecalRequesterView(sb: SidebandParams) extends RawModule {
   override def desiredName = "RuntimeRecalRequesterView"
 
   val clk = IO(Input(Clock()))
@@ -23,14 +20,17 @@ class RuntimeRecalRequesterView extends RawModule {
   val sw_adjust_valid = IO(Input(Bool()))
   val sw_adjust_bits = IO(Input(UInt(9.W)))
   val sw_finish = IO(Input(Bool()))
+  val sw_timeout = IO(Input(UInt(UcieTiming.timerWidth.W)))
+  val tx_count = IO(Input(new SidebandTxCount))
 
   val st_busy = IO(Output(Bool()))
   val st_tracking = IO(Output(Bool()))
   val st_adjust_pending = IO(Output(Bool()))
   val st_last_status = IO(Output(UInt(2.W)))
   val st_timed_out = IO(Output(Bool()))
+  val pattern_timed_out = IO(Output(Bool()))
 
-  // Both lanes see every word, as in the LTSM
+  // Both lanes receive every word, as in the LTSM
   val rx_valid = IO(Input(Bool()))
   val rx_data = IO(Input(UInt(128.W)))
   val pattern_rx_ready = IO(Output(Bool()))
@@ -44,7 +44,7 @@ class RuntimeRecalRequesterView extends RawModule {
   val adjust_tx_data = IO(Output(UInt(128.W)))
 
   withClockAndReset(clk, rst.asAsyncReset) {
-    val dut = Module(new RuntimeRecalRequester(SidebandParams(), 6))
+    val dut = Module(new RuntimeRecalRequester(sb))
     dut.io.inActive := in_active
     dut.io.tarr := tarr
     dut.io.ctrl.enable := sw_enable
@@ -52,6 +52,9 @@ class RuntimeRecalRequesterView extends RawModule {
     dut.io.ctrl.adjust.valid := sw_adjust_valid
     dut.io.ctrl.adjust.bits := sw_adjust_bits
     dut.io.ctrl.finish := sw_finish
+    dut.io.handshakeTimeout := sw_timeout
+    dut.io.sidebandTxCount := tx_count
+    pattern_timed_out := dut.io.patternTimedOut
 
     st_busy := dut.io.status.busy
     st_tracking := dut.io.status.tracking

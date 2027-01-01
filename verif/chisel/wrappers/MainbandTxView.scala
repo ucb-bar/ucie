@@ -1,15 +1,10 @@
-/*
-  Wraps MainbandTxController for the checker. The RDI ports use the spec's
-  signal names, and the lane and control ports keep their RTL names in snake
-  case.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
-import edu.berkeley.cs.uciedigital.logphy.{AfeParams, MainbandTxController}
-import edu.berkeley.cs.uciedigital.rdi.RdiParams
+import edu.berkeley.cs.uciedigital.config.{AfeParams, RdiParams}
+import edu.berkeley.cs.uciedigital.logphy.MainbandTxController
 
+/** MainbandTxController with every port free. */
 class MainbandTxView(afe: AfeParams, rdi: RdiParams) extends RawModule {
   override def desiredName = "MainbandTxView"
 
@@ -24,7 +19,7 @@ class MainbandTxView(afe: AfeParams, rdi: RdiParams) extends RawModule {
   val lp_data = IO(Input(UInt((rdi.nBytes * 8).W)))
   val pl_trdy = IO(Output(Bool()))
 
-  // Lane words are packed with lane 0 in the low bits, SER_RATIO bits each
+  // Lane 0 is in the low bits, with SER_RATIO bits for each Lane
   val lanes_valid = IO(Output(Bool()))
   val lanes_ready = IO(Input(Bool()))
   val lane_data = IO(Output(UInt((nLanes * ser).W)))
@@ -40,6 +35,7 @@ class MainbandTxView(afe: AfeParams, rdi: RdiParams) extends RawModule {
   val tx_track_level = IO(Input(Bool()))
   val quarter_rate = IO(Input(Bool()))
   val stuck_at_lane_mask = IO(Input(UInt(nLanes.W)))
+  val remote_rx_terminated = IO(Input(Bool()))
 
   val mainband_active = IO(Input(Bool()))
   val lane_reversal = IO(Input(Bool()))
@@ -50,7 +46,7 @@ class MainbandTxView(afe: AfeParams, rdi: RdiParams) extends RawModule {
   val park_level = IO(Input(UInt(nLanes.W)))
   val tx_last_bit = IO(Output(UInt(nLanes.W)))
 
-  // The real design resets this block asynchronously
+  // Asynchronous, as in the design
   val dut = withClockAndReset(clk, rst.asAsyncReset) {
     Module(new MainbandTxController(afe, rdi))
   }
@@ -75,6 +71,7 @@ class MainbandTxView(afe: AfeParams, rdi: RdiParams) extends RawModule {
   dut.io.ctrl.txTrackLevel := tx_track_level
   dut.io.ctrl.quarterRate := quarter_rate
   dut.io.ctrl.stuckAtLaneMask := stuck_at_lane_mask
+  dut.io.ctrl.remoteRxTerminated := remote_rx_terminated
 
   dut.io.compose.mainbandActive := mainband_active
   dut.io.compose.laneReversal := lane_reversal

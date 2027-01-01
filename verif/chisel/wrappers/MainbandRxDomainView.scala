@@ -1,17 +1,19 @@
-/*
-  MainbandRxDomain with the aligner, descrambler, pattern reader and
-  controller handshakes tapped out, for the domain level checks
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
 import chisel3.util.experimental.BoringUtils
+import edu.berkeley.cs.uciedigital.config.{AfeParams, RdiParams}
 import edu.berkeley.cs.uciedigital.logphy._
-import edu.berkeley.cs.uciedigital.rdi.RdiParams
 
-class MainbandRxDomainView(afe: AfeParams, rdi: RdiParams, separate: Boolean)
-    extends RawModule {
+/** MainbandRxDomain with taps on the aligner, the descrambler, the pattern
+  * reader and the controller's handshakes.
+  */
+class MainbandRxDomainView(
+    afe: AfeParams,
+    rdi: RdiParams,
+    separate: Boolean,
+    wordsInPhy: Int
+) extends RawModule {
   override def desiredName = "MainbandRxDomainView"
 
   val nLanes = afe.mbLanes
@@ -22,7 +24,7 @@ class MainbandRxDomainView(afe: AfeParams, rdi: RdiParams, separate: Boolean)
   val ctrl = IO(new MainbandRxDomainCtrlIO(nLanes))
   val pattern_cross = IO(Flipped(new PatternReaderCrossIO(nLanes)))
 
-  // Raw words from the deserializer, lane 0 in the low bits
+  // Words from the deserializer, with Lane 0 in the low bits
   val rx_valid = IO(Input(Bool()))
   val rx_ready = IO(Output(Bool()))
   val rx_vld = IO(Input(UInt(ser.W)))
@@ -44,6 +46,24 @@ class MainbandRxDomainView(afe: AfeParams, rdi: RdiParams, separate: Boolean)
   val rd_done = IO(Output(Bool()))
   val rd_in_valid = IO(Output(Bool()))
   val rd_in_vld = IO(Output(UInt(ser.W)))
+  val rd_in_start = IO(Output(Bool()))
+  val al_word_start = IO(Output(Bool()))
+  val rd_in_crowded = IO(Output(Bool()))
+  val al_start_crowded = IO(Output(Bool()))
+  val rd_in_raw = IO(Output(UInt(ser.W)))
+  val rd_lane_mask = IO(Output(UInt(afe.mbLanes.W)))
+  val rd_type = IO(Output(UInt(2.W)))
+  val rd_aggregate = IO(Output(Bool()))
+  val rd_threshold = IO(Output(UInt(16.W)))
+  val rd_consecutive = IO(Output(Bool()))
+  val rd_burst = IO(Output(Bool()))
+  val rd_ui = IO(Output(UInt(16.W)))
+  val rd_iterations = IO(Output(UInt(16.W)))
+  val rd_idle_ui = IO(Output(UInt(LinkOperationParameters.idleUiWidth.W)))
+  val rd_lanes = IO(Output(UInt(3.W)))
+  val rd_resp_valid = IO(Output(Bool()))
+  val rd_resp_lanes = IO(Output(UInt(nLanes.W)))
+  val rd_resp_valid_lane = IO(Output(Bool()))
   val ctl_valid = IO(Output(Bool()))
   val ctl_vld = IO(Output(UInt(ser.W)))
   val ctl_clear = IO(Output(Bool()))
@@ -55,11 +75,15 @@ class MainbandRxDomainView(afe: AfeParams, rdi: RdiParams, separate: Boolean)
   }
   dut.io.ctrl <> ctrl
   dut.io.patternCross <> pattern_cross
+
+  // Fixed at the register's reset value. pattern_reader covers every value.
+  dut.io.patternCross.wordsInPhy := wordsInPhy.U
   dut.io.analogRx.valid := rx_valid
   rx_ready := dut.io.analogRx.ready
   dut.io.analogRx.bits.valid := rx_vld
   dut.io.analogRx.bits.data := rx_data.asTypeOf(dut.io.analogRx.bits.data)
-  // Clock and track only pass through to the reader
+
+  // Clock and Track only pass through to the reader
   dut.io.analogRx.bits.clkP := 0.U
   dut.io.analogRx.bits.clkN := 0.U
   dut.io.analogRx.bits.trk := 0.U
@@ -80,6 +104,27 @@ class MainbandRxDomainView(afe: AfeParams, rdi: RdiParams, separate: Boolean)
   rd_done := BoringUtils.tapAndRead(dut.patternReader.io.interfaceIo.done)
   rd_in_valid := BoringUtils.tapAndRead(dut.patternReader.io.mbRxValid)
   rd_in_vld := BoringUtils.tapAndRead(dut.patternReader.io.mbRxLaneIo.valid)
+  rd_in_start := BoringUtils.tapAndRead(dut.patternReader.io.mbRxWordStart)
+  al_word_start := BoringUtils.tapAndRead(dut.aligner.io.wordStart)
+  rd_in_crowded :=
+    BoringUtils.tapAndRead(dut.patternReader.io.mbRxStartCrowded)
+  al_start_crowded := BoringUtils.tapAndRead(dut.aligner.io.startCrowded)
+  rd_in_raw := BoringUtils.tapAndRead(dut.patternReader.io.mbRxRawValid)
+  rd_lane_mask := BoringUtils.tapAndRead(dut.patternReader.io.laneMaskRx)
+  val rd = dut.patternReader.io.interfaceIo
+  rd_type := BoringUtils.tapAndRead(rd.req.bits.patternType).asUInt
+  rd_aggregate := BoringUtils.tapAndRead(rd.req.bits.comparisonMode).asUInt
+  rd_threshold := BoringUtils.tapAndRead(rd.req.bits.errorThreshold)
+  rd_consecutive := BoringUtils.tapAndRead(rd.req.bits.doConsecutiveCount)
+  rd_burst := BoringUtils.tapAndRead(rd.req.bits.burstMode)
+  rd_ui := BoringUtils.tapAndRead(rd.req.bits.patternUi)
+  rd_iterations := BoringUtils.tapAndRead(rd.req.bits.iterationCount)
+  rd_idle_ui := BoringUtils.tapAndRead(rd.req.bits.idleUi)
+  rd_lanes := BoringUtils.tapAndRead(rd.remoteFuncLanes)
+  rd_resp_valid := BoringUtils.tapAndRead(rd.resp.valid)
+  rd_resp_lanes :=
+    BoringUtils.tapAndRead(rd.resp.bits.perLaneStatusBits).asUInt
+  rd_resp_valid_lane := BoringUtils.tapAndRead(rd.resp.bits.validStatus)
   ctl_valid := BoringUtils.tapAndRead(dut.rxController.io.lanes.valid)
   ctl_vld := BoringUtils.tapAndRead(dut.rxController.io.lanes.bits.valid)
   ctl_clear := BoringUtils.tapAndRead(dut.rxController.io.ctrl.clear)
