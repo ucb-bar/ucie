@@ -1,0 +1,2 @@
+# Empty, so lint reads the whole logical PHY, including the blocks that the
+# proofs leave out

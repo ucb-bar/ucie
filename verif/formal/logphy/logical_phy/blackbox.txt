@@ -1,5 +1,5 @@
-# Blocks whose own targets prove them. The checker assumes what it needs from
-# them.
+# Blocks that their own targets prove. The checker assumes the rules it needs of
+# their outputs.
 LinkTrainingSM
 RDIController
 Trainer

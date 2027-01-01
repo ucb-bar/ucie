@@ -1,1 +1,14 @@
-logphy/logical_phy/LogicalPhy_checker.sv
+interfaces/sideband_packet_pkg.sv
+interfaces/training_message_pkg.sv
+interfaces/phy_message_props.sv
+interfaces/spec_ltsm_pkg.sv
+interfaces/sideband_tx_count_props.sv
+interfaces/tx_domain_to_rdi_props.sv
+interfaces/rdi_trdy_gate_props.sv
+interfaces/rdi_phy_props.sv
+interfaces/rdi_rx_gate_props.sv
+interfaces/rdi_tx_hold_props.sv
+interfaces/rdi_sb_claim_props.sv
+interfaces/rdi_stall_props.sv
+interfaces/rdi_status_props.sv
+logphy/logical_phy/logical_phy_fv.sv
