@@ -46,7 +46,9 @@ bit zq_on = 1'b0;
 bit zq_tx_hit, zq_rx_hit, zq_rx_off;
 integer zq_samples = 0, zq_other = 0, zq_tx_codes = 0, zq_rx_codes = 0, zq_fast = 0, zq_fast_off = 0;
 always @(`LTSM_A.io_currentState or `LTSM_B.io_currentState)
-  if (`LTSM_A.io_currentState != 5'h00 || `LTSM_B.io_currentState != 5'h00) zq_on = 1'b1;
+  // Start values before the reset don't count as a state
+  if (!`LTSM_A.reset && `LTSM_A.io_currentState != 5'h00 ||
+      !`LTSM_B.reset && `LTSM_B.io_currentState != 5'h00) zq_on = 1'b1;
 task automatic zq_tx(input string name, input [8:0] enp, input [8:0] enn);
   if (enp == 9'd$p && enn == 9'd$n) zq_tx_hit = 1'b1;
   else if (enp != 9'd0 || enn != 9'd0) begin
