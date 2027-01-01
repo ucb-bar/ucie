@@ -1,19 +1,19 @@
-/*
-  The Adapter side of the RDI stall handshake. It acks pl_stallreq once the
-  mainband has drained.
- */
-
 package edu.berkeley.cs.uciedigital.rdi
 
 import chisel3._
 import chisel3.util._
 
+/** Stall pins, and whether the Adapter has stopped sending. */
 class RdiStallResponderIO() extends Bundle {
   val mainbandStallDone = Input(Bool())
   val plStallReq = Input(Bool())
   val lpStallAck = Output(Bool())
 }
 
+/** Answers pl_stallreq for the Adapter. lp_stallack rises once
+  * `mainbandStallDone` shows that no more words come, and falls with the
+  * request.
+  */
 class RdiStallResponder() extends Module {
   val io = IO(new RdiStallResponderIO())
 
@@ -33,8 +33,8 @@ class RdiStallResponder() extends Module {
       }
     }
     is(State.sWAIT_ACK_ASSERT) {
-      // lp_stallack may rise only while pl_stallreq is held. A good peer keeps
-      // it held until the ack, so only a bad peer drops it.
+      // Withdrawn request gets no ack. A correct Physical Layer never
+      // withdraws one.
       when(!io.plStallReq) {
         nextState := State.sIDLE
       }.elsewhen(io.mainbandStallDone) {
