@@ -46,6 +46,8 @@ private[config] object SettingsCheck {
       s"maxLinkSpeedGTs must be 16 or less without txEqSupport, " +
         s"got $maxLinkSpeedGTs"
     )
+
+    flits.validateFor(interfaces.bytes)
   }
 
   private def oneOf(name: String, value: Int, allowed: Int*): Unit =
