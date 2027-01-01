@@ -1,18 +1,19 @@
-/*
-  The Protocol Layer side of the pl_rx_active_req and lp_rx_active_sts
-  handshake. FdiRxActiveRequester is the Adapter side.
- */
-
 package edu.berkeley.cs.uciedigital.fdi
 
 import chisel3._
 import chisel3.util._
 
+/** Whether the Protocol Layer can take words, and whether its receiver is open.
+  */
 class FdiRxActiveResponderCtrlIO extends Bundle {
   val receiverReady = Input(Bool())
   val receiverActive = Output(Bool())
 }
 
+/** Protocol Layer's side of the handshake that opens its receiver.
+  * lp_rx_active_sts follows pl_rx_active_req at least one clock later, and
+  * rises only while `receiverReady` is high.
+  */
 class FdiRxActiveResponder() extends Module {
   val io = IO(new Bundle {
     val ctrl = new FdiRxActiveResponderCtrlIO()
@@ -39,8 +40,7 @@ class FdiRxActiveResponder() extends Module {
       }
     }
     is(State.sWAIT_READY) {
-      // At least one clock must pass between the request and the status, so
-      // this state is spent even when the receiver is ready immediately
+      // Spec requires a clock between the request and the status
       when(!io.fdi.plRxActiveReq) {
         nextState := State.sIDLE
       }.elsewhen(io.ctrl.receiverReady) {
@@ -50,8 +50,7 @@ class FdiRxActiveResponder() extends Module {
     is(State.sASSERTED) {
       io.fdi.lpRxActiveSts := true.B
 
-      // The falling edge of the request is the trigger to drop the status,
-      // which is what completes the exit from Active
+      // Completes the exit from Active
       when(!io.fdi.plRxActiveReq) {
         nextState := State.sTURNAROUND
       }

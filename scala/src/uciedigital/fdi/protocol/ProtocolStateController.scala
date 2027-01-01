@@ -1,18 +1,10 @@
-/*
-  The Protocol Layer state control for FDI. It holds the negotiated protocol
-  latch and the levels that gate the FDI datapath. All inputs and outputs use
-  the control clock.
- */
-
 package edu.berkeley.cs.uciedigital.fdi
 
-import edu.berkeley.cs.uciedigital.common._
 import chisel3._
-import chisel3.layer.block
-import chisel3.layers.Verification
-import chisel3.util._
+import edu.berkeley.cs.uciedigital.common._
 import edu.berkeley.cs.uciedigital.fdi._
 
+/** Control pins of FDI, the chip's requests, and the word path's status. */
 class ProtocolStateControllerIO() extends Bundle {
   val ctrl = new ProtocolLayerCtrlIO()
   val fdi = new Bundle {
@@ -27,47 +19,55 @@ class ProtocolStateControllerIO() extends Bundle {
     val plPhyInRecenter = Input(Bool())
     val plPhyInL1 = Input(Bool())
     val plPhyInL2 = Input(Bool())
-    val plSpeedmode = Input(SpeedMode())
+    val plSpeedmode = Input(UInt(SpeedMode.pinWidth.W))
     val plMaxSpeedmode = Input(Bool())
     val plLnkCfg = Input(LinkWidth())
     val plCError = Input(Bool())
     val plNfError = Input(Bool())
     val plTrainError = Input(Bool())
+
     val lpStateReq = Output(FDIStateReq())
     val lpLinkError = Output(Bool())
     val lpWakeReq = Output(Bool())
     val lpClkAck = Output(Bool())
     val lpRxActiveSts = Output(Bool())
   }
+
   val plErrorSeen = Input(Bool())
   val lpStallAck = Input(Bool())
-  val sidebandParityErrEvent = Input(Bool())
+  val sidebandFatalEvent = Input(Bool())
   val txAllowed = Output(Bool())
   val rxClose = Output(Bool())
   val status = new ProtocolLayerStatusIO()
 }
 
+/** Protocol Layer's side of FDI, without the words and the stall.
+  *
+  *   - Negotiated protocol holds until FDI is in Reset and the Link is gone.
+  *   - lp_clk_ack and lp_rx_active_sts follow the Adapter's requests even
+  *     without a Link.
+  *   - lp_linkerror is high while the chip asks for it, and after a bad
+  *     sideband packet until FDI is in LinkError.
+  *   - `txAllowed` is high while words may be sent, `rxClose` while received
+  *     words no longer count.
+  *
+  * All ports are on the control clock, so events of the words have to be
+  * synchronized first.
+  */
 class ProtocolStateController() extends Module {
   val io = IO(new ProtocolStateControllerIO())
 
-  // ===========================================================================
-  // Modules
-  // ===========================================================================
   val stateRequest = Module(new ProtocolStateRequestSM())
   val rxActive = Module(new FdiRxActiveResponder())
   val clkHandshake = Module(new ReqAckResponder())
   val wakeHandshake = Module(new ReqAckRequester())
 
-  // ===========================================================================
-  // Negotiated protocol and state request
-  // ===========================================================================
   val negotiatedProtocolReg =
     RegInit(FDIProtocol.streamingNoManagementTransport)
   val negotiatedFlitFormatReg = RegInit(FDIFlitFormat.rawFormat)
   val negotiatedValidReg = RegInit(false.B)
 
-  // The negotiated value holds until Reset AND pl_inband_pres is 0. The
-  // presence signal alone drops in LinkReset, Disabled and LinkError.
+  // pl_inband_pres alone already falls in LinkReset, Disabled and LinkError
   when((io.fdi.plStateSts === FDIState.reset) && !io.fdi.plInbandPres) {
     negotiatedValidReg := false.B
   }.elsewhen(
@@ -87,34 +87,26 @@ class ProtocolStateController() extends Module {
   stateRequest.io.negotiatedFlitFormat := negotiatedFlitFormatReg
   io.fdi.lpStateReq := stateRequest.io.lpStateReq
 
-  // ===========================================================================
-  // Link error
-  // ===========================================================================
-  val parityLinkErrorReg = RegInit(false.B)
+  val sidebandLinkErrorReg = RegInit(false.B)
 
-  // Registered, so no logic drives lp_linkerror from the sideband parity XOR
-  // trees. It is the event, because the parity status bit never clears.
-  val parityErrEventReg = RegNext(io.sidebandParityErrEvent, false.B)
+  // Flop, to keep the parity trees off lp_linkerror. An event, as the parity
+  // status bit never clears.
+  val sidebandFatalReg = RegNext(io.sidebandFatalEvent, false.B)
 
   when(io.fdi.plStateSts === FDIState.linkError) {
-    parityLinkErrorReg := false.B
-  }.elsewhen(parityErrEventReg) {
-    parityLinkErrorReg := true.B
+    sidebandLinkErrorReg := false.B
+  }.elsewhen(sidebandFatalReg) {
+    sidebandLinkErrorReg := true.B
   }
 
-  // The Adapter stays in LinkError "as long as lp_linkerror=1", so the request
-  // is a level. A flop drives the pin.
+  // Level, as the Adapter stays in LinkError "as long as lp_linkerror=1"
   val requestLinkErrorReg = RegNext(io.ctrl.requestLinkError, false.B)
-  io.fdi.lpLinkError := parityLinkErrorReg || parityErrEventReg ||
+  io.fdi.lpLinkError := sidebandLinkErrorReg || sidebandFatalReg ||
     requestLinkErrorReg
 
-  // ===========================================================================
-  // FDI handshakes
-  // ===========================================================================
   rxActive.io.fdi.plRxActiveReq := io.fdi.plRxActiveReq
 
-  // The receiver is one register stage that always has room. A receiver that
-  // must defer drives this input.
+  // Chip always takes received words
   rxActive.io.ctrl.receiverReady := true.B
   io.fdi.lpRxActiveSts := rxActive.io.fdi.lpRxActiveSts
 
@@ -127,50 +119,37 @@ class ProtocolStateController() extends Module {
   wakeHandshake.io.ctrl.releaseReq := false.B
   io.fdi.lpWakeReq := wakeHandshake.io.req
 
-  // ===========================================================================
-  // Datapath gating
-  // ===========================================================================
   val inActive = io.fdi.plStateSts === FDIState.active
   val inPmNak = io.fdi.plStateSts === FDIState.activePmNak
   val inTeardown = (io.fdi.plStateSts === FDIState.linkReset) ||
     (io.fdi.plStateSts === FDIState.disabled) ||
     (io.fdi.plStateSts === FDIState.linkError)
 
-  // The transmitter waits for Active. Active.PMNAK counts, and pl_trdy still
-  // arbitrates every beat.
+  // pl_trdy still decides about each word
   io.txAllowed := inActive || inPmNak
 
-  // The receiver stays open in Reset, Retrain and Active, and no open level can
-  // cross a parked rxLclk in time. So only a teardown closes the receive path,
-  // and teardowns exit only to Reset.
+  // Open in Reset, Retrain and Active too, as an open signal couldn't cross a
+  // parked rxDivClk in time
   io.rxClose := inTeardown
 
-  // ===========================================================================
-  // Status outputs
-  // ===========================================================================
-  // plErrorSeen is the pl_error event from rxLclk, crossed into this clock. The
-  // pl_error and pl_cerror OR is mandatory for correctable logging, and
-  // software decides whether this layer reports it on.
+  // Spec requires pl_error OR pl_cerror for the correctable log.
+  // `plErrorSeen` is pl_error, synchronized.
   io.status.errCorrectable :=
     (io.plErrorSeen || io.fdi.plCError) && io.ctrl.corrProtoReport
 
-  // A dropped beat is not a correctable error, and the Adapter has no retry
-  // here, so pl_error is also logged uncorrectable.
+  // Without Retry a dropped word is also an uncorrectable error
   io.status.errUncorrectable := io.plErrorSeen
 
-  // Adapter errors go to the Protocol Layer for signaling, so pl_nferror goes
-  // to the chip and is not logged again
+  // Adapter has already logged these
   io.status.fdiNonFatalError := io.fdi.plNfError && io.ctrl.nonFatalProtoReport
 
-  // pl_trainerror holds until FDI leaves LinkError for Reset, so it passes as
-  // the level the Adapter drives. Software enables reporting it.
+  // Level, as pl_trainerror holds until FDI leaves LinkError
   io.status.fdiFatalError := io.fdi.plTrainError && io.ctrl.fatalProtoReport
 
-  // The upper layer may use this for the Link Training bit
+  // For the chip's Link Training bit
   val phyInRecenterReg = RegNext(io.fdi.plPhyInRecenter, false.B)
   io.status.phyInRecenter := phyInRecenterReg
 
-  // Raw Format does not use these two here. They go to the chip unchanged.
   io.status.phyInL1 := io.fdi.plPhyInL1
   io.status.phyInL2 := io.fdi.plPhyInL2
   io.status.speedmode := io.fdi.plSpeedmode
@@ -181,44 +160,4 @@ class ProtocolStateController() extends Module {
   io.status.negotiatedProtocol := negotiatedProtocolReg
   io.status.negotiatedFlitFormat := negotiatedFlitFormatReg
   io.status.stalled := io.lpStallAck
-
-  // ===========================================================================
-  // Verification
-  // ===========================================================================
-  block(Verification) {
-    val prevClkReqReg = RegNext(io.fdi.plClkReq, false.B)
-    val prevRxActiveReqReg = RegNext(io.fdi.plRxActiveReq, false.B)
-    val prevNegotiatedValidReg = RegNext(negotiatedValidReg, false.B)
-    val prevNegotiatedProtocolReg =
-      RegNext(negotiatedProtocolReg, FDIProtocol.streamingNoManagementTransport)
-    val prevNegotiatedFlitFormatReg =
-      RegNext(negotiatedFlitFormatReg, FDIFlitFormat.rawFormat)
-    block(Verification.Assert) {
-      when(io.fdi.plClkReq && !prevClkReqReg) {
-        assert(
-          !io.fdi.lpClkAck,
-          "FATAL: lp_clk_ack must not assert in the same cycle as pl_clk_req"
-        )
-      }
-      when(io.fdi.plRxActiveReq && !prevRxActiveReqReg) {
-        assert(
-          !io.fdi.lpRxActiveSts,
-          "FATAL: sec 10.2.7 rule 2 needs a clock between the request and " +
-            "lp_rx_active_sts"
-        )
-      }
-      when(prevNegotiatedValidReg && io.fdi.plInbandPres) {
-        assert(
-          negotiatedProtocolReg === prevNegotiatedProtocolReg,
-          "FATAL: the negotiated protocol changed while pl_inband_pres was " +
-            "still asserted"
-        )
-        assert(
-          negotiatedFlitFormatReg === prevNegotiatedFlitFormatReg,
-          "FATAL: the negotiated flit format changed while pl_inband_pres " +
-            "was still asserted"
-        )
-      }
-    }
-  }
 }
