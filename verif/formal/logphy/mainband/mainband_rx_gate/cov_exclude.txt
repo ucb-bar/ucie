@@ -1,0 +1,4 @@
+# Reader crossing has its own target. Here it only monitors rx_clk for the
+# gate.
+PatternReaderCrossHost pattern_reader_cross
+PatternReaderCrossDevice pattern_reader_cross

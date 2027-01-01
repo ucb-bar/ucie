@@ -1,0 +1,5 @@
+# Requests come from the crossing, which its own target proves, so they are free
+PatternReaderCrossDevice
+# Only for active data, and proven by their own targets
+MainbandRxController
+MainbandRxDescrambler

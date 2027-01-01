@@ -1,1 +1,1 @@
-logphy/mainband/mainband_rx_controller/MainbandRxController_checker.sv
+logphy/mainband/mainband_rx_controller/mainband_rx_controller_fv.sv

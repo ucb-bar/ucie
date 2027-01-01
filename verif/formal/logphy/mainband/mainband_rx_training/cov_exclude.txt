@@ -1,0 +1,5 @@
+# Blocks with their own targets, which measure their logic. This target checks
+# that the aligner and the reader agree on where the pattern of a test starts.
+MainbandRxDomain mainband_rx_domain
+MainbandRxAligner mainband_rx_aligner
+PatternReader pattern_reader

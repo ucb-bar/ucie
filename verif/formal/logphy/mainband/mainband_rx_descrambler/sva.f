@@ -1,1 +1,2 @@
-logphy/mainband/mainband_rx_descrambler/MainbandRxDescrambler_checker.sv
+interfaces/spec_lfsr_pkg.sv
+logphy/mainband/mainband_rx_descrambler/mainband_rx_descrambler_fv.sv

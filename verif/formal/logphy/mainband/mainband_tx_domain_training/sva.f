@@ -1,5 +1,7 @@
-interfaces/TxDomainToClock_props.sv
-interfaces/AdapterToRdiTx_props.sv
-interfaces/TxDomainToController_props.sv
-interfaces/MainbandClockWaveform_props.sv
-logphy/mainband/mainband_tx_domain_training/MainbandTxDomainTraining_checker.sv
+interfaces/spec_lfsr_pkg.sv
+interfaces/tx_clock_settings_props.sv
+interfaces/adapter_to_rdi_tx_props.sv
+interfaces/tx_domain_to_controller_props.sv
+interfaces/mainband_clock_waveform_props.sv
+interfaces/link_to_tx_domain_props.sv
+logphy/mainband/mainband_tx_domain_training/mainband_tx_domain_training_fv.sv

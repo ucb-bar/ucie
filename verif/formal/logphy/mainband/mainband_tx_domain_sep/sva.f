@@ -1,4 +1,9 @@
-interfaces/TxDomainToClock_props.sv
-interfaces/AdapterToRdiTx_props.sv
-interfaces/TxDomainToController_props.sv
-logphy/mainband/mainband_tx_domain/MainbandTxDomain_checker.sv
+interfaces/spec_lfsr_pkg.sv
+interfaces/tx_clock_settings_props.sv
+interfaces/adapter_to_rdi_tx_props.sv
+interfaces/rdi_gate_cut_props.sv
+interfaces/idle_data_props.sv
+interfaces/tx_domain_to_controller_props.sv
+interfaces/link_to_tx_domain_props.sv
+logphy/mainband/mainband_tx_domain/mainband_tx_domain_fv.sv
+interfaces/tx_lane_owner_props.sv

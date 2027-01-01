@@ -1,0 +1,15 @@
+# Blocks with their own targets, which measure their logic. This target checks
+# how the blocks work together in the RX domain.
+MainbandRxController mainband_rx_controller
+MainbandRxAligner mainband_rx_aligner
+MainbandRxDescrambler mainband_rx_descrambler
+PatternReader pattern_reader
+PatternReaderCrossDevice pattern_reader_cross
+GroupSteppedLFSR lfsr
+GroupSteppedLFSR_1 lfsr
+GroupSteppedLFSR_2 lfsr
+GroupSteppedLFSR_3 lfsr
+GroupSteppedLFSR_4 lfsr
+GroupSteppedLFSR_5 lfsr
+GroupSteppedLFSR_6 lfsr
+GroupSteppedLFSR_7 lfsr
