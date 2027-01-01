@@ -1,0 +1,809 @@
+# MBTRAIN for a Standard Package up to 32 GT/s, and the Data to Clock start
+# reqs its tests send. The design is a single module Link and not a Retimer,
+# and it has no L1, so those rules are na. Lane drive levels in each
+# substate belong to the mainband and are listed with no props.
+
+# ---------------------------------------------------------------------------
+# The substates and their handshakes (4.5)
+# ---------------------------------------------------------------------------
+
+- id: MBTRAIN-01
+  ref: {sec: 4.5.3.4, fig: 4-41, page: [155, 156]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    The module enters every substate in the order of Figure 4-41, from
+    VALVREF to LINKSPEED, and leaves each one only through its sideband
+    handshakes.
+  props:
+    - assert_mbtrain_substates_in_order
+    - assert_mbtrain_substate_left_after_handshakes
+    - assert_mbtrain_requester_responder_same_substate
+    - cover_mbtrain_linkinit_reached
+
+- id: MBTRAIN-00
+  ref: {sec: 4.5.3.4, fig: 4-41, page: [155, 167]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    Every req, resp, test, result and exit the spec asks for comes, once what
+    it waits for is there.
+  note: >
+    Within 4 cycles with the sideband free. A missed step would otherwise show
+    only as the 8 ms timeout.
+  props:
+    - assert_mbtrain_req_sent_in_time
+    - assert_mbtrain_resp_sent_in_time
+    - assert_mbtrain_trainer_action_taken_in_time
+    - assert_mbtrain_result_passed_in_time
+    - assert_mbtrain_trainer_run_starts_engine
+    - assert_mbtrain_responder_listens_in_time
+    - assert_mbtrain_linkspeed_test_starts_in_time
+    - assert_mbtrain_linkspeed_req_sent_in_time
+    - assert_mbtrain_linkspeed_resp_sent_in_time
+    - assert_mbtrain_linkspeed_done_exit_completes
+
+- id: MBTRAIN-02
+  ref: {sec: [4.5.3.4.1, 4.5.3.4.2, 4.5.3.4.5, 4.5.3.4.6, 4.5.3.4.7,
+              4.5.3.4.8, 4.5.3.4.9, 4.5.3.4.10, 4.5.3.4.11], page: [156, 164]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    In each substate from VALVREF to DATATRAINCENTER2 the module sends its
+    start req and its end or done req, each after the resp to the last, and
+    answers each of the remote's with the matching resp. It leaves once it
+    has sent and received the last resp.
+  note: >
+    The remote is an event source with identity and fields. A req comes
+    once the remote is in the substate and its last req was answered, a
+    resp only to our req, each at least two cycles after its cause.
+  props:
+    - assert_mbtrain_req_well_formed
+    - assert_mbtrain_first_req_without_delay
+    - assert_mbtrain_resp_well_formed
+    - assert_mbtrain_resp_offered_at_once
+    - assert_mbtrain_resp_claimed
+    - assert_mbtrain_req_claimed
+    - assert_mbtrain_substates_in_order
+
+- id: MBTRAIN-03
+  ref: {sec: 7.1.2, table: 7-9, page: [278, 282]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    Every MBTRAIN message uses its Table 7-9 MsgCode and MsgSubcode, srcid
+    and dstid of the PHY, reserved fields of 0, and MsgInfo of 0 except the
+    apply degrade lane map.
+  note: >
+    CP and DP are the sideband's and are not checked here.
+  props:
+    - assert_mbtrain_req_well_formed
+    - assert_mbtrain_resp_well_formed
+    - assert_mbtrain_linkspeed_req_selection
+    - assert_mbtrain_linkspeed_resp_selection
+
+- id: MBTRAIN-04
+  ref: {sec: [4.5.3.4.1, 4.5.3.4.7], page: [156, 160]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    VALVREF and VALTRAINVREF use Receiver initiated tests with the VALTRAIN
+    pattern.
+  props:
+    - assert_mbtrain_rx_tests_in_substate
+    - cover_mbtrain_rx_point_test
+    - cover_mbtrain_rx_eye_sweep
+    - assert_mbtrain_responder_test_in_substate
+
+- id: MBTRAIN-05
+  ref: {sec: [4.5.3.4.2, 4.5.3.4.9, 4.5.3.4.10], page: [157, 162]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    DATAVREF, DATATRAINVREF and RXDESKEW use Receiver initiated tests with
+    4K UI of continuous LFSR.
+  note: >
+    The 4K UI is the start req's Burst Count, see D2C-01.
+  props:
+    - assert_mbtrain_rx_tests_in_substate
+    - cover_mbtrain_rx_point_test
+    - cover_mbtrain_rx_eye_sweep
+    - assert_mbtrain_responder_test_in_substate
+
+- id: MBTRAIN-06
+  ref: {sec: [4.5.3.4.6, 4.5.3.4.8, 4.5.3.4.11], page: [159, 164]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    VALTRAINCENTER uses Transmitter initiated tests with VALTRAIN, and
+    DATATRAINCENTER1 and DATATRAINCENTER2 with 4K UI of continuous LFSR.
+  props:
+    - assert_mbtrain_tx_tests_in_substate
+    - cover_mbtrain_tx_point_test
+    - cover_mbtrain_tx_eye_sweep
+    - assert_mbtrain_responder_test_in_substate
+
+- id: MBTRAIN-07
+  ref: {sec: 4.5.3.4.3, page: 158}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    SPEEDIDLE picks the highest common rate when entered from DATAVREF, and
+    the next lower rate when entered from LINKSPEED or PHYRETRAIN.
+  props:
+    - assert_mbtrain_next_rate_selected
+    - cover_mbtrain_linkspeed_to_speedidle
+
+- id: MBTRAIN-08
+  ref: {sec: 4.5.3.4.3, page: 158}
+  scope: in
+  owner: [mbtrain, link_training_sm]
+  text: >
+    A speed degrade at 4 GT/s exits to TRAINERROR after the TRAINERROR
+    handshake.
+  note: >
+    The handshake is the LTSM's and has its own target, train_error.
+  props:
+    - assert_mbtrain_lowest_rate_degrade_is_error
+    - assert_mbtrain_error_only_for_listed_causes
+    - cover_mbtrain_speed_degrade_at_lowest_rate
+
+- id: MBTRAIN-09
+  ref: {sec: 4.5.3.4.3, page: 158}
+  scope: in
+  owner: [mbtrain, link_training_sm]
+  text: >
+    The width in SPEEDIDLE is the one set at the exit of MBINIT.REPAIRMB or
+    MBTRAIN.REPAIR, whichever was last.
+  note: >
+    The LTSM holds the width. MBTRAIN changes it only in REPAIR.
+  props:
+    - assert_mbtrain_to_ltsm_width_written_only_in_repair
+    - cover_mbtrain_tx_width_changed
+    - cover_mbtrain_rx_width_changed
+
+- id: MBTRAIN-10
+  ref: {sec: 4.5.3.4.3, page: 158}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    The done req of SPEEDIDLE goes out once the transition to the new rate
+    is complete.
+  note: >
+    Complete means the PLL reports lock at the rate picked.
+  props:
+    - assert_mbtrain_speedidle_done_req_after_lock
+
+- id: MBTRAIN-11
+  ref: {sec: 4.5.3.4.3, page: 158}
+  scope: na
+  why: The LTSM has no L1, so SPEEDIDLE is never entered from it.
+  text: Entered from L1, SPEEDIDLE restores the rate of the last ACTIVE.
+
+- id: MBTRAIN-12
+  ref: {sec: 4.5.3.4.4, page: 158}
+  scope: in
+  owner: [mbtrain, logical_phy]
+  text: >
+    TXSELFCAL is an implementation specific calibration, with the Data,
+    Clock, Valid and Track Transmitters tri-stated, ended by the done
+    handshake.
+  note: >
+    The handshake is MBTRAIN-02. mbtrain proves the tri-state it asks for
+    and logical_phy that the enables reach the pins.
+  props:
+    - assert_mbtrain_substates_in_order
+    - assert_mbtrain_drivers_off_in_txselfcal
+    - assert_logical_phy_tx_lane_enables_match
+    - assert_logical_phy_track_enables_match
+
+- id: MBTRAIN-13
+  ref: {sec: 4.5.3.4.5, page: [158, 159]}
+  scope: in
+  owner: [mbtrain, logical_phy, mainband_tx_domain_training]
+  text: >
+    On the remote's RXCLKCAL start req the module starts its forwarded
+    clock and Track before its start resp, and stops them before its done
+    resp, but for the clock in continuous clock mode, which runs on. The
+    module's own Track Receiver is on, as only the Data and Valid Receivers
+    may be off.
+  note: >
+    Checked on the module's requests to the mainband, which turns them into
+    the clock and Track drive, and logical_phy carries the Track enables to
+    the pins. LP-05 has the clock that runs on.
+  props:
+    - assert_mbtrain_clock_cal_before_start_resp
+    - assert_mbtrain_clock_cal_stopped_before_done_resp
+    - assert_mbtrain_clock_request_only_in_rxclkcal
+    - assert_mbtrain_to_ltsm_cal_clock_ran_before_rxclkcal_exit
+    - assert_mbtrain_rx_track_enable_in_rxclkcal
+    - assert_logical_phy_track_enables_match
+    - assert_mainband_tx_training_clock_held_after_postamble
+    - cover_mainband_tx_training_cal_ends_to_strobe
+
+- id: MBTRAIN-14
+  ref: {sec: [4.5.3.4.5, 4.5.3.4.8, 4.5.3.4.10], page: [158, 163]}
+  scope: na
+  why: The design runs at most 32 GT/s.
+  text: >
+    Above 32 GT/s, the RXCLKCAL TCKN_L shift, the TX EQ presets, the
+    RXDESKEW EQ preset req and the exit to DATATRAINCENTER1.
+
+- id: MBTRAIN-15
+  ref: {sec: [4.5.3.4.1, 4.5.3.4.13], page: [156, 167]}
+  scope: in
+  owner: [mbtrain, mbinit, mainband_clock_waveform]
+  text: >
+    The drive of each Transmitter in each substate, held low, tri-stated,
+    or the clock differential low or free running.
+  note: >
+    mbtrain proves each sub-state's enables, clock park and Receivers, and
+    mbinit PARAM, CAL and the repair states. In training Track and the
+    clock come from the pattern words, which pattern_writer proves, and in
+    RXCLKCAL from what we send for the remote (assert_mbtrain_clock_cal_before_start_resp,
+    assert_mbtrain_clock_cal_stopped_before_done_resp, assert_mbtrain_clock_request_only_in_rxclkcal).
+    Between bursts the clock block parks the clock unless it runs free
+    (CLK-01 to CLK-06).
+  props:
+    - assert_mbtrain_drivers_off_in_txselfcal
+    - assert_mbtrain_drivers_on_outside_txselfcal
+    - assert_mainband_tx_training_word_always_offered
+    - assert_mainband_tx_training_clock_held_after_postamble
+    - assert_mbtrain_rx_clock_enable_in_substates
+    - assert_mbtrain_rx_valid_enable_in_substates
+    - assert_mbtrain_rx_data_enables_in_substates
+    - cover_mbtrain_txselfcal
+    - assert_mbinit_transmitters_off_in_param_and_cal
+    - assert_mbinit_clock_and_track_driven_in_repairclk
+    - assert_mbinit_data_off_in_repairclk
+    - assert_mbinit_valid_off_in_repairclk
+    - assert_mbinit_data_and_clock_driven_in_repairval
+    - assert_mbinit_valid_driven_only_during_valtrain
+    - assert_mbinit_lanes_driven_from_reversalmb
+
+# ---------------------------------------------------------------------------
+# LINKSPEED
+# ---------------------------------------------------------------------------
+
+- id: MBTRAIN-16
+  ref: {sec: 4.5.3.4.12, page: 165}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    After the start handshake the module runs a Transmitter initiated point
+    test with 4K UI of continuous LFSR before its next req.
+  props:
+    - assert_mbtrain_tx_tests_in_substate
+    - cover_mbtrain_tx_point_test
+    - cover_mbtrain_tx_eye_sweep
+    - assert_mbtrain_linkspeed_first_req_after_test
+    - cover_mbtrain_linkspeed_point_test
+
+- id: MBTRAIN-17
+  ref: {sec: 4.5.3.4.12, page: 165}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    On errors the module idles its Transmitters and sends error req. On an
+    error req the module finishes its own test, and if it is not asking
+    for PHYRETRAIN it idles its Receivers and sends error resp.
+  props:
+    - assert_mbtrain_linkspeed_first_req_after_test
+    - assert_mbtrain_linkspeed_error_resp_after_own_test
+    - assert_mbtrain_linkspeed_error_resp_after_own_req
+    - cover_mbtrain_remote_error_after_local_error
+    - cover_mbtrain_remote_error_after_local_done
+    - assert_mbtrain_linkspeed_tx_electrical_idle
+    - assert_mbtrain_linkspeed_rx_electrical_idle
+
+- id: MBTRAIN-18
+  ref: {sec: 4.5.3.4.12, page: 165}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    On an exit to phy retrain req the module sends its resp and exits to
+    PHYRETRAIN, and abandons any outstanding message.
+  props:
+    - assert_mbtrain_linkspeed_phyretrain_resp
+    - assert_mbtrain_linkspeed_retrain_exit_completes
+    - assert_mbtrain_linkspeed_retrain_completes_exit
+    - assert_mbtrain_no_req_after_exit_resp
+    - assert_d2c_responder_idle_after_start_drop
+    - assert_d2c_responder_window_closed_after_drop
+    - assert_d2c_responder_no_done_after_drop
+    - cover_mbtrain_phyretrain_with_unfinished_test
+    - assert_mbtrain_linkspeed_phyretrain_resp_sent
+    - assert_mbtrain_no_req_after_phyretrain_req
+    - assert_mbtrain_phyretrain_exit
+    - assert_mbtrain_linkspeed_to_phyretrain_conditions
+    - cover_mbtrain_linkspeed_to_phyretrain
+
+- id: MBTRAIN-19
+  ref: {sec: 4.5.3.4.12, page: 165}
+  scope: in
+  owner: [mbtrain]
+  text: After the error resp is received PHY_IN_RETRAIN is cleared.
+  props:
+    - assert_mbtrain_retrain_flag_cleared_after_error
+    - assert_mbtrain_retrain_flag_clear_conditions
+
+- id: MBTRAIN-20
+  ref: {sec: [4.5.3.4.12, 4.5.3.4.13], page: [165, 167]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    If the width can degrade the module sends exit to repair req, and the
+    remote, unless degrading speed, answers and enters REPAIR. A module
+    exits to REPAIR on the resp. A module degrading speed does not answer
+    exit to repair req.
+  note: >
+    The width can degrade when every Lane with errors is in one half of
+    the width in use (Table 4-9).
+  props:
+    - assert_mbtrain_linkspeed_exit_req_after_error_resp
+    - assert_mbtrain_linkspeed_repair_exit_completes
+    - cover_mbtrain_exit_without_local_req
+    - assert_mbtrain_linkspeed_repair_resp
+    - assert_mbtrain_linkspeed_to_repair_conditions
+    - cover_mbtrain_linkspeed_to_repair
+
+- id: MBTRAIN-21
+  ref: {sec: 4.5.3.4.12, page: 165}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    Otherwise the module sends exit to speed degrade req, the remote
+    answers, and both exit to SPEEDIDLE. A speed degrade req abandons an
+    outstanding exit to repair req.
+  props:
+    - assert_mbtrain_linkspeed_exit_req_after_error_resp
+    - assert_mbtrain_linkspeed_speed_exit_completes
+    - assert_mbtrain_no_exit_req_after_speed_degrade_req
+    - cover_mbtrain_speed_exit_without_local_req
+    - assert_mbtrain_linkspeed_speed_degrade_resp
+    - assert_mbtrain_linkspeed_speed_degrade_resp_sent
+    - assert_mbtrain_linkspeed_to_speedidle_conditions
+    - assert_mbtrain_linkspeed_to_repair_conditions
+    - cover_mbtrain_linkspeed_to_speedidle
+
+- id: MBTRAIN-22
+  ref: {sec: 4.5.3.4.12, page: 166}
+  scope: in
+  owner: [mbtrain]
+  text: An error req abandons an outstanding done req.
+  props:
+    - assert_mbtrain_linkspeed_done_resp
+    - assert_mbtrain_linkspeed_to_linkinit_conditions
+
+- id: MBTRAIN-23
+  ref: {sec: 4.5.3.4.12, page: 166}
+  scope: in
+  owner: [mbtrain, link_training_sm]
+  text: >
+    With no errors and PHY_IN_RETRAIN set, a Runtime Link Test Control
+    change since the last PHYRETRAIN sends exit to phy retrain req and
+    exits to PHYRETRAIN on the resp. With no change the Busy bit and
+    PHY_IN_RETRAIN are cleared and the module goes to step 6.
+  note: >
+    The change is the LTSM's compare of the register, an input here.
+    Software may write the register at any time, so the compare is made
+    once and held through the exit req.
+  props:
+    - assert_mbtrain_linkspeed_first_req_after_test
+    - assert_mbtrain_no_clear_before_comparison
+    - cover_mbtrain_register_restored_during_exit_req
+    - assert_mbtrain_busy_cleared_only_if_unchanged
+    - assert_mbtrain_retrain_flag_clear_conditions
+    - assert_mbtrain_retrain_flags_cleared_when_unchanged
+    - assert_mbtrain_linkspeed_to_phyretrain_conditions
+
+- id: MBTRAIN-24
+  ref: {sec: 4.5.3.4.12, page: [166, 167]}
+  scope: na
+  why: The design is a single module Link.
+  text: Step 5 and the MMPL resolution, with multi-module disable resp.
+
+- id: MBTRAIN-25
+  ref: {sec: 4.5.3.4.12, page: 167}
+  scope: na
+  why: The design is not a Retimer.
+  text: >
+    Step 6, a Retimer holds its done req for Link match and stalls the
+    remote's done req every 4 ms.
+
+- id: MBTRAIN-26
+  ref: {sec: [4.5.3.4.12, 7.1.2], table: 7-9, page: [167, 281]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    A done resp with the stall MsgInfo of FFFFh is not a done resp. The
+    module keeps waiting, with its one done req still open, as 7.1.3.3 allows
+    one outstanding request.
+  note: >
+    Only a Retimer stalls, and the Adapter refuses one, but that comes after
+    training, so the PHY still has to take the stall right. Resetting the
+    state timers on it is the LTSM's. The module puts
+    no cap on stalls, since the spec makes the Retimer bound them. It used to
+    send the req again after each stall.
+  props:
+    - assert_mbtrain_linkspeed_first_req_after_test
+    - assert_mbtrain_retimer_stall_reported
+    - assert_mbtrain_linkspeed_req_sent_once
+    - cover_mbtrain_retimer_stall
+    - cover_mbtrain_retimer_stall_twice
+    - cover_mbtrain_retimer_stall_then_done
+
+- id: MBTRAIN-27
+  ref: {sec: 4.5.3.4.12, page: 167}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    The module sends done req and answers done req, and once it has sent
+    and received the done resp exits to LINKINIT.
+  props:
+    - assert_mbtrain_linkspeed_to_linkinit_conditions
+    - assert_mbtrain_linkspeed_legal_exits
+    - assert_mbtrain_done_in_linkinit
+    - cover_mbtrain_linkinit_reached
+
+# ---------------------------------------------------------------------------
+# REPAIR
+# ---------------------------------------------------------------------------
+
+- id: MBTRAIN-28
+  ref: {sec: 4.5.3.4.13, page: 167}
+  scope: in
+  owner: [mbtrain, link_training_sm]
+  text: >
+    REPAIR is entered from PHYRETRAIN or LINKSPEED, and LINKINIT and
+    PHYRETRAIN are left for only from LINKSPEED. PHYRETRAIN brings the
+    module back to the substate it resolved.
+  props:
+    - assert_mbtrain_linkinit_phyretrain_only_from_linkspeed
+    - assert_mbtrain_phyretrain_returns_to_target
+    - assert_mbtrain_linkspeed_to_repair_conditions
+    - cover_mbtrain_back_from_linkinit
+
+- id: MBTRAIN-29
+  ref: {sec: 4.5.3.4.13, table: 4-9, page: [155, 168]}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    After the init handshake the module sends apply degrade req naming its
+    Transmitter Lanes by Table 4-9, keeping the half without errors. 100b
+    and 101b only on an x8 package.
+  note: >
+    The code is the width left after the last LINKSPEED point test, whether
+    REPAIR comes from LINKSPEED or back from PHYRETRAIN. With no Lane in error
+    it is the software target, if Busy asks for a repair. The LTSM proves that
+    target is one half of the full width we have. Software may write it at any
+    time, so the code is named once and the width applied is the one sent.
+  props:
+    - assert_mbtrain_repair_req_lane_code
+    - assert_mbtrain_repair_req_lanes_without_errors
+    - cover_mbtrain_repair_against_software_target
+    - assert_mbtrain_repair_req_code_valid
+    - assert_mbtrain_repair_tx_lanes_as_requested
+    - assert_mbtrain_repair_rx_lanes_when_all_named
+    - cover_mbtrain_repair_target_changed
+    - cover_mbtrain_repair_remote_names_all_lanes
+    - cover_mbtrain_repair_after_phyretrain
+    - cover_mbtrain_repair_after_phyretrain_by_software
+
+- id: MBTRAIN-30
+  ref: {sec: 4.5.3.4.13, page: 168}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    The remote's degraded code sets our Receiver. If the remote says all
+    Lanes work, our Receiver takes our Transmitter's code.
+  note: >
+    A one-sided degrade leaves our Transmitter wider than our Receiver
+    until LINKSPEED finds the Lanes the remote turned off. MBTRAIN still
+    ends at one width both ways (MBI-RMB-10).
+  props:
+    - assert_mbtrain_repair_rx_lanes_from_remote_code
+
+- id: MBTRAIN-31
+  ref: {sec: 4.5.3.4.13, page: 168}
+  scope: in
+  owner: [mbtrain, link_training_sm]
+  text: >
+    Degrade not possible, sent or received in apply degrade req, exits to
+    TRAINERROR after the TRAINERROR handshake.
+  props:
+    - assert_mbtrain_repair_degrade_not_possible_is_error
+    - assert_mbtrain_repair_no_resp_without_degrade
+    - assert_mbtrain_repair_degrade_not_possible_sent
+    - assert_mbtrain_repair_error_only_without_degrade
+    - assert_mbtrain_error_only_for_listed_causes
+
+- id: MBTRAIN-32
+  ref: {sec: 4.5.3.4.13, page: 168}
+  scope: in
+  owner: [mbtrain]
+  text: >
+    The module sends end req, answers end req, and once it has sent and
+    received the end resp exits to TXSELFCAL.
+  props:
+    - assert_mbtrain_substates_in_order
+    - cover_mbtrain_repair_completes
+
+- id: MBTRAIN-33
+  ref: {sec: 4.5.3.4.13, page: 167}
+  scope: na
+  why: The design is a Standard Package.
+  text: Advanced Package lane repair with the apply repair handshake.
+
+- id: MBTRAIN-34
+  ref: {sec: 4.5.3.4, page: 155}
+  scope: in
+  owner: [mbtrain, link_training_sm]
+  text: >
+    MBTRAIN goes to TRAINERROR only on a state timeout, a speed degrade at
+    4 GT/s, or degrade not possible.
+  note: >
+    The 8 ms timers are the LTSM's, a free event here.
+  props:
+    - assert_mbtrain_error_only_for_listed_causes
+
+- id: MBTRAIN-35
+  ref: {sec: [9.5.3.25, 4.5.3.4.1], table: 9-50, page: [496, 156]}
+  scope: in
+  owner: [mbtrain, link_training_sm]
+  text: >
+    With Initialization control 010b training pauses in VALVREF after
+    step 1, its start handshake, and the state timeouts are off while it
+    is paused. It resumes on a 0 to 1 write of Resume Training or when the
+    remote's {MBTRAIN.VALVREF end req} arrives.
+  note: >
+    Software may write the field at any time. 011b and 100b need the Test
+    and Compliance register block, which the design does not have, so they
+    decode as 000b. The LTSM holds the timers on the pause (LT-02).
+  props:
+    - assert_mbtrain_pause_only_in_valvref
+    - assert_mbtrain_pause_holds_valvref
+    - assert_mbtrain_pause_reported
+    - cover_mbtrain_pause_and_resume
+
+# ---------------------------------------------------------------------------
+# Data to Clock start reqs (4.5.1, Table 7-11)
+# ---------------------------------------------------------------------------
+
+- id: D2C-01
+  ref: {sec: 4.5.1.1, table: [4-5, 7-11], page: [127, 285]}
+  scope: in
+  owner: [d2c_start]
+  text: >
+    A continuous test's start req carries the Burst Count of its pattern,
+    4096 UI for LFSR, 2048 for Per Lane ID and 1024 for VALTRAIN, with
+    Idle Count 0, Iteration Count 1 and the matching data pattern.
+  props:
+    - assert_d2c_txpt_start_req_matches_pattern
+    - assert_d2c_txew_start_req_matches_pattern
+    - assert_d2c_rxpt_start_req_matches_pattern
+    - assert_d2c_rxew_start_req_matches_pattern
+
+- id: D2C-02
+  ref: {sec: 4.5.1.1, table: [7-11], page: [126, 286]}
+  scope: in
+  owner: [tx_d2c_responder]
+  text: >
+    The Tx Init D to C results resp carries the Valid Lane comparison
+    result in MsgInfo bit 5 and the cumulative result of all Lanes in bit
+    4. The redundant Lane bits are reserved on a standard package. The data
+    field has the individual data Lanes, and one whose Receiver is off fails.
+  props:
+    - assert_d2c_responder_valid_result
+    - assert_d2c_responder_cumulative_result
+    - assert_d2c_responder_lane_results
+    - assert_d2c_responder_valtrain_lane_results
+
+# ---------------------------------------------------------------------------
+# Data to Clock hold windows for the tuner (4.5.1)
+# ---------------------------------------------------------------------------
+
+- id: D2C-03
+  ref: {sec: [4.5.1.1, 4.5.1.3], table: [4-5], page: [126, 128]}
+  scope: in
+  owner: [d2c_engines]
+  text: >
+    A point test on our Transmitter runs at one PI phase. Our own Tx point
+    test holds it from its start req to its End resp, and the remote's Rx
+    point test from our start resp until the remote ends the test.
+  note: >
+    The engine gives the window to the tuner as txHold, and the tuner moves
+    no Tx timing parameter under it. The window must also close, so the
+    tuner is free outside a test.
+  props:
+    - assert_d2c_hold_covers_required_interval
+    - assert_d2c_hold_only_during_test
+    - cover_d2c_hold_deasserted
+
+- id: D2C-04
+  ref: {sec: [4.5.1.2, 4.5.1.4], page: [127, 129]}
+  scope: in
+  owner: [d2c_engines]
+  text: >
+    An eye sweep on our Transmitter sweeps our forwarded clock PI phase
+    between its steps, each step from the LFSR clear req to the results
+    resp. Whether we sweep for our own Tx sweep or for the remote's Rx
+    sweep, txHold covers each step and drops until the next step is
+    decided.
+  props:
+    - assert_d2c_hold_covers_required_interval
+    - assert_d2c_hold_low_between_sweep_steps
+    - cover_d2c_hold_low_between_sweep_steps
+
+- id: D2C-05
+  ref: {sec: [4.5.1.1, 4.5.1.2, 4.5.1.3, 4.5.1.4], page: [126, 127, 128, 129]}
+  scope: in
+  owner: [d2c_engines]
+  text: >
+    Our Receiver keeps its compare setup through a test on it. For the
+    remote's Tx tests that runs from our start resp to our End resp, and
+    for our own Rx tests from our start req to the End resp, across every
+    step of a sweep, since only the remote's clock moves.
+  note: >
+    The engine gives the window as rxHold, and the tuner moves no Rx
+    parameter under it.
+  props:
+    - assert_d2c_hold_covers_required_interval
+    - assert_d2c_hold_only_during_test
+    - cover_d2c_hold_deasserted
+
+- id: D2C-06
+  ref: {sec: [4.5.1.3], table: [4-5, 7-11], page: [126, 128, 286]}
+  scope: in
+  owner: [d2c_engines]
+  text: >
+    For the remote's Rx point test our Transmitter sets the PI phase the
+    start req asks for before the start resp. The phase moves only on a
+    request, never under txHold.
+  note: >
+    The spec gives no meaning to a reserved Clock Phase code. The test runs
+    at the eye center then.
+  props:
+    - assert_d2c_rxptr_requested_phase_given_to_tuner
+    - assert_d2c_rxptr_phase_req_held
+    - assert_d2c_rxptr_phase_req_dropped_after_done
+    - assert_d2c_rxptr_start_resp_after_phase
+    - assert_d2c_rxptr_end_resp_after_phase
+    - assert_d2c_hold_low_while_phase_pending
+    - assert_d2c_rxptr_reserved_phase_is_center
+    - assert_d2c_rxptr_resp_after_reserved_phase
+    - cover_d2c_rxptr_phase_left
+    - cover_d2c_rxptr_phase_right
+    - cover_d2c_rxptr_reserved_phase_answered
+
+- id: D2C-07
+  ref: {sec: [4.5.1.4, 7.1.2.2], table: [7-11], page: [129, 287]}
+  scope: in
+  owner: [d2c_engines, trainer]
+  text: >
+    After the remote's Rx eye sweep we send {Rx Init D to C sweep done with
+    results}, MsgCode 81h and MsgSubcode 0Ch with data, carrying our
+    Transmitter's Right Edge in data [15:8] and Left Edge in [7:0], with
+    MsgInfo and data [63:16] reserved.
+  note: >
+    The edges are the tuner's, as it gives them. The hardware default gives
+    0 and 0.
+  props:
+    - assert_d2c_rxewr_tuner_edges_reported
+    - cover_d2c_rxewr_left_edge_nonzero
+    - assert_trainer_eye_edges_from_selected_side
+
+# ---------------------------------------------------------------------------
+# Data to Clock test steps, setup and results (4.5.1)
+# ---------------------------------------------------------------------------
+
+- id: D2C-08
+  ref: {sec: [4.5.1.1, 4.5.1.2, 4.5.1.3, 4.5.1.4], table: [7-11],
+    page: [126, 127, 128, 129, 286]}
+  scope: in
+  owner: [d2c_engines]
+  text: >
+    Each Data to Clock test keeps its steps in order. Start req and resp,
+    LFSR clear req and resp, a stop req and resp (the results req, or the
+    Tx count done req in an Rx point test), then End req and resp. A sweep
+    repeats from the LFSR clear req, and an Rx eye sweep sends its sweep
+    done before the End req. The requester sends the start and End reqs,
+    the side whose Transmitter is tested the LFSR clear and stop reqs and
+    the sweep done, and the other side answers each one.
+  note: >
+    The start req, results resp and sweep done carry data, every other
+    message has none and a zero MsgInfo. A requester is done once the End
+    resp is in and sends nothing more in the test. Every client sees every
+    sideband packet, so an engine takes only the message its step waits
+    for.
+  props:
+    - assert_d2c_sequence_sends_only_expected_message
+    - assert_d2c_sequence_message_format
+    - assert_d2c_sequence_accepts_only_expected_message
+    - cover_d2c_sequence_other_message_not_accepted
+    - assert_d2c_sequence_done_only_after_end_resp
+    - assert_d2c_sequence_no_message_after_end_resp
+    - assert_d2c_sequence_message_sent_eventually
+    - assert_d2c_sequence_done_eventually
+    - cover_d2c_sequence_test_completed
+    - cover_d2c_sequence_sweep_with_two_steps
+
+- id: D2C-09
+  ref: {sec: [4.5.1.1, 4.5.1.2, 4.5.1.3, 4.5.1.4], page: [126, 127, 128, 129]}
+  scope: in
+  owner: [d2c_engines]
+  text: >
+    The Transmitter under test sends its pattern after the LFSR clear resp
+    and in full before the stop req. The Receiver under test compares from
+    the LFSR clear req until the stop req, and its results are that
+    window's. A sweep steps on Repeat and ends on Finish.
+  note: >
+    The window opens before the LFSR clear resp, so it sees the whole
+    pattern. The tuner is asked only between steps.
+  props:
+    - assert_d2c_sequence_one_pattern_per_step
+    - assert_d2c_sequence_stop_req_after_pattern
+    - assert_d2c_sequence_one_window_per_step
+    - assert_d2c_sequence_window_open_before_clear_resp
+    - assert_d2c_sequence_comparison_runs_until_stop
+    - assert_d2c_sequence_comparison_ended_before_stop_resp
+    - assert_d2c_sequence_results_final_in_stop_resp
+    - assert_d2c_sequence_next_step_follows_decision
+    - assert_d2c_sequence_decision_only_between_steps
+    - cover_d2c_sequence_pattern_then_stop_req
+    - cover_d2c_sequence_window_then_stop_resp
+    - cover_d2c_sequence_sweep_step_repeated
+
+- id: D2C-10
+  ref: {sec: [4.5.1.1, 4.5.1.2, 4.5.1.3, 4.5.1.4], table: [4-5, 7-11],
+    page: [126, 127, 128, 129, 286]}
+  scope: in
+  owner: [d2c_engines]
+  text: >
+    Each Receiver under test compares with the Rx Compare Setup its test's
+    start req carries, the error threshold in MsgInfo and the Comparison
+    Mode in data bit 59, and with that test's pattern. Each Transmitter
+    under test sends that pattern.
+  note: >
+    The requester takes its setup and pattern at its start, so a software
+    change mid test cannot split what it sent from what it uses.
+  props:
+    - assert_d2c_txptr_reader_setup
+    - assert_d2c_txewr_reader_setup
+    - assert_d2c_rxpt_reader_setup
+    - assert_d2c_rxew_reader_setup
+    - assert_d2c_txpt_writer_pattern
+    - assert_d2c_txew_writer_pattern
+    - assert_d2c_rxptr_writer_pattern
+    - assert_d2c_rxewr_writer_pattern
+
+- id: D2C-11
+  ref: {sec: [4.5.1.2, 4.5.1.4], table: [7-11], page: [127, 129, 286]}
+  scope: in
+  owner: [d2c_engines]
+  text: >
+    A sweep's results resp carries the Receiver's verdict for the step, per
+    Lane or aggregate as the start req asked, with the Valid Lane's for a
+    VALTRAIN pattern. The host gets the results of each data Lane in both
+    modes, the cumulative one when the test compared that way, and the
+    remote's edges after our Rx eye sweep as they came.
+  note: >
+    No Receiver width mask, as a sweep never decides the width. An Rx eye
+    sweep passes a Lane that passed at any step. Per Lane ID results read
+    per Lane like LFSR ones.
+  props:
+    - assert_d2c_txewr_result_resp
+    - assert_d2c_rxew_result_resp
+    - assert_d2c_txpt_host_result
+    - assert_d2c_txew_host_result
+    - assert_d2c_rxpt_host_result
+    - assert_d2c_rxew_host_result
+    - assert_d2c_rxewr_host_result
+    - assert_d2c_rxew_host_edges
+    - cover_d2c_txewr_valtrain_result
+    - cover_d2c_rxew_lane_fails
+    - cover_d2c_txpt_valtrain_host_result
+    - cover_d2c_rxpt_aggregate_host_result
+    - cover_d2c_rxewr_aggregate_pass
+    - cover_d2c_rxewr_aggregate_fail_lanes_pass
+    - cover_d2c_rxew_host_edges

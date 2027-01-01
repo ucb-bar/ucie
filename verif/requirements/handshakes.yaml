@@ -1,0 +1,92 @@
+# Req/ack handshakes of RDI and FDI, for wake and for clocks. One
+# module pair implements all eight, so the protocol rules are proven once on
+# it. Which handshake each instance plays, and what its caller does with
+# the controls, is owned by the caller's target.
+
+- id: HS-01
+  ref:
+    {sec: [10.1.1, 10.2.1], page: [529, 547]}
+  scope: in
+  owner: [rdi_fdi_handshakes]
+  text: >
+    Every RDI and FDI signal is driven to 0 coming out of reset, so each
+    handshake starts with request and acknowledge low.
+  props:
+    - assert_req_ack_req_low_in_reset
+    - assert_req_ack_ack_low_in_reset
+
+- id: HS-02
+  ref:
+    {sec: [10.1.3.1, 10.1.3.2, 10.2.3.1, 10.2.3.2], table: [10-1, 10-3],
+     page: [526, 530, 547, 548]}
+  scope: in
+  owner: [rdi_fdi_handshakes]
+  text: >
+    The handshake is a full four-way one. The request stays up until it is
+    acknowledged, and a new request waits until the last acknowledge has
+    dropped.
+  props:
+    - assert_req_ack_req_held_until_ack
+    - assert_req_ack_req_rises_after_ack_falls
+    - cover_req_ack_handshakes_back_to_back
+
+- id: HS-03
+  ref:
+    {sec: [10.1.3.1, 10.1.3.2, 10.2.3.1, 10.2.3.2], table: [10-1, 10-3],
+     page: [526, 530, 547, 548]}
+  scope: in
+  owner: [rdi_fdi_handshakes]
+  text: >
+    The acknowledge rises only after the request has, with at least one
+    clock cycle bubble between them, and drops only after the request has.
+  props:
+    - assert_req_ack_ack_rises_after_req
+    - assert_req_ack_ack_held_while_req
+    - cover_req_ack_req_and_ack_held
+
+- id: HS-04
+  ref:
+    {sec: [10.1.3.1, 10.1.3.2, 10.2.3.1, 10.2.3.2], table: [10-1, 10-3],
+     page: [526, 530, 547, 548]}
+  scope: in
+  owner: [rdi_fdi_handshakes]
+  text: >
+    Every implementation responds. A side that does not gate its clocks
+    stages the request and turns it around as the acknowledge, and the
+    acknowledge drops once the request has.
+  props:
+    - assert_req_ack_ack_eventually
+    - assert_req_ack_ack_released_eventually
+    - cover_req_ack_handshake
+
+- id: HS-05
+  ref: {sec: 10.1.3.1, page: 530}
+  scope: in
+  owner: [rdi_fdi_handshakes]
+  text: >
+    lclk must be available by the time pl_wake_ack is asserted. Our
+    Physical Layer never gates lclk, so pl_wake_ack depends on nothing but
+    lp_wake_req.
+  note: >
+    The ack doesn't wait for the mainband's transmit clock gate, which has
+    nothing to do with lclk.
+  props:
+    - assert_req_ack_ack_eventually
+    - assert_req_ack_responder_ungate_held_during_ack
+
+- id: HS-06
+  ref:
+    {sec: [10.1.3.2, 10.2.3.2], page: [530, 531, 548]}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    The Physical Layer performs the clock handshake before a LinkError it
+    enters on its own from Reset or PM, when the remote asks to leave PM,
+    before leaving Reset or PM for any other state, and before changing
+    pl_cfg. It keeps pl_clk_req up until the status changes when it asks
+    before the change.
+  note: >
+    Rules 6, 7 and 9. The PM half has no case here, as every PM request is
+    refused.
+  props: [assert_rdi_ctrl_clk_req_before_reset_exit, assert_rdi_ctrl_clk_handshake_before_linkerror_exit, assert_rdi_ctrl_linkerror_clk_handshake,
+          assert_rdi_ctrl_cfg_ready_only_with_clk, assert_rdi_ctrl_inband_pres_change_gets_handshake]

@@ -1,0 +1,788 @@
+# MBINIT (4.5.3.3) and its sideband messages (Tables 7-9 and 7-11), standard
+# package. Rules for the advanced package, multi-module links and Management
+# Transport are swept too and marked na. A requirement with an empty props
+# list has a note that says why.
+
+# ---------------------------------------------------------------------------
+# Whole state
+# ---------------------------------------------------------------------------
+
+- id: MBI-GEN-01
+  ref: {sec: [4.5.3.3, 4.5.3], fig: [4-33, 4-34], page: [131, 136]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    MBINIT runs PARAM, CAL, REPAIRCLK, REPAIRVAL, REVERSALMB and REPAIRMB in
+    that order, then goes to MBTRAIN.
+  props:
+    - assert_mbinit_substates_in_order
+    - assert_mbinit_substate_left_after_last_resps
+    - assert_mbinit_req_in_substate_one_at_a_time
+    - assert_mbinit_req_sent_in_time
+    - assert_mbinit_resp_sent_in_time
+    - assert_mbinit_reader_stopped_in_time
+    - assert_mbinit_pattern_started_in_time
+    - assert_mbinit_point_test_started_in_time
+    - assert_mbinit_responder_listens_in_time
+    - assert_mbinit_substate_left_in_time
+    - assert_mbinit_done_in_time
+    - assert_mbinit_error_raised_in_time
+
+- id: MBI-GEN-02
+  ref: {sec: [7.1.2.2, 7.1.2.3], table: [7-9, 7-11], page: [278, 279, 287, 288]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    Each MBINIT message carries its Table 7-9 or 7-11 encoding. Requests have
+    MsgCode A5h and responses AAh, with the listed MsgSubcode. Messages with
+    data use opcode 11011b and the others 10010b. Reserved MsgInfo and data
+    bits are 0.
+  props:
+    - assert_mbinit_only_mbinit_messages_sent
+    - assert_mbinit_param_req_fields
+    - assert_mbinit_param_resp_reserved_bits_zero
+    - assert_mbinit_clock_result_is_reader_verdict
+    - assert_mbinit_valtrain_result_is_reader_verdict
+    - assert_mbinit_reversal_result_lanes
+    - assert_mbinit_degrade_req_lane_code
+
+- id: MBI-GEN-03
+  ref: {sec: 4.5, page: 123}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    Each MBINIT substate has an 8 ms residency timeout that leads to
+    TRAINERROR.
+  note: >
+    The LTSM owns the timer and restarts it on each substate step MBInitSM
+    reports. mbinit proves a step comes only as the substate moves and every
+    move is one, and that PARAM never stalls, as our SFES is off.
+    link_training_sm proves the timeout. The mbinit target treats a timeout
+    as the end of the MBINIT visit, since the LTSM resets the substate
+    machines on its way through TRAINERROR.
+  props:
+    - assert_link_training_timeout_leads_to_train_error
+    - assert_link_training_no_early_timeout
+    - assert_mbinit_to_ltsm_step_with_state_change
+    - assert_mbinit_to_ltsm_state_change_with_step
+    - assert_mbinit_to_ltsm_no_stall
+    - cover_mbinit_to_ltsm_two_steps
+
+- id: MBI-GEN-04
+  ref: {sec: 4.5.3.3, page: 136}
+  scope: in
+  owner: [link_training_sm]
+  text: The mainband runs at the lowest supported data rate (4 GT/s) in MBINIT.
+  note: The LTSM picks the rate, and MBINIT never changes it.
+  props: [assert_link_training_lowest_rate_until_mbtrain]
+
+# ---------------------------------------------------------------------------
+# PARAM (4.5.3.3.1)
+# ---------------------------------------------------------------------------
+
+- id: MBI-PARAM-01
+  ref: {sec: 4.5.3.3.1, table: 7-11, page: [137, 138, 139, 287]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    On entry the module sends {MBINIT.PARAM configuration req} once, with its
+    Max IO Link Speed in data[3:0], Voltage Swing in [8:4], Clock Mode in [9],
+    Clock Phase in [10], Module ID in [12:11], UCIe-S x8 in [13], SFES in [14]
+    and TARR in [15]. Bits [63:16] and MsgInfo are 0.
+  props:
+    - assert_mbinit_param_req_sent_once
+    - assert_mbinit_param_req_fields
+    - cover_mbinit_param_req_sent
+
+- id: MBI-PARAM-02
+  ref: {sec: 4.5.3.3.1, page: 139}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.PARAM configuration resp} only after it has
+    received the remote's configuration req, and once.
+  props:
+    - assert_mbinit_param_resp_after_req
+    - assert_mbinit_param_resp_sent_once
+    - cover_mbinit_param_resp_before_req
+
+- id: MBI-PARAM-03
+  ref: {sec: 4.5.3.3.1, table: [7-11, 9-8], page: [137, 288, 466]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The resp carries the maximum common data rate, the lower of the two Max
+    IO Link Speed codes, since the codes are in rate order.
+  props:
+    - assert_mbinit_param_resp_data_rate
+
+- id: MBI-PARAM-04
+  ref: {sec: 4.5.3.3.1, page: 138}
+  scope: in
+  owner: [mbinit]
+  text: The resp reflects the Clock Mode the remote requested.
+  props:
+    - assert_mbinit_param_resp_clock_mode
+
+- id: MBI-PARAM-05
+  ref: {sec: 4.5.3.3.1, page: 138}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The resp sets Clock Phase to 1 when the remote requested it and the
+    negotiated rate allows it, which within scope means 24 or 32 GT/s.
+  note: >
+    The spec says only that the bit must be 1 if requested and the rate
+    allows it. We send 0 otherwise, and take either value from the remote
+    below 24 GT/s, where the phase changes nothing.
+  props:
+    - assert_mbinit_param_resp_clock_phase
+
+- id: MBI-PARAM-06
+  ref: {sec: [4.5.3.3.1, 4.5.3.3.1.1], page: [138, 141]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The resp sets SFES only if the received req had SFES set and this module
+    advertised SFES in its own req.
+  props:
+    - assert_mbinit_param_resp_sideband_extensions
+
+- id: MBI-PARAM-07
+  ref: {sec: 4.5.3.3.1, page: 138}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The resp sets TARR exactly when both the sent and the received req had
+    TARR set.
+  props:
+    - assert_mbinit_param_resp_tx_adjust_runtime
+
+- id: MBI-PARAM-08
+  ref: {sec: 4.5.3.3.1, table: 7-11, page: [137, 138, 288]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    In the resp, Voltage Swing [8:4], Module ID and UCIe-S x8 [13:11],
+    [63:16] and MsgInfo are reserved and sent as 0.
+  props:
+    - assert_mbinit_param_resp_reserved_bits_zero
+
+- id: MBI-PARAM-09
+  ref: {sec: 4.5.3.3.1, page: 139}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module leaves for CAL only once it has sent and received the
+    configuration resp.
+  props:
+    - assert_mbinit_param_left_with_compatible_values
+    - cover_mbinit_param_completes_with_x8
+
+- id: MBI-PARAM-10
+  ref: {sec: 4.5.3.3.1, page: 139}
+  scope: in
+  owner: [mbinit, link_training_sm]
+  text: >
+    If interoperable parameters are not negotiated, the module goes to
+    TRAINERROR and RDI to LinkError with pl_trainerror, and logs an Internal
+    Error (strongly recommended).
+  note: >
+    The design calls the parameters interoperable when the remote's resp is
+    the one the rules above ask for, given both reqs. mbinit proves the
+    error flag and that CAL is not entered. The log and TRAINERROR are the
+    LTSM's.
+  props:
+    - assert_mbinit_incompatible_resp_is_error
+    - assert_mbinit_interop_fail_only_if_incompatible
+    - assert_mbinit_param_error_only_from_interop
+    - assert_link_training_interop_fail_is_fatal
+    - cover_mbinit_param_interop_error
+
+- id: MBI-PARAM-11
+  ref: {sec: [4.5.3.3.1, 4.5.3.3.5, 4.5.3.3.6], page: [138, 153, 154]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    After PARAM the module runs with the negotiated values. The rate is the
+    common rate. Its Transmitter uses the Clock Mode and Clock Phase the
+    remote requested, as granted in its resp. TARR is on only if both sides
+    set it. A x16 module works as x8 if UCIe-S x8 was sent or received.
+  props:
+    - assert_mbinit_negotiated_values
+    - assert_mbinit_x8_if_either_die_reports
+
+- id: MBI-PARAM-12
+  ref: {sec: [4.5.3.3.1, 4.5.3.3.2], page: [137, 146]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    In PARAM and CAL the mainband Transmitters are tri-stated. Receivers may
+    be disabled.
+  props:
+    - assert_mbinit_transmitters_off_in_param_and_cal
+
+- id: MBI-PARAM-13
+  ref: {sec: [4.5.3.3.1, 9.5.3.23], table: 9-48, page: [138, 493]}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    The UCIe-S x8 bit is set in the req when SPMW is 1 or Force x8 Width is
+    set, and TARR when it is supported and enabled.
+  note: >
+    The registers build the bits from SPMW, Force x8 Width and TARR enable.
+    The LTSM advertises what software set when training started.
+  props: [assert_link_training_settings_advertised, cover_link_training_settings_with_x8_and_tarr]
+
+- id: MBI-PARAM-14
+  ref: {sec: 4.5.3.3.1, page: 139}
+  scope: na
+  why: One module per link.
+  text: >
+    In a multi-module link all parameters but Module ID match across modules.
+
+- id: MBI-PAUSE-01
+  ref: {sec: 9.5.3.25, table: 9-50, page: 496}
+  scope: in
+  owner: [mbinit, link_training_sm]
+  text: >
+    With Initialization control 001b training pauses after PARAM step 2. It
+    resumes on a 0 to 1 write of Resume Training or when {MBINIT.CAL Done
+    req} arrives from the remote, which also counts as that message.
+  props:
+    - assert_mbinit_paused_param_holds
+    - assert_mbinit_pause_only_in_param
+    - assert_mbinit_remote_message_accepted
+    - cover_mbinit_pause_resumed
+
+# Management Transport is optional. The port advertises SFES 0 (UcieRegBridge
+# ties it), so a compliant remote never grants it and none of this runs.
+
+- id: MBI-MGMT-01
+  ref: {sec: 4.5.3.3.1.1, page: [139, 141, 142]}
+  scope: na
+  why: Management Transport is not supported, and SFES is advertised as 0.
+  text: >
+    With SFES granted in both resps, the modules exchange {MBINIT.PARAM SBFE
+    req/resp}, and PARAM exits only once that negotiation and any
+    Management Transport initialization end.
+
+- id: MBI-MGMT-02
+  ref: {sec: 4.5.3.3.1.2, page: [143, 144]}
+  scope: na
+  why: The MBINIT stall needs SFES on both sides.
+  text: >
+    A {MBINIT.PARAM SBFE resp} with MsgInfo FFFFh stalls both sides in PARAM
+    and resets their timeout, and is resent every 4 ms.
+
+- id: MBI-MGMT-03
+  ref: {sec: 4.5.3.3.1.3, page: 146}
+  scope: na
+  why: Sideband-only ports need SBFE.
+  text: Sideband-only ports pause at the exit of PARAM.
+
+- id: MBI-MGMT-04
+  ref: {sec: 4.5.3.3.1.1, page: 142}
+  scope: na
+  why: SB_MGMT_UP exists only with Management Transport.
+  text: SB_MGMT_UP falling in MBINIT forces a TRAINERROR handshake.
+
+# ---------------------------------------------------------------------------
+# CAL (4.5.3.3.2)
+# ---------------------------------------------------------------------------
+
+- id: MBI-CAL-01
+  ref: {sec: 4.5.3.3.2, page: 146}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.CAL Done req} once its calibration is done and
+    waits for the resp. It answers the remote's req with {MBINIT.CAL Done
+    resp}. It leaves for REPAIRCLK once it has sent and received the resp.
+  props:
+    - assert_mbinit_cal_req_in_order
+    - assert_mbinit_calibration_in_cal
+    - assert_mbinit_resp_to_pending_req
+    - assert_mbinit_substates_in_order
+    - assert_mbinit_substate_left_after_last_resps
+    - cover_mbinit_repairclk_reached
+
+# ---------------------------------------------------------------------------
+# REPAIRCLK (4.5.3.3.3), standard package
+# ---------------------------------------------------------------------------
+
+- id: MBI-RCLK-01
+  ref: {sec: 4.5.3.3.3, page: 149}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.REPAIRCLK init req}. The remote answers with the
+    init resp once it is ready to receive on RCKP_L, RCKN_L and RTRK_L.
+  props:
+    - assert_mbinit_repairclk_reqs_in_order
+    - assert_mbinit_reader_armed_at_clock_init_resp
+    - assert_mbinit_rx_clock_switch_in_repairclk
+    - assert_mbinit_reader_armed_on_settled_clock
+    - cover_mbinit_reader_waits_for_switched_clock
+    - cover_mbinit_reader_waits_for_restored_clock
+    - assert_link_training_rx_clock_requested_only_in_repairclk
+    - assert_link_training_rx_clock_requested_in_repairclk
+    - assert_link_training_reader_on_local_clock_in_repairclk
+    - assert_link_training_reader_on_remote_clock_elsewhere
+    - assert_link_training_mbtrain_reader_on_remote_clock
+    - cover_link_training_reader_in_repairclk
+    - cover_link_training_reader_after_repairclk
+    - cover_link_training_timeout_with_rx_clock_requested
+
+- id: MBI-RCLK-02
+  ref: {sec: 4.5.3.3.3, page: 149}
+  scope: in
+  owner: [mbinit, pattern_writer]
+  text: >
+    On the init resp the module sends 128 iterations of the clock repair
+    pattern on TCKP_L, TCKN_L and TTRK_L, unscrambled. mbinit asks the
+    writer for it, and pattern_writer proves the waveform (PAT-CLK-01).
+  props:
+    - assert_mbinit_repair_pattern_once_after_init
+    - assert_mbinit_clock_and_track_driven_in_repairclk
+
+- id: MBI-RCLK-03
+  ref: {sec: 4.5.3.3.3, page: 149}
+  scope: in
+  owner: [mbinit, pattern_reader]
+  text: >
+    The receiver logs a lane as detected when it sees at least 16
+    consecutive iterations. mbinit asks the reader for a consecutive clock
+    repair compare.
+  props:
+    - assert_mbinit_reader_armed_at_clock_init_resp
+
+- id: MBI-RCLK-04
+  ref: {sec: 4.5.3.3.3, table: 7-9, page: [149, 278]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    After the pattern the module sends {MBINIT.REPAIRCLK result req}. The
+    remote stops comparing and answers with the result resp, MsgInfo[0]
+    RCKP_L, [1] RCKN_L and [2] RTRK_L.
+  props:
+    - assert_mbinit_repairclk_reqs_in_order
+    - assert_mbinit_clock_result_is_reader_verdict
+
+- id: MBI-RCLK-05
+  ref: {sec: 4.5.3.3.3, page: 149}
+  scope: in
+  owner: [mbinit]
+  text: >
+    If any of the three failed, both go to TRAINERROR. Otherwise the module
+    sends {MBINIT.REPAIRCLK done req}, answers the remote's with the done
+    resp, and leaves for REPAIRVAL once it has sent and received the resp.
+  props:
+    - assert_mbinit_repairclk_reqs_in_order
+    - assert_mbinit_failed_repair_result_is_error
+    - cover_mbinit_clock_repair_fails
+    - cover_mbinit_valtrain_fails
+    - assert_mbinit_error_only_for_listed_causes
+    - assert_mbinit_substate_left_after_last_resps
+    - cover_mbinit_error_in_repairclk
+
+- id: MBI-RCLK-07
+  ref: {sec: [4.5.3.3.1, 4.5.3.3.2, 4.5.3.3.3, 4.5.3.3.4], page: [146, 149]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    Only the clock and Track Transmitters are on in REPAIRCLK. Data and Valid
+    stay tri-stated, as PARAM and CAL leave them and as REPAIRVAL has Valid
+    outside its pattern.
+  note: >
+    The Advanced Package text says so outright. The Standard Package sequence
+    turns on clock and Track and names no other Lane.
+  props:
+    - assert_mbinit_clock_and_track_driven_in_repairclk
+    - assert_mbinit_data_off_in_repairclk
+    - assert_mbinit_valid_off_in_repairclk
+
+- id: MBI-RCLK-06
+  ref: {sec: 4.5.3.3.3, page: [146, 147, 148]}
+  scope: na
+  why: Clock and track repair are advanced package only.
+  text: >
+    Per-pin clock repair patterns, apply repair, check repair, and the
+    RRDCK_L result bit.
+
+# ---------------------------------------------------------------------------
+# REPAIRVAL (4.5.3.3.4), standard package
+# ---------------------------------------------------------------------------
+
+- id: MBI-RVAL-01
+  ref: {sec: 4.5.3.3.4, page: 149}
+  scope: in
+  owner: [mbinit]
+  text: >
+    Data Lanes are held low. Outside the pattern the clock Transmitters are
+    held low and the Valid Transmitter is tri-stated. Clock and Valid
+    Receivers are enabled.
+  props:
+    - assert_mbinit_data_and_clock_driven_in_repairval
+    - assert_mbinit_valid_driven_only_during_valtrain
+
+- id: MBI-RVAL-02
+  ref: {sec: 4.5.3.3.4, page: 151}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.REPAIRVAL init req}. The remote answers once it
+    is ready to receive on RVLD_L.
+  props:
+    - assert_mbinit_repairval_reqs_in_order
+    - assert_mbinit_reader_armed_at_val_init_resp
+
+- id: MBI-RVAL-03
+  ref: {sec: 4.5.3.3.4, page: 151}
+  scope: in
+  owner: [mbinit, pattern_writer, pattern_reader]
+  text: >
+    On the init resp the module sends 128 iterations of VALTRAIN on TVLD_L
+    with the forwarded clock. Detection needs 16 consecutive iterations. The
+    Valid driver is on for the pattern and its postamble, and off otherwise.
+  props:
+    - assert_mbinit_repair_pattern_once_after_init
+    - assert_mbinit_reader_armed_at_val_init_resp
+    - assert_mbinit_valid_driven_while_valtrain_sends
+    - assert_mbinit_valid_driven_only_during_valtrain
+    - assert_mbinit_pattern_length_of_128_iterations
+
+- id: MBI-RVAL-04
+  ref: {sec: 4.5.3.3.4, table: 7-9, page: [151, 279]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    After the pattern the module sends {MBINIT.REPAIRVAL result req}. The
+    remote stops comparing and answers with MsgInfo[0] the RVLD_L result.
+  props:
+    - assert_mbinit_repairval_reqs_in_order
+    - assert_mbinit_valtrain_result_is_reader_verdict
+
+- id: MBI-RVAL-05
+  ref: {sec: 4.5.3.3.4, page: 151}
+  scope: in
+  owner: [mbinit]
+  text: >
+    A failed detection leads to TRAINERROR. Otherwise the module sends
+    {MBINIT.REPAIRVAL done req}, answers the remote's, and leaves for
+    REVERSALMB once it has sent and received the done resp.
+  props:
+    - assert_mbinit_repairval_reqs_in_order
+    - assert_mbinit_failed_repair_result_is_error
+    - cover_mbinit_clock_repair_fails
+    - cover_mbinit_valtrain_fails
+    - assert_mbinit_error_only_for_listed_causes
+    - assert_mbinit_substate_left_after_last_resps
+    - cover_mbinit_error_in_repairval
+
+- id: MBI-RVAL-06
+  ref: {sec: 4.5.3.3.4, page: 150}
+  scope: na
+  why: Valid repair and RRDVLD_L are advanced package only.
+  text: Valid Lane repair through TRDVLD_L.
+
+# ---------------------------------------------------------------------------
+# REVERSALMB (4.5.3.3.5)
+# ---------------------------------------------------------------------------
+
+- id: MBI-REV-01
+  ref: {sec: 4.5.3.3.5, page: 151}
+  scope: in
+  owner: [mbinit]
+  text: >
+    All Transmitters and Receivers are enabled and Track is held low.
+    Outside the pattern the clock, Data and Valid Transmitters are held low.
+  props:
+    - assert_mbinit_lanes_driven_from_reversalmb
+
+- id: MBI-REV-02
+  ref: {sec: 4.5.3.3.5, page: 152}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.REVERSALMB init req}. The remote answers once it
+    is ready for Per Lane ID and per-lane compare.
+  props:
+    - assert_mbinit_reversalmb_reqs_in_order
+    - assert_mbinit_reader_armed_at_reversal_resps
+
+- id: MBI-REV-03
+  ref: {sec: 4.5.3.3.5, page: 152}
+  scope: in
+  owner: [mbinit]
+  text: >
+    On the init resp, or coming back from step 8, the module sends
+    {MBINIT.REVERSALMB clear error req}. The remote clears prior errors and
+    answers.
+  props:
+    - assert_mbinit_reversalmb_reqs_in_order
+    - assert_mbinit_reader_armed_at_reversal_resps
+
+- id: MBI-REV-04
+  ref: {sec: 4.5.3.3.5, table: [4-7, 4-8], page: [151, 152]}
+  scope: in
+  owner: [mbinit, pattern_writer, pattern_reader]
+  text: >
+    After the clear error resp the module sends 128 iterations of Per Lane ID
+    on all N data Lanes with Valid framing, unscrambled (N is 16, or 8 for
+    x8). The remote compares per lane on all N Lanes, needing 16 consecutive
+    iterations.
+  props:
+    - assert_mbinit_lane_id_pattern_once_after_clear
+    - assert_mbinit_reader_armed_at_reversal_resps
+
+- id: MBI-REV-05
+  ref: {sec: 4.5.3.3.5, table: 7-11, page: [152, 288]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    After the pattern the module sends {MBINIT.REVERSALMB result req}. The
+    remote stops comparing and answers with the per-lane results in
+    data[N-1:0], upper bits 0 and MsgInfo reserved.
+  props:
+    - assert_mbinit_reversalmb_reqs_in_order
+    - assert_mbinit_reversal_result_lanes
+
+- id: MBI-REV-06
+  ref: {sec: 4.5.3.3.5, page: 152}
+  scope: in
+  owner: [mbinit]
+  text: >
+    With a majority of Lanes passing the module goes on to done without
+    reversal. Exactly half passing counts as no majority.
+  props:
+    - assert_mbinit_reversalmb_reqs_in_order
+    - assert_mbinit_reversal_after_first_failed_pass
+
+- id: MBI-REV-07
+  ref: {sec: 4.5.3.3.5, page: 152}
+  scope: in
+  owner: [mbinit, link_training_sm]
+  text: >
+    Otherwise it applies Lane reversal on its Transmitters and repeats steps
+    2 to 5. A majority then keeps reversal for the rest of operation. No
+    majority again leads to TRAINERROR.
+  props:
+    - assert_mbinit_reversal_after_first_failed_pass
+    - assert_mbinit_second_clear_req_after_reversal
+    - assert_mbinit_reversal_held
+    - assert_mbinit_second_failed_pass_is_error
+    - assert_mbinit_to_ltsm_reversal_only_in_reversalmb_and_held
+    - assert_link_training_lane_order_flips_on_request
+    - assert_link_training_lane_order_stable
+    - assert_link_training_lane_order_restored_after_failure
+    - cover_mbinit_repairmb_with_reversal
+    - cover_link_training_lane_order_restored
+    - cover_link_training_lane_order_reused_in_sbinit
+    - cover_mbinit_error_in_reversalmb
+
+- id: MBI-REV-08
+  ref: {sec: 4.5.3.3.5, page: 153}
+  scope: in
+  owner: [mbinit]
+  text: >
+    A x16 module working as x8 counts only the lower 8 Lanes of the result
+    and reverses within them. A x8 module looks only at the lower 8 bits.
+  props:
+    - assert_mbinit_reversal_result_lanes
+    - assert_mbinit_reversalmb_reqs_in_order
+    - assert_mbinit_second_failed_pass_is_error
+
+- id: MBI-REV-09
+  ref: {sec: 4.5.3.3.5, page: 152}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.REVERSALMB done req}, answers the remote's, and
+    leaves for REPAIRMB once it has sent and received the done resp.
+  props:
+    - assert_mbinit_reversalmb_reqs_in_order
+    - assert_mbinit_substate_left_after_last_resps
+    - cover_mbinit_reversalmb_reached
+
+- id: MBI-REV-10
+  ref: {sec: 4.5.3.3.5, page: [152, 153]}
+  scope: na
+  why: x64 and x32 are advanced package.
+  text: UCIe-A x32 interpretation of the result resp, and the RD lanes.
+
+# ---------------------------------------------------------------------------
+# REPAIRMB (4.5.3.3.6), standard package
+# ---------------------------------------------------------------------------
+
+- id: MBI-RMB-01
+  ref: {sec: 4.5.3.3.6, page: 153}
+  scope: in
+  owner: [mbinit]
+  text: >
+    All Transmitters and Receivers are enabled and Track is held low.
+    Outside the test the clock, Data and Valid Transmitters are held low.
+  props:
+    - assert_mbinit_lanes_driven_from_reversalmb
+
+- id: MBI-RMB-02
+  ref: {sec: 4.5.3.3.6, page: 154}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.REPAIRMB start req}. The remote answers once it
+    is ready to receive on its data Lanes.
+  props:
+    - assert_mbinit_repairmb_reqs_in_order
+
+- id: MBI-RMB-03
+  ref: {sec: [4.5.3.3.6, 4.5.1.1], table: 7-11, page: [154, 125]}
+  scope: in
+  owner: [mbinit, tx_d2c_responder]
+  text: >
+    The module runs a Transmitter-initiated D2C point test with 128
+    iterations of continuous Per Lane ID and per-lane compare. The receiving
+    side passes a Lane on 16 consecutive iterations, whatever threshold the
+    start req names.
+  props:
+    - assert_mbinit_point_test_setup
+    - assert_mbinit_point_test_after_start_or_width_change
+    - assert_mbinit_repairmb_responder_uses_detection
+    - assert_d2c_responder_consecutive_only_for_detection
+
+- id: MBI-RMB-04
+  ref: {sec: [4.5.3.3.6, 4.3.7], table: [4-9, 7-9], page: [154, 155, 118, 279]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.REPAIRMB apply degrade req} with MsgInfo[2:0]
+    the Table 4-9 code of its functional Transmitter Lanes. A fault in one
+    half keeps the other half, and faults in both halves give 000b. Codes
+    100b and 101b only when x8 was set or sent or received.
+  note: >
+    A Target Link Width of x8 narrows a full x16 code to 001b here, so the
+    remote hears it (spec question 2). With UCIe-S x8 the full code is
+    already x8. We send 011b for it and also take 001b from the remote, which
+    Table 4-9 gives as Logical Lanes 0 to 7.
+  props:
+    - assert_mbinit_degrade_req_lane_code
+    - cover_mbinit_target_width_x8
+    - assert_mbinit_lane_maps_set_at_degrade_resp
+    - cover_mbinit_x8_named_by_code_001
+    - cover_mbinit_width_degraded
+    - cover_mbinit_width_x4
+
+- id: MBI-RMB-05
+  ref: {sec: 4.5.3.3.6, page: 154}
+  scope: in
+  owner: [mbinit, link_training_sm]
+  text: >
+    On the remote's apply degrade req the Receiver takes the remote's code,
+    or the local Transmitter's code if the remote sent 011b. The Transmitter
+    takes its own code. The resp goes out only after both are set.
+  props:
+    - assert_mbinit_lane_maps_set_at_degrade_resp
+
+- id: MBI-RMB-06
+  ref: {sec: 4.5.3.3.6, page: [154, 155]}
+  scope: in
+  owner: [mbinit]
+  text: >
+    If the Transmitter or Receiver width changed, both sides repeat step 2.
+    Otherwise they go on to step 4.
+  props:
+    - assert_mbinit_point_test_after_start_or_width_change
+    - assert_mbinit_repairmb_reqs_in_order
+    - assert_mbinit_remote_message_accepted
+
+- id: MBI-RMB-07
+  ref: {sec: 4.5.3.3.6, page: 154}
+  scope: in
+  owner: [mbinit]
+  text: >
+    A 000b code sent or received leads to TRAINERROR.
+  props:
+    - assert_mbinit_degrade_not_possible_is_error
+    - cover_mbinit_local_degrade_not_possible
+    - cover_mbinit_remote_degrade_not_possible
+    - assert_mbinit_error_only_for_listed_causes
+    - cover_mbinit_error_in_repairmb
+
+- id: MBI-RMB-08
+  ref: {sec: 4.5.3.3.6, page: 154}
+  scope: in
+  owner: [mbinit]
+  text: >
+    The module sends {MBINIT.REPAIRMB end req}, answers the remote's, and
+    leaves for MBTRAIN once it has sent and received the end resp.
+  props:
+    - assert_mbinit_repairmb_reqs_in_order
+    - assert_mbinit_substate_left_after_last_resps
+    - assert_mbinit_done_in_time
+
+- id: MBI-RMB-10
+  ref: {sec: [4.5.3.3.6, 4.3.7, 4.5.1.1], page: [154, 118]}
+  scope: in
+  owner: [tx_d2c_responder, mbinit, mbtrain, link_training_sm, logical_phy]
+  text: >
+    In a repeated step 2 both dies know which Lanes are off and ignore what
+    is reported for them. A side that sent 011b and heard a narrower code
+    knows the remote's Receiver is on that code, so its own Transmitter ends
+    there too. Our point test also reports Lanes outside our Receiver width
+    as failed, which helps a remote that relies on it.
+  note: >
+    Nothing is assumed about the results for those Lanes. mbinit proves both
+    Lane maps give one width when REPAIRMB ends, which LogicalPhy requires
+    in Active. MBTRAIN.REPAIR has no repeated test, so there LINKSPEED finds
+    the Lanes the remote turned off and MBTRAIN ends at one width too. The
+    LTSM keeps it through LINKINIT and ACTIVE, and LogicalPhy's decoded
+    widths agree in Active.
+  props:
+    - assert_d2c_responder_lane_results
+    - cover_d2c_responder_masked_lane
+    - assert_mbinit_widths_match_after_repairmb
+    - assert_mbinit_remote_rx_lanes_match_after_repairmb
+    - cover_mbinit_degraded_width_after_repairmb
+    - cover_mbinit_training_completes_after_lanes_off
+    - assert_mbinit_to_ltsm_equal_widths_at_done
+    - assert_mbtrain_widths_match_at_linkinit
+    - assert_mbtrain_remote_rx_lanes_match_at_linkinit
+    - assert_mbtrain_to_ltsm_equal_widths_at_linkinit
+    - cover_mbtrain_degraded_width_at_linkinit
+    - cover_mbtrain_one_direction_degraded
+    - cover_mbtrain_training_completes_after_lanes_off
+    - assert_ltsm_to_mbtrain_equal_widths_at_entry
+    - assert_link_training_up_link_widths_match
+    - cover_link_training_x8_link_active
+    - assert_logical_phy_link_widths_match
+    - cover_logical_phy_different_lane_codes_in_active
+
+- id: MBI-RMB-09
+  ref: {sec: 4.5.3.3.6, page: [153, 154]}
+  scope: na
+  why: Lane repair on redundant lanes is advanced package only.
+  text: Apply repair req and resp and the repair check.
+
+- id: MBI-WIDTH-01
+  ref: {sec: [4.5.3.1, 9.5.1.5], page: [132, 468]}
+  scope: in
+  owner: [link_training_sm, mbinit]
+  text: >
+    Training starts at the width MBINIT.PARAM negotiates, x8 if UCIe-S x8
+    was sent or received and x16 otherwise, and takes the Target Link Width
+    set when training started.
+  note: >
+    RESET loads MainbandWidth with every Lane
+    (assert_link_training_target_width_loaded_before_mbinit) and the LTSM latches the Target Link Width
+    there and holds it after (assert_link_training_target_width_taken_at_start). mbinit proves the
+    width holds at the negotiated one until REPAIRMB, whose step 3 applies
+    the target to our Transmitter's code (assert_mbinit_widths_unchanged_before_repairmb,
+    assert_mbinit_lane_maps_set_at_degrade_resp).
+  props:
+    - assert_link_training_target_width_loaded_before_mbinit
+    - assert_link_training_target_width_taken_at_start
+    - assert_link_training_target_width_reported
+    - cover_link_training_target_width_write_deferred
+    - assert_mbinit_widths_unchanged_before_repairmb
+    - assert_mbinit_lane_maps_set_at_degrade_resp
+    - cover_mbinit_target_width_x8

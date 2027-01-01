@@ -1,0 +1,328 @@
+# Mainband training patterns the writer sends and the reader checks.
+
+- id: PAT-CLK-01
+  ref: {sec: 4.5.3.3.3, page: 149}
+  scope: in
+  owner: [pattern_writer]
+  text: >
+    Standard package clock repair is 128 iterations of 16 clock cycles then
+    8 cycles low, sent unscrambled on TCKP, TCKN and TTRK at once.
+  props:
+    - assert_pattern_writer_data_matches_reference
+    - assert_pattern_writer_complete_on_last_word
+    - cover_pattern_writer_clock_repair_complete
+
+- id: PAT-VAL-01
+  ref: {sec: [4.5.1.1, 4.5.3.3.4], table: 4-5, page: [126, 127, 150]}
+  scope: in
+  owner: [pattern_writer]
+  text: >
+    VALTRAIN is four 1s then four 0s on Valid with the forwarded clock,
+    unscrambled, 1024 UI in continuous mode.
+  props:
+    - assert_pattern_writer_data_matches_reference
+    - assert_pattern_writer_drives_valid_except_clock_repair
+    - cover_pattern_writer_valtrain_complete
+    - cover_pattern_writer_valtrain_quarter_rate
+
+- id: PAT-PLI-01
+  ref: {sec: 4.5.1.1, table: [4-7, 4-8], page: [127, 151]}
+  scope: in
+  owner: [pattern_writer]
+  text: >
+    The Per Lane ID pattern is 0101, the lane ID from its bit 0, then 0101,
+    2048 UI in continuous mode.
+  props:
+    - assert_pattern_writer_data_matches_reference
+    - cover_pattern_writer_per_lane_id_complete
+
+- id: PAT-LFSR-01
+  ref: {sec: [4.5.1.1, 4.5.3.4.8], page: [125, 127, 161]}
+  scope: in
+  owner: [pattern_writer]
+  text: >
+    The LFSR pattern is 4096 UI of scrambler output in continuous mode,
+    starting from a reset LFSR.
+  props:
+    - assert_pattern_writer_data_matches_reference
+    - assert_pattern_writer_lfsr_reset_at_lfsr_start
+    - assert_pattern_writer_lfsr_active_while_lfsr_runs
+    - assert_pattern_writer_lfsr_step_only_on_word_start
+    - assert_pattern_writer_lfsr_step_every_word
+    - cover_pattern_writer_lfsr_complete
+
+- id: PAT-RESET-01
+  ref: {sec: [4.5.3.1, 4.5.3.3.3], page: 149}
+  scope: in
+  owner: [pattern_writer_cross, pattern_writer, link_training_sm]
+  text: >
+    A pattern belongs to the training attempt that asked for it. RESET ends one
+    in flight, so its end is never taken for that of a later pattern, and
+    lasts until the writer is idle. Nothing of its clock is left either, even
+    of a pattern that had ended and still owed its postamble.
+  note: >
+    The spec has REPAIRCLK send its pattern before it asks for the result, and
+    says nothing of one left over, which is ours to prevent. PHYRETRAIN skips
+    RESET, so no pattern may be open there.
+  props:
+    - assert_pattern_writer_cross_reset_requests_stop
+    - assert_pattern_writer_cross_stop_only_after_reset
+    - cover_pattern_writer_cross_stop_after_complete
+    - cover_mainband_tx_training_postamble_abandoned_then_held
+    - assert_pattern_writer_cross_stop_answered_in_latency
+    - assert_pattern_writer_cross_writer_idle_when_stopped
+    - assert_pattern_writer_cross_nothing_left_when_ready
+    - assert_pattern_writer_cross_complete_for_pending_req
+    - assert_pattern_writer_host_complete_only_for_pending_req
+    - assert_pattern_writer_valid_while_running
+    - assert_mainband_tx_training_clock_held_after_postamble
+    - assert_pattern_writer_cross_idle_once_stop_done
+    - assert_link_training_reset_waits_for_pattern_stop
+    - assert_link_training_no_writer_run_open_in_retrain
+    - assert_link_training_no_writer_request_in_reset
+    - assert_logical_phy_pattern_stop_only_with_drivers_off
+    - cover_link_training_reset_waiting_for_pattern_stop
+    - cover_clock_waveform_restart_after_dropped_postamble
+    - cover_pattern_writer_cross_complete_after_reset_cut
+    - cover_pattern_writer_cross_reset_before_writer_start
+    - cover_pattern_writer_cross_complete_during_stop
+    - cover_pattern_writer_complete_after_stop
+    - cover_link_training_writer_run_cut_by_reset
+    - cover_logical_phy_pattern_stop
+
+- id: PAT-LEN-01
+  ref: {sec: 4.5.1.1, table: 4-5, page: [126, 127]}
+  scope: in
+  owner: [pattern_writer]
+  text: >
+    In Continuous mode the Burst Count is the number of UI that are sent.
+  note: >
+    A count that cuts a frame of 8 UI, or 16 for Lane IDs, is rounded up, so the
+    pattern has all the UI the count names and ends whole. A count without a
+    whole frame takes the state's own length. Both are our choice, the spec
+    names only counts of whole frames.
+  props:
+    - assert_pattern_writer_complete_on_last_word
+    - assert_pattern_writer_running_pattern_sends
+    - cover_pattern_writer_count_sets_length
+    - cover_pattern_writer_count_cuts_frame
+    - cover_pattern_writer_longest_count
+    - cover_pattern_writer_count_below_frame
+
+- id: PAT-BURST-01
+  ref: {sec: 4.5.1.1, table: 4-5, page: [126, 127]}
+  scope: in
+  owner: [pattern_writer]
+  text: >
+    Burst mode sends Burst Count UI of pattern then Idle Count UI of zero,
+    Iteration Count times. Burst Count is a whole number of patterns.
+  note: >
+    Burst mode is for compliance and debug only. The writer takes a Burst Count
+    of whole Valid frames, 16 UI for Lane IDs, and an Idle Count that fills
+    what a burst leaves of its last word. It refuses others, which leaves the
+    substate to time out.
+  props:
+    - assert_pattern_writer_data_matches_reference
+    - assert_pattern_writer_valid_lane_matches_reference
+    - assert_pattern_writer_unsendable_burst_refused
+    - assert_pattern_writer_idle_accepts_req
+    - cover_pattern_writer_accept_continuous
+    - cover_pattern_writer_accept_burst
+    - cover_pattern_writer_short_burst_gap
+    - cover_pattern_writer_refused_count
+
+- id: CMP-01
+  ref: {sec: 4.4, table: 7-11, page: [119, 285]}
+  scope: in
+  owner: [pattern_reader]
+  text: >
+    Per lane comparison counts each lane's mismatched UIs, and a lane passes
+    when its count is at most the Max Error Threshold. Aggregate comparison
+    ORs the lanes each UI into one 16-bit count. Valid is compared like any
+    other Lane and has a result of its own. In Continuous mode each word of the
+    named length is compared, with Valid or without, and none behind it. In
+    Burst mode it is each word inside a burst.
+  note: >
+    The verdict is as of the last word compared. Valid lost up to the end is
+    CMP-05. A wrong UI of Valid counts in the aggregate too, once for each UI.
+    That is our reading of "any Lane within the module" (4.4) and of "Cumulative
+    Results of all Lanes" (Table 7-11). Figure 4-29 leaves it open.
+  props:
+    - assert_pattern_reader_lane_pass_matches_model
+    - assert_pattern_reader_valid_pass_matches_model
+    - assert_pattern_reader_aggregate_matches_model
+    - cover_pattern_reader_valtrain_passes_with_errors
+    - cover_pattern_reader_lfsr_lane_fails
+    - cover_pattern_reader_aggregate_fails
+
+- id: CMP-05
+  ref: {sec: 4.5.1.1, table: 4-5, page: [126, 127]}
+  scope: in
+  owner: [pattern_reader, mainband_rx_training, d2c_engines, tx_d2c_responder,
+          mbinit]
+  text: >
+    Each UI of a pattern is compared, up to the length the state or the start
+    req gives, and in Burst mode up to the end of each burst. So Valid lost up
+    to there is an error, and the silence after it is not. In Burst mode a test
+    that is short of a burst fails. A test whose start was missed fails too,
+    whatever its threshold, as nobody knows how many UI were wrong there.
+  note: >
+    The results are asked for once all of the pattern is sent, so only the PHY
+    can still have a word of it. Up to as many as it can hold are judged neither
+    way, and only if the last word seen was one of the pattern. The
+    named length counts in whole frames, 8 UI or 16 for Lane IDs, so up to 7 or
+    15 UI of a cut frame aren't compared. Without a whole frame the state's own
+    length counts.
+  props:
+    - assert_pattern_reader_valid_pass_matches_model
+    - assert_pattern_reader_missing_burst_fails_valid
+    - assert_pattern_reader_missing_burst_fails_lanes
+    - assert_pattern_reader_missing_burst_fails_aggregate
+    - assert_pattern_reader_uncompared_ui_fails_valid
+    - assert_pattern_reader_uncompared_ui_fails_lanes
+    - assert_pattern_reader_uncompared_ui_fails_aggregate
+    - assert_mainband_rx_domain_reader_crowded_marks_word
+    - assert_mainband_rx_domain_reader_raw_valid
+    - assert_d2c_responder_iteration_count_from_req
+    - assert_pattern_reader_aggregate_matches_model
+    - assert_burst_errors_exact
+    - assert_burst_errors_exact_early
+    - assert_burst_errors_kept_fails
+    - assert_burst_errors_kept_passes
+    - assert_burst_errors_short
+    - assert_burst_errors_nothing
+    - assert_mainband_rx_training_unknown_fails
+    - assert_d2c_txptr_reader_setup
+    - assert_d2c_txewr_reader_setup
+    - assert_d2c_rxpt_reader_setup
+    - assert_d2c_rxew_reader_setup
+    - assert_d2c_responder_length_from_req
+    - assert_mbinit_reader_in_continuous_mode
+    - assert_pattern_reader_request_counted_pattern_has_length
+    - cover_pattern_reader_valid_lost_at_tail
+    - cover_pattern_reader_crowded_start_fails
+    - cover_pattern_reader_words_before_start_fail
+    - cover_pattern_reader_cut_short_fails
+    - cover_pattern_reader_phy_held_words_pass
+    - cover_pattern_reader_idle_behind_ends_pattern
+    - cover_pattern_reader_passes_with_words_in_phy
+    - cover_pattern_reader_silence_behind_passes
+    - cover_pattern_reader_valid_high_behind_passes
+    - cover_pattern_reader_valtrain_high_behind_passes
+    - cover_pattern_reader_partial_word_length_passes
+    - cover_d2c_responder_longer_debug_pattern
+    - cover_burst_errors_last_ui
+    - cover_burst_errors_short
+    - cover_burst_errors_kept
+    - cover_burst_errors_kept_fails
+
+- id: CMP-06
+  ref: {sec: [4.5.1.1, 5.11], page: [126, 251]}
+  scope: in
+  owner: [mainband_rx_training, mainband_rx_domain]
+  text: >
+    A test compares its own pattern and nothing else. The clock stops 16 UI
+    after Valid falls, so the PHY can hand over the last words of one burst
+    with the clock of the next, and none of those counts.
+  note: >
+    A word with no Valid pushes out all that came before it.
+  props:
+    - assert_burst_errors_exact
+    - assert_burst_errors_step
+    - assert_burst_errors_lane
+    - assert_burst_errors_lane_early
+    - assert_burst_errors_kept_lane
+    - assert_mainband_rx_domain_idle_word_flushes
+    - cover_burst_errors_step
+    - cover_mainband_rx_domain_last_data_in_idle
+
+- id: CMP-07
+  ref: {sec: 4.5.3.3.4, page: [149, 150]}
+  scope: in
+  owner: [mainband_rx_training, pattern_reader]
+  text: >
+    VALTRAIN is detected on at least 16 consecutive iterations. The Valid
+    Transmitter is tri-stated until the pattern, so our Receiver may read
+    anything before its first UI and still finds a good pattern.
+  props:
+    - assert_mainband_rx_training_valid_passes
+    - assert_mainband_rx_training_valid_sound
+    - assert_pattern_reader_valid_with_run_passes
+    - assert_pattern_reader_valid_without_run_fails
+    - cover_mainband_rx_training_valid_just
+    - cover_mainband_rx_training_valid_short
+
+- id: CMP-08
+  ref: {sec: 4.5.1.1, table: 4-5, page: [126, 127]}
+  scope: in
+  owner: [mainband_rx_training]
+  text: >
+    A test fails if more UI of its pattern arrived wrong than the threshold,
+    wherever they are, also where they hide the start of the pattern.
+  note: >
+    Up to the start that Valid tells no more than 4 wrong UI count of each 8.
+    Tests with a few wrong UI are CMP-05, these are for a Link so bad that any
+    may be wrong. In Burst mode it is proven for a threshold of 0. Above 0 a
+    test can pass with more, as noise can hide the first frame of a later burst,
+    and the two hidden covers show that. docs/assumptions.md has this and the
+    starts that are left out.
+  props:
+    - assert_burst_errors_noise
+    - assert_burst_errors_noise_zero
+    - assert_burst_errors_noise_told
+    - assert_burst_errors_noise_nothing
+    - assert_burst_errors_noise_exempt
+    - assert_test_start_told
+    - assert_test_start_right
+    - assert_test_start_whole
+    - assert_test_start_older
+    - cover_burst_errors_noise_nothing
+    - cover_burst_errors_noise_fails
+    - cover_burst_errors_noise_passes
+    - cover_burst_errors_noise_exempt
+    - cover_burst_errors_noise_in_bursts
+    - cover_burst_errors_noise_hidden_free
+    - cover_burst_errors_noise_hidden_gated
+
+- id: CMP-02
+  ref: {sec: [4.5.3.3.3, 4.5.3.3.4, 4.5.3.3.5], page: [147, 150, 152]}
+  scope: in
+  owner: [pattern_reader]
+  text: >
+    Clock repair, VALTRAIN and Per Lane ID detection succeed on 16
+    consecutive clean iterations of the pattern, with no word missing.
+  props:
+    - assert_pattern_reader_lane_pass_matches_model
+    - assert_pattern_reader_clock_lane_with_run_passes
+    - assert_pattern_reader_clock_lane_without_run_fails
+    - assert_pattern_reader_valid_pass_matches_model
+    - cover_pattern_reader_clock_repair_passes
+    - cover_pattern_reader_clock_just_enough_iterations
+    - cover_pattern_reader_clock_one_iteration_short
+    - cover_pattern_reader_valtrain_passes
+    - cover_pattern_reader_upper_x8_lane_id_passes
+
+- id: CMP-03
+  ref: {sec: [4.4, 4.5.3.3.6], table: [4-9, 7-11], page: [119, 153, 154, 285]}
+  scope: in
+  owner: [pattern_reader]
+  text: >
+    Only the lanes the remote's lane map uses are compared. MsgInfo[4] is
+    the result over every compared lane.
+  note: >
+    A lane under the repair mask reports Pass, so REPAIRMB keeps it.
+  props:
+    - assert_pattern_reader_masked_lane_passes
+    - assert_pattern_reader_aggregate_matches_model
+    - cover_pattern_reader_masked_lane
+
+- id: CMP-04
+  ref: {sec: [4.5.1.1, 5.11], page: [125, 127]}
+  scope: in
+  owner: [pattern_reader]
+  text: >
+    The receive LFSR resets with an LFSR test and steps once per pattern
+    word, and not on an idle word.
+  props:
+    - assert_pattern_reader_lfsr_reset_on_start
+    - assert_pattern_reader_lfsr_steps_on_each_word

@@ -1,0 +1,324 @@
+# Physical Layer's sideband over RDI, pl_cfg and lp_cfg with their
+# credits, as Chapter 7 and Table 10-1 give them. The link side packet and
+# SBINIT rules are in link_training.yaml (SB-PKT-01, SB-PAR-01, SBINIT-*).
+# Management Transport, PSTPs and vendor messages are not built.
+
+# ---------------------------------------------------------------------------
+# Phases on the config bus (7.1.4)
+# ---------------------------------------------------------------------------
+
+- id: SB-CFG-01
+  ref: {sec: 7.1.4, page: 302}
+  scope: in
+  owner: [sideband_interface_node]
+  text: >
+    A packet crosses pl_cfg in NC-bit phases, low bits first, header then
+    data. pl_cfg_vld is high on consecutive cycles for the phases of one
+    packet, and may gap between packets.
+  props: [assert_interface_node_tx_phases_without_gap, assert_interface_node_tx_opcode_supported, assert_interface_node_tx_messages_in_order,
+          assert_interface_node_tx_message_delivered, assert_interface_node_tx_completion_delivered,
+          assert_interface_node_tx_request_delivered, cover_interface_node_tx_packets_back_to_back]
+
+
+- id: SB-CFG-02
+  ref: {sec: 7.1.4, page: 302}
+  scope: in
+  owner: [sideband_interface_node]
+  text: >
+    A packet with data always carries 64 bits of it on RDI. With 32 bits of
+    valid payload the upper 32 are 0.
+  props: [assert_interface_node_tx_upper_half_of_32b_data_zero, cover_interface_node_tx_packet_with_data]
+
+
+- id: SB-CFG-03
+  ref: {sec: 7.1.4, page: 302}
+  scope: in
+  owner: [sideband_interface_node]
+  text: >
+    A packet received on lp_cfg is taken whole, its phases in order, and
+    passed on as it came.
+  props: [assert_interface_node_rx_packet_delivered, assert_interface_node_rx_message_delivered,
+          assert_interface_node_rx_messages_in_order,
+          assert_interface_node_rx_request_delivered, cover_interface_node_rx_packet_delivered]
+
+# ---------------------------------------------------------------------------
+# Credits (7.1.3.1, Table 10-1)
+# ---------------------------------------------------------------------------
+
+
+- id: SB-CRD-01
+  ref: {sec: 7.1.3.1, table: 10-1, page: [298, 526]}
+  scope: in
+  owner: [sideband_interface_node]
+  text: >
+    The transmitter starts with the Adapter's advertised credits on domain
+    reset exit, at most 32, and sends a register access request or message
+    on pl_cfg only with a credit, which it spends. Each lp_cfg_crd pulse
+    returns one. Register access completions are sent without a credit.
+  props: [assert_interface_node_tx_credit_available_when_used, cover_interface_node_tx_completion_without_credit,
+          cover_interface_node_tx_no_credit_available, cover_interface_node_tx_credit_return_with_none_available]
+
+
+- id: SB-CRD-02
+  ref: {sec: 7.1.3.1, table: 10-1, page: [298, 526]}
+  scope: in
+  owner: [sideband_interface_node]
+  text: >
+    The receiver returns one pl_cfg_crd per packet it took on lp_cfg that
+    used a credit, once the packet has left its buffers, and no more. No
+    initial credits are returned over the interface.
+  props: [assert_interface_node_credit_return_not_excessive, assert_interface_node_credit_returned,
+          cover_interface_node_rx_no_credit_available]
+
+
+- id: SB-CRD-03
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: in
+  owner: [sideband_interface_node]
+  text: >
+    The receiver sinks every register access completion unconditionally, and
+    a message is never held behind register access requests.
+  props: [assert_interface_node_rx_queues_never_overflow, assert_interface_node_rx_message_delivered]
+
+# ---------------------------------------------------------------------------
+# Clocks and reset (10.1.3.2, 10.1.1)
+# ---------------------------------------------------------------------------
+
+
+- id: SB-CLK-01
+  ref: {sec: 10.1.3.2, page: 531}
+  scope: in
+  owner: [sideband_interface_node, logphy_sideband_channel,
+          logphy_sideband_channel_full_credits, rdi_controller]
+  text: >
+    pl_cfg, pl_cfg_vld and pl_cfg_crd change only while pl_clk_req and
+    lp_clk_ack are both up, since the Adapter may gate once pl_clk_req
+    drops, so a packet's phases and a credit return all reach an ungated
+    Adapter.
+  props: [assert_interface_node_tx_pending_while_sending, assert_interface_node_no_phase_while_held, assert_interface_node_no_credit_return_while_held,
+          cover_interface_node_tx_hold_rises, assert_sideband_channel_phases_only_with_rdi_clock,
+          assert_sideband_channel_pl_cfg_changes_only_with_rdi_clock, assert_sideband_channel_credits_only_with_rdi_clock,
+          cover_sideband_channel_packet_sent_after_tx_hold, assert_rdi_ctrl_cfg_ready_only_with_clk, assert_rdi_ctrl_cfg_ready_held,
+          assert_rdi_ctrl_cfg_wait_bounded, cover_rdi_ctrl_cfg_longest_wait,
+          assert_rdi_ctrl_cfg_ready_eventually]
+
+
+- id: SB-RST-01
+  ref: {sec: 10.1.1, page: 529}
+  scope: in
+  owner: [sideband_interface_node]
+  text: >
+    pl_cfg_vld and pl_cfg_crd come out of reset at 0.
+  props: [assert_interface_node_outputs_low_after_reset]
+
+# ---------------------------------------------------------------------------
+# Errors (7.1.3.1)
+# ---------------------------------------------------------------------------
+
+
+- id: SB-ERR-01
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: in
+  owner: [sideband_interface_node, logphy_sideband_channel,
+          logphy_sideband_channel_full_credits, logical_phy, rdi_controller]
+  text: >
+    A packet received on lp_cfg with a control or data parity error is
+    flagged as an Uncorrectable Internal Error, which takes RDI to
+    LinkError.
+  props: [assert_interface_node_rx_control_parity_error_reported, assert_interface_node_rx_data_parity_error_reported,
+          assert_interface_node_parity_error_reported_once, assert_interface_node_parity_error_flag_has_report,
+          assert_interface_node_parity_error_flag_held, cover_interface_node_bad_data_received,
+          assert_sideband_channel_lp_cfg_bad_parity_reported, assert_sideband_channel_parity_error_only_when_found,
+          assert_sideband_channel_parity_error_stays_until_link_reset, assert_logical_phy_link_error_request_causes,
+          assert_rdi_ctrl_linkerror_has_cause]
+
+# ---------------------------------------------------------------------------
+# Sideband traffic while the Link is down (4.5.3.1, 4.5.3.2, 7.1.3.3)
+# ---------------------------------------------------------------------------
+
+
+- id: SB-RST-02
+  ref: {sec: [4.5.3.1, 4.5.3.2, 7.1.3.3], page: [132, 133, 299]}
+  scope: in
+  owner: [sideband_interface_node, logical_phy]
+  text: >
+    While the LTSM is in RESET, or in SBINIT after an implementation
+    specific wait, the PHY may answer a pending untransmitted register
+    access request from the Adapter as an Unsupported Request, returning a
+    completion, the end to end credit and the RDI credit, and may discard a
+    pending untransmitted completion from the Adapter, with no credit
+    return. A request is never dropped without its completion, nothing is
+    discarded outside those states, and nothing bound for the Adapter is
+    discarded.
+  note: >
+    The node answers with a UR that echoes the request header and sets Cr
+    for the end to end credit. logical_phy holds the node's leave to the
+    LTSM states. What the link node has taken at RESET is SB-RST-03.
+  props: [assert_interface_node_rx_packet_delivered, assert_interface_node_rx_request_delivered,
+          assert_interface_node_tx_request_delivered, assert_interface_node_ur_only_when_permitted,
+          assert_interface_node_tx_completion_has_origin, cover_interface_node_ur_sent, assert_logical_phy_sideband_ur_until_up]
+
+- id: SB-RST-03
+  ref: {sec: [4.5.3.1, 4.5.3.8, 7.1.3.3], page: [132, 171, 298, 299]}
+  scope: in
+  owner: [logphy_sideband_channel, logphy_sideband_channel_full_credits,
+          link_training_sm]
+  text: >
+    Sideband packets in progress finish transmission before RESET begins. A
+    request of the Adapter that has not left by then, or comes in RESET, gets
+    its UR with the end to end credit and the RDI credit before the next
+    Link. The credits for remote requests start at 4 again as RDI
+    goes to Active, so nothing of the old Link comes up in the new one.
+  note: >
+    So none in the link node is lost. The rules named
+    reset hold for a RESET of 1024 clocks or more. The spec has 4 ms.
+  props: [assert_link_training_packets_sent_before_reset, assert_sideband_channel_all_sent_only_when_frozen,
+          assert_sideband_channel_all_sent_means_serializer_empty, assert_sideband_channel_all_sent_means_no_ltsm_word_pending, assert_sideband_channel_serializer_idle_while_frozen,
+          assert_sideband_channel_all_eventually_sent_when_frozen, assert_sideband_channel_only_ltsm_sends_when_unreachable,
+          assert_sideband_channel_unsupported_only_when_unreachable, assert_sideband_channel_unsupported_status_reported,
+          assert_sideband_channel_unsupported_credit_bit_correct, assert_sideband_channel_unsupported_returns_request_header,
+          assert_sideband_channel_unsupported_ids_of_remote_completion, assert_sideband_channel_unsupported_reserved_bits_zero,
+          assert_sideband_channel_unsupported_eventually_delivered, assert_sideband_channel_queued_requests_answered_in_reset,
+          assert_sideband_channel_no_old_completion_in_next_link, assert_sideband_channel_no_request_delivered_at_reset_end,
+          assert_sideband_channel_reset_returns_credits, assert_sideband_channel_old_requests_drained_in_reset,
+          assert_sideband_channel_old_completion_ends_before_new_request, assert_sideband_channel_only_ltsm_words_in_raw_mode,
+          assert_sideband_channel_no_packet_received_in_raw_mode, cover_sideband_channel_unsupported_completion_delivered,
+          cover_sideband_channel_request_answered_in_reset, cover_sideband_channel_tag_reused_after_reset]
+
+- id: SB-FP-01
+  ref: {sec: [7.1.3.1, 7.1.3.3], page: [298, 299]}
+  scope: in
+  owner: [sideband_interface_node]
+  text: >
+    Messages other than Vendor Defined ones always sink and make forward
+    progress, never blocked behind register accesses, on lp_cfg and on
+    pl_cfg. A completion goes out on pl_cfg without any credit check.
+  props: [assert_interface_node_rx_message_delivered, assert_interface_node_tx_message_delivered,
+          assert_interface_node_tx_completion_delivered, cover_interface_node_tx_completion_without_credit]
+
+
+- id: SB-FP-02
+  ref: {sec: 7.1.3.3, page: [298, 299]}
+  scope: in
+  owner: [logphy_sideband_channel, logphy_sideband_channel_full_credits]
+  text: >
+    There is space for all requests that may be open, so none blocks a
+    completion or a message behind it, from RDI to the link and from the
+    link to RDI and the training logic. Completions always sink. Messages
+    other than Vendor Defined ones always sink and make forward progress.
+  note: >
+    The rules on what comes up in the end or that no queue is full hold for
+    a remote with at most four requests open and a RESET of 1024 clocks or
+    more. assert_sideband_channel_completion_eventually_delivered and assert_sideband_channel_request_eventually_delivered
+    also need an Adapter with at most four requests open to its own
+    Physical Layer, and ours sends none (assert_mailbox_request_addressed_to_remote_registers). With 4 credits
+    the remote has fewer open, so only the target with the 32 credits of
+    the chip counts for these.
+  props: [assert_sideband_channel_link_messages_always_accepted, assert_sideband_channel_rx_queues_never_reported_full,
+          assert_sideband_channel_rx_queues_never_block_link, assert_sideband_channel_completions_fit_into_rdi_node,
+          assert_sideband_channel_link_blocked_only_when_queues_full, assert_sideband_channel_one_credit_left_for_messages,
+          assert_sideband_channel_lp_cfg_credits_eventually_returned, assert_sideband_channel_ltsm_word_eventually_accepted,
+          assert_sideband_channel_ltsm_word_eventually_sent, assert_sideband_channel_ltsm_message_eventually_offered,
+          assert_sideband_channel_message_eventually_sent, assert_sideband_channel_message_eventually_delivered,
+          assert_sideband_channel_request_eventually_sent, assert_sideband_channel_request_eventually_delivered,
+          assert_sideband_channel_completion_eventually_sent, assert_sideband_channel_completion_eventually_delivered,
+          assert_sideband_channel_node_packet_eventually_accepted, assert_sideband_channel_node_packet_eventually_dropped,
+          assert_packet_turn_other_grants_bounded, cover_sideband_channel_link_blocked_by_full_queue]
+
+
+- id: SB-PASS-01
+  ref: {sec: [7.1.2, 7.1.3.3], fig: 7-15, page: [272, 298, 300]}
+  scope: in
+  owner: [logphy_sideband_channel, logphy_sideband_channel_full_credits]
+  text: >
+    The Physical Layer carries a register access of the Adapter to the
+    remote die and one of the remote to the Adapter, and each completion
+    back, as they came and once.
+  note: >
+    The data of a packet without any isn't compared, as none is sent.
+  props: [assert_sideband_channel_local_request_sent_unchanged, assert_sideband_channel_completion_only_for_open_request,
+          assert_sideband_channel_completion_delivered_unchanged, assert_sideband_channel_stalls_delivered_before_completion,
+          assert_sideband_channel_remote_request_delivered_unchanged, assert_sideband_channel_remote_completion_sent_unchanged,
+          assert_sideband_channel_link_control_parity_correct, assert_sideband_channel_link_data_parity_correct,
+          assert_sideband_channel_link_short_data_padded_with_zeros, assert_sideband_channel_link_packets_target_remote_die,
+          cover_sideband_channel_local_request_sent, cover_sideband_channel_local_completion_delivered,
+          cover_sideband_channel_remote_request_delivered, cover_sideband_channel_remote_completion_sent]
+
+
+- id: SB-ERR-02
+  ref: {sec: 7.1.3.2, page: 298}
+  scope: in
+  owner: [logphy_sideband_channel, logphy_sideband_channel_full_credits,
+          sideband_link_deserializer_packet, logical_phy, rdi_controller]
+  text: >
+    A packet from the link with a control or data parity error is mapped to
+    a fatal Uncorrectable Internal Error.
+  props: [assert_link_deserializer_bad_header_reported_in_time, assert_link_deserializer_bad_header_report_has_cause,
+          assert_sideband_channel_link_bad_control_parity_reported, assert_sideband_channel_link_bad_parity_reported,
+          assert_sideband_channel_parity_error_only_when_found, assert_sideband_channel_parity_error_stays_until_link_reset,
+          assert_logical_phy_link_error_request_causes, assert_rdi_ctrl_linkerror_has_cause]
+
+
+- id: SB-LOCAL-01
+  ref: {sec: 7.1.1, page: 270, table: 7-3}
+  scope: in
+  owner: [logphy_sideband_channel, logphy_sideband_channel_full_credits]
+  text: >
+    A register request of the Adapter with dstid 010b is for its own Physical
+    Layer, so it never goes to the link. Its completion has the request's
+    Tag, and srcid and dstid of 0.
+  note: >
+    This Physical Layer has no registers on RDI, so the answer is a UR. Our
+    Adapter sends no such request (assert_mailbox_request_addressed_to_remote_registers).
+  props: [assert_sideband_channel_node_packets_target_remote_die, assert_sideband_channel_loopback_completion_ids_zero,
+          assert_sideband_channel_unsupported_credit_bit_correct, assert_sideband_channel_loopback_request_eventually_answered,
+          cover_sideband_channel_loopback_request_answered_with_link, cover_sideband_channel_loopback_request_answered_in_reset]
+
+
+- id: SB-OP-01
+  ref: {sec: 7.1.1, page: 269, table: 7-1}
+  scope: in
+  owner: [sideband_link_deserializer_packet,
+          sideband_link_deserializer_packet_slow]
+  text: >
+    The opcode names the packet's kind and says how much data it carries. The
+    encodings that Table 7-1 doesn't list are reserved.
+  note: >
+    An undefined value in a defined field is taken as an error. A
+    header with one is treated like a header with a wrong CP. So is one of a
+    management or priority packet, as both sides have to agree on these first
+    and we never do. Only the pattern of SBINIT is dropped without a report,
+    which a remote may send while we are still in PACKET mode.
+  props: [assert_link_deserializer_reserved_opcode_reported_in_time, assert_link_deserializer_reserved_opcode_not_delivered,
+          assert_deserializer_output_opcode_supported, assert_link_deserializer_sbinit_pattern_dropped_silently,
+          cover_link_deserializer_reserved_opcode_reported, cover_link_deserializer_message_after_reserved_opcode, cover_link_deserializer_sbinit_pattern,
+          cover_link_deserializer_sbinit_pattern_dropped, cover_link_deserializer_packet_after_sbinit_pattern]
+
+- id: SB-ID-01
+  ref: {sec: 7.1.1, page: [270, 271], table: [7-2, 7-3, 7-4]}
+  scope: in
+  owner: [sideband_switch_phy, sideband_switch_adapter,
+          sideband_switch_protocol, logphy_sideband_channel,
+          logphy_sideband_channel_full_credits,
+          logphy_sideband_channel_reserved, d2d_adapter_regs, sb_init,
+          link_training_sm]
+  text: >
+    Between the dies srcid is 001b, 010b or 011b, and dstid names who may get
+    a packet of its kind. The other encodings are reserved. FDI carries
+    register accesses only.
+  note: >
+    An undefined value in a defined field is taken as an error. A
+    message or a completion with one is dropped and flagged, and nobody acts
+    on it. A request gets a UR. The Adapter finds a completion on RDI by its
+    Tag, and takes none with an undefined srcid for an answer.
+  props: [assert_sideband_switch_packet_reaches_allowed_port, assert_sideband_switch_undeliverable_packet_dropped, assert_sideband_switch_no_unrequested_packet,
+          assert_sideband_switch_drop_flag_only_without_unique_port, assert_sideband_switch_accepted_packets_forwarded_or_dropped, assert_arrived_message_delivered_is_defined,
+          assert_arrived_message_all_defined_delivered, assert_sb_init_route_error_flagged, assert_sb_init_route_error_only_for_bad_route,
+          assert_sideband_channel_only_ltsm_messages_to_ltsm, assert_sideband_channel_only_adapter_messages_to_adapter,
+          assert_sideband_channel_unroutable_packets_flagged_in_time, assert_sideband_channel_route_flag_only_for_unroutable_packet,
+          assert_sideband_channel_reserved_packets_flagged_in_time, assert_sideband_channel_route_flag_only_for_reserved_packet,
+          assert_sideband_channel_reserved_source_not_sent, assert_sideband_channel_credits_returned_for_reserved_packets,
+          assert_link_training_raw_route_error_reported, assert_link_training_raw_te_req_accepted_if_good, cover_sideband_switch_undefined_sender_dropped,
+          cover_arrived_message_undefined_sender, cover_sb_init_misrouted_out_of_reset,
+          cover_sb_init_misrouted_done_req, cover_sb_init_misrouted_done_resp,
+          cover_link_training_te_req_with_reserved_id]

@@ -1,0 +1,626 @@
+# Register block of Chapter 9, as software and the remote see it. Rules on
+# what a field does in the Link are with the block that does it.
+
+# ---------------------------------------------------------------------------
+# Sideband mailbox (9.5.1.11 to 9.5.1.16)
+# ---------------------------------------------------------------------------
+
+- id: MBX-01
+  ref: {sec: 9.5.1.15, page: 479}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Writing the trigger to 1 from 0 sends one register access to the remote,
+    with the opcode, byte enables and address of the index registers and the
+    data of the data registers.
+  props: [assert_mailbox_request_offered_until_accepted, assert_mailbox_request_header_from_registers, assert_mailbox_write_data_from_registers,
+          assert_mailbox_one_request_per_trigger, cover_mailbox_write_64, cover_mailbox_read_64,
+          cover_mailbox_triggered_by_remote]
+
+
+- id: MBX-02
+  ref: {sec: 9.5.1.15, page: 479}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The trigger clears by itself once the access is complete. An access that
+    a reset of the Link cut off is complete with status UR.
+  note: >
+    The spec has no word on an access cut off by a reset. Without an end of
+    it software would poll the trigger for good.
+  props: [assert_mailbox_read_value, assert_mailbox_resp_ready_while_waiting, assert_mailbox_resp_only_when_pending,
+          cover_mailbox_reset_while_sending, cover_mailbox_reset_while_waiting, cover_mailbox_access_after_loss]
+
+
+- id: MBX-03
+  ref: {sec: 9.5.1.13, page: 478}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    After a read, the data registers hold what the destination answered, the
+    upper one for 64 bit reads only. Until the trigger has cleared their
+    value is undefined.
+  props: [assert_mailbox_read_value, cover_mailbox_each_word_read]
+
+
+- id: MBX-04
+  ref: {sec: 9.5.1.16, page: 479}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The status is 00b for CA, 01b for UR and 11b for success, valid once the
+    trigger has cleared. A 1 written to a bit clears it.
+  props: [assert_mailbox_read_value, cover_mailbox_each_status]
+
+
+- id: MBX-05
+  ref: {sec: 9.5.1.11, page: 477}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The index and data registers read back what was written last, and after
+    reset the index holds a 32 bit configuration read with byte enables Fh
+    at address 0.
+  props: [assert_mailbox_read_value, cover_mailbox_each_word_read]
+
+
+# ---------------------------------------------------------------------------
+# Runtime Link Test handshake (9.5.3.36 and 9.5.3.37)
+# ---------------------------------------------------------------------------
+
+- id: RLT-REG-01
+  ref: {sec: 9.5.3.37, page: 503}
+  scope: in
+  owner: [d2d_adapter_regs, link_training_sm]
+  text: >
+    Busy is set once Start is written, and only then. It clears once the
+    hardware has attempted what the control register asks for.
+  note: >
+    What was asked is done in the next retrain, and the attempt is over once
+    that retrain is over with the Link up again, in TRAINERROR or in RESET,
+    whoever cut it off. A reset of the Controller, a training that fails and a
+    retrain that had begun before have tried nothing, so a request that waits
+    outlives them. MBTRAIN ends it with step 4b of
+    LINKSPEED, and not once its training is given up.
+  props: [assert_runtime_link_test_start_sets_busy, assert_runtime_link_test_busy_only_after_start,
+          assert_runtime_link_test_busy_held_until_attempt_over, assert_runtime_link_test_busy_ends_after_attempt, assert_runtime_link_test_status_reads_busy,
+          cover_runtime_link_test_ends_on_request_done, cover_runtime_link_test_ends_in_train_error, cover_runtime_link_test_written_as_busy_ends,
+          cover_runtime_link_test_retrain_cut_off, cover_runtime_link_test_written_while_link_down,
+          cover_runtime_link_test_written_after_failed_retrain, cover_runtime_link_test_kept_over_controller_reset,
+          cover_runtime_link_test_ended_by_controller_reset, cover_runtime_link_test_kept_over_training_failure,
+          cover_runtime_link_test_written_during_retrain, assert_runtime_link_test_control_change_seen,
+          cover_runtime_link_test_written_before_retrain_entry, assert_link_training_link_test_cleared_only_in_training,
+          cover_link_training_link_test_cleared, cover_link_training_link_test_done_after_give_up]
+
+
+- id: RLT-REG-02
+  ref: {sec: 9.5.3.36, page: 502}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Start clears after Busy is set.
+  props: [assert_runtime_link_test_start_reads_1_for_one_cycle, cover_runtime_link_test_start_read_as_1,
+          cover_runtime_link_test_written_in_controller_reset, cover_runtime_link_test_written_by_remote]
+
+# ---------------------------------------------------------------------------
+# PHY Capability (9.5.3.22)
+# ---------------------------------------------------------------------------
+
+- id: PHC-REG-01
+  ref: {sec: 9.5.3.22, page: 492}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Every defined field of PHY Capability is read-only.
+  note: >
+    Firmware describes its part in PART_CAPABILITY of the PHY's vendor block.
+    Software and the Protocol Layer can write it, the remote can only read it.
+    PHY Capability shows the same.
+  props: [assert_phy_capability_reads_part_abilities, assert_phy_capability_part_register_reads_last_write,
+          assert_phy_capability_sideband_read_value, assert_phy_capability_write_refusal_reported,
+          assert_phy_capability_vswing_from_part,
+          assert_request_origin_local_write_data_came_from_fdi, assert_request_origin_remote_write_data_came_from_rdi, cover_phy_capability_part_changed,
+          cover_phy_capability_write_ignored, cover_phy_capability_half_of_vswing_written,
+          cover_phy_capability_remote_write_ignored, cover_phy_capability_protocol_layer_write,
+          cover_phy_capability_sideband_capability, cover_phy_capability_sideband_part,
+          cover_request_origin_local_write_data_came_from_fdi, cover_request_origin_remote_write_data_came_from_rdi,
+          cover_request_origin_only_protocol_layer, cover_request_origin_only_remote]
+
+# ---------------------------------------------------------------------------
+# UCIe Link Capability (9.5.1.4)
+# ---------------------------------------------------------------------------
+
+- id: LKC-REG-01
+  ref: {sec: 9.5.1.4, page: 466}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Max Link Width, Max Link Speeds, APMW and SPMW are HWInit, set by a strap or
+    the firmware of this die.
+  note: >
+    A write of the remote changes none of them. A speed above 32 GT/s leaves
+    Max Link Speeds as it was, as the part has none. No higher rate goes out in
+    MBINIT.PARAM.
+  props: [assert_link_capability_bus_read_value, assert_link_capability_sideband_read_value, assert_link_capability_advertised_rate_within_target,
+          cover_link_capability_rate_lowered_by_firmware, cover_link_capability_remote_write,
+          cover_link_capability_remote_write_64, cover_link_capability_local_write,
+          cover_link_capability_sideband_read]
+
+- id: LKC-REG-02
+  ref: {sec: 4.5.3.3.1, page: 138}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Clock Phase is only sent as 1 if 24 or 32 GT/s is supported.
+  props: [assert_link_capability_quadrature_needs_high_rate, cover_link_capability_quadrature_advertised,
+          cover_link_capability_quadrature_ends_with_rate]
+
+# ---------------------------------------------------------------------------
+# Interrupts (9.5.1.7, 9.5.1.8)
+# ---------------------------------------------------------------------------
+
+- id: IRQ-REG-01
+  ref: {sec: [9.5.1.6, 9.5.1.7, 9.5.1.8], table: [9-10, 9-11, 9-12],
+        page: [471, 472, 473]}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    A Link event or a Link error that Link Status shows is reported by an
+    interrupt while its enable is 1, and not while it is 0. Default is 0.
+  note: >
+    The interrupts are levels. The number of an MSI vector is not built, as
+    the chip has no MSI. The chips leave the pins open today, so their software
+    polls.
+  props: [assert_interrupt_link_event_matches_status, assert_interrupt_link_error_matches_status,
+          assert_interrupt_enable_reads_last_write, cover_interrupt_single_link_event, cover_interrupt_single_link_error,
+          cover_interrupt_disabled_events_ignored]
+
+- id: IRQ-REG-02
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The training interrupt is up while a result waits and train_irq_en is 1, the
+    one for pl_error while its status is set and not masked.
+  props: [assert_interrupt_training_raised, assert_interrupt_protocol_error_raised, assert_interrupt_enable_reads_last_write,
+          cover_interrupt_training_raised, cover_interrupt_training_disabled, cover_interrupt_protocol_error_raised,
+          cover_interrupt_protocol_error_cleared]
+
+# ---------------------------------------------------------------------------
+# Error registers of the Adapter (9.5.3.2 to 9.5.3.9)
+# ---------------------------------------------------------------------------
+
+- id: VND-01
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [phy_timer_regs, phy_timer_regs_chip]
+  text: >
+    Each field of the PHY's vendor block has its place, its start value and its
+    way to be written and read, from the bus and from the sideband. Bytes that a
+    write doesn't enable keep their value, and all other bits read 0. Both
+    targets check it, with the default start values and with the chip's.
+  props: [assert_vendor_reg_field_reads_last_write, assert_vendor_reg_field_drives_port, assert_vendor_reg_request_answered, assert_vendor_reg_unused_bits_read_0,
+          assert_vendor_reg_vendor_id_header, assert_vendor_reg_version_reads_0, assert_vendor_reg_block_length,
+          cover_vendor_reg_field_written, cover_vendor_reg_header_read, cover_vendor_reg_unmapped_write_reads_0,
+          cover_vendor_reg_field_cleared_by_link_reset, cover_vendor_reg_sticky_field_kept]
+
+- id: VND-02
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [phy_timer_regs, phy_timer_regs_chip]
+  text: >
+    Writing 1 to a pulse gives one command in the clock after the write, and
+    each write gives one, also two in a row. Nothing else gives a command, and
+    a pulse reads 0.
+  props: [assert_vendor_reg_command_reaches_port, assert_vendor_reg_second_command_reaches_port,
+          assert_vendor_reg_one_command_per_write, assert_vendor_reg_command_only_after_write,
+          assert_vendor_reg_train_ctrl_reads_0, assert_vendor_reg_recal_pulses_read_0,
+          assert_vendor_reg_cal_ctrl_reads_0, cover_vendor_reg_command_given, cover_vendor_reg_command_given_twice,
+          cover_vendor_reg_commands_back_to_back]
+
+- id: VND-03
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [phy_timer_regs, phy_timer_regs_chip]
+  text: >
+    A job is on offer from its go until it is taken, with the fields that were
+    written, and go reads 1 for as long. A go beside the taking is a new job,
+    and one while a job is on offer gives no second one.
+  props: [assert_vendor_reg_job_offered_while_pending, assert_vendor_reg_no_job_without_go, assert_vendor_reg_go_reads_1_while_pending,
+          assert_vendor_reg_go_reads_0_without_job, assert_vendor_reg_go_as_job_taken_offers_new_job, assert_vendor_reg_second_go_keeps_job,
+          assert_vendor_reg_go_during_offer_adds_no_job, cover_vendor_reg_job_taken, cover_vendor_reg_job_still_pending,
+          cover_vendor_reg_job_dropped, cover_vendor_reg_go_as_job_taken_offers_new_job, cover_vendor_reg_go_during_offer_adds_no_job]
+
+- id: VND-04
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [phy_timer_regs, phy_timer_regs_chip]
+  text: >
+    The status fields show what the PHY says: where training is, whose turn it
+    is, the time left, the oldest result, the remote's eye and its parameters,
+    the recalibration and the sideband's faults.
+  props: [assert_vendor_reg_status_job_busy, assert_vendor_reg_status_waiting_for_job,
+          assert_vendor_reg_status_fifo_level, assert_vendor_reg_status_substate,
+          assert_vendor_reg_status_software_active, assert_vendor_reg_status_tx_hold,
+          assert_vendor_reg_status_rx_hold, assert_vendor_reg_status_phase_req,
+          assert_vendor_reg_status_phase, assert_vendor_reg_status_sweep_waiting,
+          assert_vendor_reg_residency, assert_vendor_reg_result_low_word, assert_vendor_reg_result_high_word,
+          assert_vendor_reg_result_valid, assert_vendor_reg_remote_left_edge, assert_vendor_reg_remote_right_edge,
+          assert_vendor_reg_remote_edges_valid, assert_vendor_reg_remote_swing_value,
+          assert_vendor_reg_remote_swing_valid, assert_vendor_reg_cal_pending,
+          assert_vendor_reg_recal_busy, assert_vendor_reg_recal_tracking,
+          assert_vendor_reg_recal_adjust_pending, assert_vendor_reg_recal_adjust_status,
+          assert_vendor_reg_recal_timed_out, assert_vendor_reg_adjust_value_from_register,
+          assert_vendor_reg_fault_flag_read, cover_vendor_reg_status_read, cover_vendor_reg_residency,
+          cover_vendor_reg_result, cover_vendor_reg_remote_edges_read, cover_vendor_reg_remote_swing_read,
+          cover_vendor_reg_cal_pending, cover_vendor_reg_all_recal_bits, cover_vendor_reg_fault_flag_set]
+
+- id: VND-05
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [phy_timer_regs, phy_timer_regs_chip]
+  text: >
+    The refused and the overflow flag stay up from their event until software
+    clears them, over a link reset too. An event beside the clearing wins.
+  props: [assert_vendor_reg_flag_held_until_cleared, assert_vendor_reg_flag_low_after_clear,
+          assert_vendor_reg_second_clear_taken, assert_vendor_reg_flag_set_beats_clear,
+          cover_vendor_reg_flag_cleared, cover_vendor_reg_flag_kept_over_link_reset,
+          cover_vendor_reg_flag_set_beats_clear]
+
+- id: VND-06
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [phy_timer_regs, phy_timer_regs_chip]
+  text: >
+    The training interrupt of the block is up while a result waits and the
+    enable is 1.
+  props: [assert_vendor_reg_irq_raised_for_result, assert_vendor_reg_irq_low_without_result, cover_vendor_reg_irq_raised_then_cleared]
+
+- id: VND-07
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [register_resets]
+  text: >
+    A reset of the controller leaves every register as it was. Shown for any one
+    address on the bus of the chip's controller, for as long as nobody writes.
+  props: [assert_register_reset_value_kept, assert_register_reset_controller_reset_register_written, assert_register_reset_resp_only_when_pending,
+          assert_register_reset_one_request_pending, cover_register_reset_read_after_controller_reset, cover_register_reset_written_value_kept]
+
+- id: VND-08
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [register_resets]
+  text: >
+    The controls beside the spec's registers start as documented, power good
+    and the controller in reset. Each changes only by a write to its own
+    address, reads back as it is, and reaches the pin or the layer that it is
+    for. The connection lists carry them from there to the layers.
+  props: [assert_controller_control_holds_last_write, assert_controller_control_read_value, cover_controller_control_changed, cover_controller_control_read_of_several_bits]
+
+- id: VND-09
+  ref: {sec: 9.5.3.34, table: 9-59, page: 500}
+  scope: in
+  owner: [controller_reset]
+  text: >
+    A reset of the controller logs RESET as the state it goes to and the state
+    it came from behind it. The registers take no other state, width, Lane map
+    or error from it, but for a fault of the remote that the sideband's link
+    node already had.
+  props: [assert_controller_reset_error_log_state_reset, assert_controller_reset_during_bandwidth_change, assert_controller_reset_no_errors_logged,
+          assert_controller_reset_no_adapter_errors_logged,
+          assert_controller_reset_internal_error_only_from_node, assert_controller_reset_lane_map_not_logged, assert_controller_reset_no_bandwidth_change_logged,
+          assert_controller_reset_ltsm_in_reset, assert_controller_reset_rdi_in_reset, assert_controller_reset_fdi_in_reset,
+          assert_controller_reset_layers_in_reset_one_cycle_after, assert_controller_reset_no_width_request_or_pause,
+          cover_controller_reset_during_training, cover_controller_reset_during_bandwidth_change, cover_controller_reset_with_node_error]
+
+- id: ERG-01
+  ref: {sec: 9.5.3.2, page: 482}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Each uncorrectable and correctable status bit is set by its own event
+    and by nothing else. A written 1 clears it, a 0 leaves it, and an event
+    in the clock of the clear wins.
+  note: >
+    The table has no word on both in one clock. Losing an error would be
+    worse than showing it once more.
+  props: [assert_error_register_bus_read_value, cover_error_register_uncorrectable_set, cover_error_register_correctable_set, cover_error_register_uncorrectable_event_beats_clear,
+          cover_error_register_correctable_event_beats_clear]
+
+
+- id: ERG-02
+  ref: {sec: 9.5.3.2, page: 482}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Status, mask, severity and logs are sticky. A Link reset leaves them, a
+    Domain Reset brings back the defaults, all masks 1 and all severities 1
+    but for bit 4.
+  props: [assert_error_register_bus_read_value, cover_error_register_kept_over_link_reset]
+
+
+- id: ERG-03
+  ref: {sec: 9.5.3.3, page: 483}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    A masked error sets its status bit and isn't forwarded to the Protocol
+    Layer.
+  props: [assert_error_register_bus_read_value, assert_error_register_output_only_for_unmasked, cover_error_register_masked_error]
+
+
+- id: ERG-04
+  ref: {sec: 9.5.3.4, page: 484}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    An unmasked uncorrectable error goes to the fatal output with severity 1
+    and to the non-fatal output with severity 0. An unmasked correctable
+    error goes to the correctable output.
+  props: [assert_error_register_uncorrectable_reaches_output, assert_error_register_uncorrectable_again_reaches_output,
+          assert_error_register_correctable_reaches_output, assert_error_register_correctable_again_reaches_output, cover_error_register_output_raised,
+          cover_error_register_correctable_shown]
+
+
+- id: ERG-05
+  ref: {sec: 10.2, page: 543}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    An output comes only for an error whose mask bit is 0, and doesn't rise
+    again without a new error.
+  props: [assert_error_register_output_only_for_unmasked, assert_error_register_no_output_without_event]
+
+
+- id: ERG-06
+  ref: {sec: 10.2, page: 543}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The non-fatal and the correctable output are pulses of one or more
+    cycles, so an error that comes alone makes a rise of its own.
+  props: [assert_error_register_one_pulse_per_event, cover_error_register_two_output_pulses]
+
+
+- id: ERG-07
+  ref: {sec: 9.5.3.8, page: 486}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The First Fatal Error Indicator names one of the errors that came first
+    and keeps it until software clears that status bit. The clear arms it
+    again.
+  props: [assert_error_register_first_fatal_names_status_bit, assert_error_register_first_fatal_kept_while_bit_set,
+          cover_error_register_first_fatal_rearmed, cover_error_register_first_fatal_masked_error]
+
+
+- id: ERG-08
+  ref: {sec: 9.5.3.7, page: 485}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Header Log 1 holds the header of a mailbox access answered with CA or
+    UR. Header Log 2 holds the reason of the first timeout and of the first
+    overflow.
+  props: [assert_error_register_bus_read_value, cover_error_register_nonzero_read, cover_error_register_header_log_1_written]
+
+
+- id: ERG-09
+  ref: {sec: 9.5.1.6, page: 470}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Link Status is 1 only while RDI and FDI are both up, a Retrain included.
+    Bit 17 keeps every change of it and bits 19 to 21 every kind of error
+    seen, until a 1 is written. A reset of the Controller is a change too, if
+    it takes the Link down.
+  props: [assert_error_register_bus_read_value, assert_link_status_up_bit_matches_rdi_and_fdi, assert_link_status_changed_bit_matches_model,
+          cover_error_register_link_goes_down, cover_link_status_changed_by_controller_reset]
+
+
+- id: ERG-14
+  ref: {sec: 9.5.1.6, page: 470}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    With the Link up, Link Status shows the width and the speed it runs at,
+    and in training or a Retrain that it trains, until RDI and FDI are out of
+    Retrain.
+    Bit 18 is set by a Retrain
+    after which the hardware has chosen another width or speed, also if the
+    Link goes down in it or software resets the Controller. A change that
+    software asked for on either die, a first training and one after the Link
+    was down don't set it.
+  props: [assert_link_status_reports_width, assert_link_status_reports_speed, assert_link_status_training_bit_set,
+          assert_link_status_training_bit_set_in_retrain, cover_link_status_phy_fails_in_retrain,
+          cover_link_status_adapter_retrain_only,
+          assert_link_status_training_bit_clear, assert_link_status_bandwidth_bit_on_speed_change, assert_link_status_bandwidth_bit_on_width_change,
+          assert_link_status_bandwidth_bit_on_retrain_to_down, assert_link_status_no_bandwidth_bit_on_requested_width, assert_link_status_no_bandwidth_bit_without_cause,
+          cover_link_status_speed_degrade_reported, cover_link_status_width_degrade_reported, cover_link_status_width_narrowed_after_request]
+
+
+- id: ERG-15
+  ref: {sec: 9.5.3.25, table: 9-50, page: 496}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Initialization control reads and writes, with default 000b. A write of 1
+    to Resume Training during a pause goes to the PHY. One before the pause,
+    or one that comes too late for it, does nothing to the next pause.
+  note: >
+    Where training pauses and what else ends it is MBI-PAUSE-01 and the pause
+    of MBTRAIN.VALVREF.
+  props: [assert_pause_register_init_control_holds_last_write, assert_pause_register_reads_control_and_resume, assert_pause_register_write_during_pause_resumes,
+          assert_pause_register_resume_only_by_write, assert_pause_register_no_resume_at_pause_start, cover_pause_register_resumed,
+          cover_pause_register_written_before_pause, cover_pause_register_written_as_pause_ends, cover_pause_register_resumed_over_sideband]
+
+- id: ERG-10
+  ref: {sec: 9.5.3.9, page: 488}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The threshold of remote register timeouts and the reports of errors to
+    the Protocol Layer are what software last wrote, 0100b and 0 after a
+    reset.
+  props: [assert_error_register_threshold_from_register, assert_error_register_report_enables_from_register, assert_error_register_bus_read_value]
+
+
+- id: ERG-11
+  ref: {sec: 7.1.2.1, page: 274}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The register block takes every request and answers it, each within eight
+    clocks, whatever the register bus does meanwhile. The Adapter's
+    completer counts on it for its 4 ms.
+  note: >
+    No number in the spec. The Adapter's target assumes it.
+  props: [assert_error_register_remote_request_accepted_in_time, assert_error_register_remote_request_answered_in_time,
+          assert_error_register_one_remote_request_pending, assert_error_register_bus_request_accepted_in_time, cover_error_register_bus_and_remote_together,
+          cover_error_register_bus_before_remote, cover_error_register_cleared_by_remote]
+
+
+- id: ERG-12
+  ref: {sec: 10.1, page: 524}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    A pulse of pl_cerror or pl_nferror counts as one error, however long it
+    is.
+  props: [assert_error_register_phy_pulse_counts_once, cover_error_register_two_phy_events]
+
+
+- id: ERG-13
+  ref: {sec: 9.5.3.2, page: 482}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    A reset of the Controller comes with errors pending, and they can still
+    be read after it.
+  props: [cover_error_register_errors_kept_over_controller_reset, assert_error_register_bus_read_value]
+
+
+# ---------------------------------------------------------------------------
+# Current Lane Map (Table 9-55)
+# ---------------------------------------------------------------------------
+- id: CLM-01
+  ref: {sec: 9.5.3.30, page: 499}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    A bit at 1 says that the physical Rx Lane of module 0 is operational. The
+    register is RW, its default is all 0s, and bits 63:16 aren't applicable to
+    Standard Package.
+  note: >
+    The PHY gives the map once REPAIRMB or REPAIR is over (logical_phy).
+  props: [assert_lane_map_reads_value, cover_lane_map_byte_written, cover_lane_map_write_and_phy_result_together,
+          cover_lane_map_fewer_lanes_after_retraining]
+
+
+# ---------------------------------------------------------------------------
+# Words that never change, and the ones that only software changes
+# ---------------------------------------------------------------------------
+- id: FXR-01
+  ref: {sec: 9.5.1.2, page: 464}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The DVSEC names itself as the UCIe Link DVSEC of a host. Capability ID 23h
+    in revision 1, Vendor ID D2DEh, DVSEC revision and ID 0, and the length of
+    a host with three Register Locators, 84 bytes. It has a mailbox.
+  note: >
+    Tables 9-5 to 9-7 and the second example of 9.5.1.19. No other capability
+    follows, so the next offset is 0.
+  props: [assert_register_word_bus_read_value, assert_register_word_sideband_read_value,
+          assert_register_word_sideband_write_refusal_reported]
+
+
+- id: FXR-02
+  ref: {sec: 9.5.1.9, page: 476}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Each Register Locator gives the identifier of one block and the 4 KB
+    aligned offset at which that block's header is. No identifier is there
+    twice. The Register BIR is reserved for a host.
+  props: [assert_register_word_bus_read_value, assert_register_word_sideband_read_value]
+
+
+- id: FXR-03
+  ref: {sec: 9.5.1.17, page: 479}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The Requester ID of a host is RW, bits 23:0. The rest is reserved.
+  props: [assert_register_word_bus_read_value, assert_register_word_sideband_read_value, cover_register_word_read_after_write]
+
+
+- id: FXR-04
+  ref: {sec: 9.5.3.1, page: 482}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The D2D/PHY block starts with Vendor ID D2DEh, block ID and version 0 and
+    a length of 2000h. The Adapter's vendor block has ID 2h and 1000h bytes.
+  note: >
+    The vendor blocks show the ID of the VENDOR_ID register, D2DEh out of
+    reset unless the build sets another. The PHY's vendor block is with
+    phy_timer_regs.
+  props: [assert_register_word_bus_read_value, assert_register_word_sideband_read_value]
+
+
+- id: FXR-05
+  ref: {sec: 9.5.3.10, page: 489}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The Runtime Link Testing Parity Logs have no error to show, as the Link
+    never runs with parity. A 1 written to them changes nothing.
+  props: [assert_register_word_bus_read_value, assert_register_word_sideband_read_value,
+          assert_register_word_sideband_write_refusal_reported]
+
+
+- id: FXR-06
+  ref: {sec: 9.5.3.39, page: 504}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    With no redundant Lane, the repair addresses of the clocks and Track read
+    Fh and those of Valid 11b, No Repair.
+  note: >
+    The sideband's repair results have no encoding for Standard Package. Ours
+    read 0.
+  props: [assert_register_word_bus_read_value, assert_register_word_sideband_read_value]
+
+
+- id: FXR-07
+  ref: {sec: 9.5.3, page: 482}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Without extended capabilities the PHY's block has a NULL capability at
+    offset 200h, which reads 0.
+  props: [assert_register_word_bus_read_value, assert_register_word_sideband_read_value]
+
+
+- id: FXR-08
+  ref: {contract: PhyVendorRegBlock.scala}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    PROTO_CTRL asks the Protocol Layer for LinkReset, Disabled and LinkError,
+    each for as long as software holds its bit.
+  props: [assert_fixed_register_request_pins_match_register, assert_register_word_bus_read_value, assert_register_word_sideband_read_value,
+          cover_fixed_register_all_requests_made, cover_fixed_register_link_reset_clears_requests]
+
+
+- id: FXR-09
+  ref: {sec: 9.5.5, page: 518}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    The vendor's own register blocks of the Adapter and the PHY carry the
+    vendor's ID and block ID 2h or 3h in their headers. Our software can set the
+    ID in VENDOR_ID, and the remote can only read it.
+  props: [assert_register_word_bus_read_value, assert_register_word_sideband_read_value, cover_vendor_id_change_shows_in_header,
+          cover_vendor_id_one_byte_written, cover_vendor_id_written_by_protocol_layer, cover_vendor_id_remote_write_ignored]

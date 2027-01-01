@@ -1,0 +1,10 @@
+# What this UCIe implementation supports. A requirement outside this is
+# marked na in its table, with the reason.
+
+spec: UCIe 3.0
+protocol: streaming
+format: raw
+package: standard
+widths: [x16, x8, x4]   # x4 is degraded from x8
+max_rate_gts: 32
+retimer: false          # the design sits on a chip/host, not a retimer

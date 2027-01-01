@@ -1,0 +1,2142 @@
+# Every assume a target makes that is not the same property proven
+# as an assert elsewhere (assume_x against assert_x, which trace_check.py
+# pairs on its own). Each entry names one or more of
+#   by     asserts, proven in some target, that give it
+#   owed   the target that has to prove it and doesn't yet
+#   env    the remote, the phy, software or the tool (a proof device, such
+#          as a symbolic constant or a run split by mode), never a neighbor
+#   open   what is still missing, which fails the check
+# assume is one name or a list of them, never a pattern, so a new assume shows
+# as a gap. trace_check.py checks every entry.
+
+# ---------------------------------------------------------------------------
+# d2c_engines and d2c_start
+# ---------------------------------------------------------------------------
+- assume: assume_d2c_tuner_answers_phase_req
+  by: [assert_trainer_hardware_phase_done_without_delay]
+  env: software
+  why: The hardware tuner answers at once. In software mode software must.
+- assume: assume_d2c_txptr_detection_stable
+  by: [assert_link_training_detect_mode_held]
+- assume: [assume_d2c_rxewr_host_pattern_matches_req, assume_d2c_rxptr_host_pattern_matches_req,
+           assume_d2c_txewr_host_pattern_matches_req, assume_d2c_txptr_host_pattern_matches_req]
+  env: remote
+  why: The remote leaves a substate only after its last test's end resp, with
+    which "the corresponding sequence has completed" (4.5.1.1), so the host's
+    pattern is that test's. The two dies of the UVM testbench show both sides.
+- assume: [assume_d2c_sequence_sweep_decisions_end, assume_d2c_sequence_decision_eventually]
+  env: software
+  why: The tuner decides each step and the run ends, in software mode by
+    software.
+- assume: assume_d2c_sequence_pattern_writer_completes
+  by: [assert_pattern_writer_cross_start_within_latency, assert_pattern_writer_running_pattern_sends, assert_pattern_writer_word_makes_progress,
+       assert_pattern_writer_complete_on_last_word, assert_pattern_writer_cross_complete_for_pending_req, assert_pattern_writer_cross_complete_within_latency]
+  env: phy
+  why: The crossing starts the writer within a bound of tx_clk edges, every
+    word lowers the writer's progress measure so its last word comes, and
+    the complete crosses back within a bound. The TX clock running and the
+    TX path taking words are the phy's.
+- assume: assume_d2c_sequence_pattern_reader_responds
+  by: [assert_pattern_reader_cross_verdict_arrives]
+  why: A window held with done gets its final verdict within a bound of
+    control clock edges, a park timeout included.
+- assume: [assume_d2c_sequence_remote_sends_expected_message, assume_d2c_sequence_remote_sweep_ends, assume_d2c_sequence_remote_message_format,
+           assume_d2c_sequence_remote_message_eventually]
+  env: remote
+  why: The remote orders, forms and answers its D2C messages as 4.5.3.4.7
+    to 4.5.3.4.10 say.
+- assume: assume_d2c_sequence_tx_ready_eventually
+  by: [assert_link_training_waiting_message_sent, assert_logical_phy_ltsm_message_eventually_accepted]
+  why: An engine's message gets its turn in link_training_sm, and the LTSM's in
+    logical_phy. Both leave out TRAINERROR and a frozen sideband, where no
+    engine sends any more. The rules on an engine's progress say nothing for
+    that case, and RESET clears it.
+- assume: assume_d2c_host_picks_defined_pattern
+  by: [assert_d2c_host_pattern_has_valid]
+
+# ---------------------------------------------------------------------------
+# lfsr and mainband_rx_descrambler
+# ---------------------------------------------------------------------------
+- assume: assume_lfsr_rx_steps_within_word
+  by: [assert_mainband_rx_descrambler_state_matches_spec]
+  why: The descrambler steps its register as the spec's, at most a word.
+
+# ---------------------------------------------------------------------------
+# link_training_sm
+# ---------------------------------------------------------------------------
+- assume: assume_link_training_tuner_rate_cap_held
+  by: [assert_trainer_rate_cap_on_hardware_side]
+  why: The cap is the tuner mode, a register software sets before training.
+- assume: assume_link_training_d2c_responder_quiet_when_idle
+  by: [assert_d2c_idle_no_sideband_use_between_tests, assert_d2c_idle_no_activity_before_first_start]
+  env: remote
+  why: A responder is quiet outside a test. That the remote's last test is over
+    by LINKINIT is the remote's, as for assume_link_training_responder_open_while_started.
+- assume: [assume_link_training_one_responder_per_engine, assume_link_training_responder_open_while_started, assume_link_training_one_responder_open_per_kind,
+           assume_link_training_responder_using_only_in_substate]
+  by: [assert_d2c_idle_no_pattern_engine_use_between_tests, assert_d2c_claim_only_own_test_messages, assert_d2c_claim_only_during_test]
+  env: remote
+  why: The remote runs one test of each kind at a time and ends it before it
+    leaves the substate, as the step lists of 4.5.1 and 4.5.3.4 go. In
+    LINKSPEED it may leave in the middle of a Tx point test, whose responder
+    then lets go with its start, which d2c_engines proves.
+- assume: assume_link_training_rdi_link_error_first
+  by: [assert_rdi_ctrl_linkerror_is_next_state]
+- assume: assume_link_training_state_req_defined
+  by: [assert_rdi_state_req_code_defined]
+- assume: assume_rdi_state_no_power_state
+  by: [assert_rdi_state_no_power_state]
+- assume: assume_link_training_rdi_active_only_trained
+  by: [assert_rdi_ctrl_reset_to_active_only_trained]
+- assume: assume_link_training_settings_within_scope
+  by: [assert_adapter_regs_rate_in_scope, assert_adapter_regs_no_sideband_feature_extension]
+- assume: assume_link_training_start_cleared_in_active
+  by: [assert_adapter_regs_start_cleared_in_active]
+- assume: assume_link_training_target_width_x16_or_x8
+  by: [assert_adapter_regs_target_width_legal]
+- assume: assume_sideband_shut_channel_drains
+  by: [assert_sideband_channel_all_eventually_sent_when_frozen]
+  why: The channel empties itself while it is frozen. It needs our serializer
+    for that and nothing of the remote.
+- assume: assume_sideband_shut_channel_takes
+  by: [assert_sideband_channel_ltsm_word_eventually_accepted]
+
+# ---------------------------------------------------------------------------
+# logical_phy
+# ---------------------------------------------------------------------------
+- assume: assume_logical_phy_framing_error_history_held
+  by: [assert_mainband_rx_controller_framing_error_history]
+- assume: assume_logical_phy_framing_error_history_stays_clear
+  by: [assert_mainband_rx_controller_framing_error_history, assert_rdi_ctrl_active_after_both_resps,
+       assert_rdi_ctrl_retrain_active_req_after_linkinit, assert_rdi_ctrl_reset_active_req_after_inband_pres]
+  why: RDI comes to Active only once its request, which waits for LINKINIT, has
+    its answer. So LINKINIT lasts a sideband round trip.
+- assume: assume_logical_phy_ltsm_takes_only_offered_message
+  by: [assert_link_training_packet_not_for_rdi]
+- assume: assume_logical_phy_mbtrain_substate_only_in_mbtrain
+  by: [assert_link_training_error_log_state_code]
+- assume: assume_logical_phy_active_lane_maps_legal
+  by: [assert_link_training_up_link_lane_codes_legal, assert_link_training_up_link_widths_match]
+- assume: assume_logical_phy_width_settled_by_state
+  by: [assert_link_training_widths_full_after_start, assert_link_training_settled_lane_codes_legal]
+- assume: assume_logical_phy_full_width_at_training_start
+  by: [assert_link_training_full_width_at_training_start, assert_link_training_widths_full_after_start, assert_link_training_mbinit_substate_code]
+- assume: assume_logical_phy_init_width_held_after_reset
+  by: [assert_link_training_target_width_reported, assert_link_training_x8_resolution_held]
+- assume: assume_logical_phy_mbinit_order
+  by: [assert_link_training_mbinit_code_advances]
+- assume: assume_logical_phy_rate_at_most_32g
+  by: [assert_mbinit_negotiated_values, assert_adapter_regs_rate_in_scope]
+  why: The negotiated rate is the lower of both sides' maximums (mbinit), and
+    the register block keeps ours at most 32 GT/s, whatever software writes.
+- assume: assume_logical_phy_ltsm_fatal_error_held
+  by: [assert_link_training_fatal_error_held]
+- assume: assume_logical_phy_no_rx_output_after_gate_shut
+  by: [assert_mainband_rx_gate_shut_closes_output, assert_mainband_rx_gate_output_closed_on_rx_edges, assert_mainband_rx_domain_output_only_in_active,
+       assert_mainband_rx_domain_gate_follows_active]
+- assume: assume_logical_phy_rx_gate_shut_held
+  by: [assert_mainband_rx_gate_shut_held_until_wanted]
+- assume: assume_rdi_rx_gate_closed_while_held
+  by: [assert_mainband_rx_gate_shut_held_until_wanted]
+- assume: assume_rdi_rx_gate_closed_eventually
+  by: [assert_mainband_rx_gate_shut_within_bound]
+- assume: assume_mainband_rx_gate_clock_edge_only_while_running
+  env: tool
+  why: rx_run is the checker's own mark of when rxDivClk may have edges, and
+    is free, so the clock parks and restarts at any time.
+- assume: assume_mainband_rx_gate_rx_clock_rate
+  env: phy
+  why: 4 GT/s is the slowest rate, so a running rxDivClk is never slower.
+- assume: [assume_mainband_rx_gate_control_clock_high_again, assume_mainband_rx_gate_control_clock_low_again]
+  env: tool
+  why: The control clock never stops.
+- assume: [assume_rdi_stall_ack_falls_after_req_falls, assume_rdi_stall_ack_low_after_reset, assume_rdi_stall_ack_rises_after_req,
+           assume_rdi_stall_ack_released_eventually]
+  by: [assert_rdi_stall_ack_low_after_reset, assert_rdi_stall_ack_rises_after_req, assert_rdi_stall_ack_falls_after_req_falls,
+       assert_rdi_stall_ack_released_eventually]
+  why: rdi_controller's ack is the RDI pins' through a synchronizer, which
+    logical_phy proves keeps the rules. At the RDI pins it is the Adapter's
+    lp_stallack.
+- assume: assume_logical_phy_trainerror_exit_after_linkerror
+  by: [assert_link_training_train_error_exit_conditions, assert_link_training_only_legal_state_arcs]
+  why: TRAINERROR leads only to RESET, and only with RDI out of LinkError.
+- assume: assume_logical_phy_rdi_linkerror_exit
+  by: [assert_rdi_ctrl_linkerror_exit_conditions]
+- assume: assume_logical_phy_rdi_linkerror_taken_first
+  by: [assert_rdi_ctrl_linkerror_is_next_state]
+- assume: assume_logical_phy_rdi_remote_only_flag
+  by: [assert_rdi_ctrl_remote_only_flag]
+- assume: assume_logical_phy_remote_linkerror_logged
+  by: [assert_adapter_regs_remote_link_error_logged]
+  why: The register block sets Remote LinkError received the cycle after the
+    remote's request, and software clears it only later.
+- assume: assume_logical_phy_invalid_route_only_with_packet
+  by: [assert_sideband_channel_no_invalid_route_from_ltsm]
+  why: logphy_sideband_channel never raises the flag at all, which is stronger.
+    sbc_status[1] is its layer_status_invalidRouteCurr. The rule has no
+    precondition, and rests on the ids in phy_message_props.
+- assume: assume_logical_phy_rdi_sends_only_pmnak_while_pending
+  by: [assert_rdi_ctrl_pm_open_sends_only_pmnak]
+- assume: assume_logical_phy_pmnak_offered_after_old_words
+  by: [assert_rdi_ctrl_pm_open_until_answered, assert_rdi_ctrl_pm_floor_covers_queue, assert_link_training_no_data_packet_on_up_link,
+       assert_serializer_taken_when_sent]
+  why: RDI offers PMNAK no sooner than its floor. That is longer than the words
+    from before the request can take, two of 64 bits and one packet of the
+    Adapter with data.
+- assume: assume_logical_phy_pmnak_closes_answer
+  by: [assert_rdi_ctrl_pm_open_closes_with_pmnak]
+- assume: assume_logical_phy_pmnak_answer_eventually_closes
+  by: [assert_rdi_ctrl_pm_open_ends_eventually]
+- assume: assume_logical_phy_no_answer_after_dropped_one
+  by: [assert_rdi_ctrl_pm_open_stays_closed_after_drop]
+- assume: assume_logical_phy_new_pm_req_after_pmnak_sent
+  env: remote
+  why: The remote has one Link Management request open at a time (7.1.3.3). So
+    it asks for PM again only once the PMNAK has reached it.
+- assume: assume_logical_phy_recal_only_in_active
+  by: [assert_runtime_recal_track_only_during_flow]
+- assume: assume_logical_phy_phyretrain_log_code
+  by: [assert_link_training_error_log_state_code]
+# ---------------------------------------------------------------------------
+# Mainband
+# ---------------------------------------------------------------------------
+- assume: assume_clock_waveform_rate_stable
+  by: [assert_link_training_training_results_held_on_up_link, assert_link_training_writer_clock_ratio_held]
+- assume: assume_clock_waveform_serializer_ready_eventually
+  env: phy
+- assume: assume_mainband_rx_aligner_tracked_group_fixed
+  env: tool
+  why: Symbolic phase, lane and group, fixed per run.
+- assume: assume_mainband_rx_aligner_remote_keeps_grid
+  env: remote
+  why: VALID-07, the remote keeps its 8-UI grid. The Link flips up to three UI
+    of one group in an Active, the most 4.1.2.1 promises to detect. For a
+    driven Lane only. One that floats is mainband_rx_training's.
+- assume: assume_mainband_rx_aligner_active_after_clean_word
+  env: remote
+  why: Active comes back only through a retrain, whose training patterns come
+    in far more than one word after the corrupted group.
+- assume: assume_mainband_rx_aligner_tail_has_no_burst_start
+  env: remote
+  why: Training patterns are Continuous mode with Valid framed (4.5.1.1), and
+    the Lane is driven by the last one before Active, LINKSPEED's.
+- assume: assume_mainband_rx_aligner_live_data_from_active
+  env: remote
+  why: In LINKINIT "Track, Data, and Valid Transmitters are held low"
+    (4.5.3.5), so no word that began before our Active holds a group.
+- assume: assume_mainband_rx_aligner_run_on_group_legal
+  env: remote
+  why: A Continuous pattern has no gap (4.5.1.1), so its groups follow each
+    other to the end.
+- assume: assume_mainband_rx_aligner_no_test_opens_in_active
+  by: [assert_mainband_rx_domain_no_reader_window_opens_in_active]
+- assume: assume_mainband_rx_aligner_clean_after_noisy_test
+  env: remote
+  why: Behind a test with wrong UI of Valid the words are right again. Every
+    state trains anew, and what comes from then on is judged as before.
+- assume: assume_mainband_rx_aligner_trained_before_active
+  env: remote
+  why: LINKSPEED's pattern is the last one before Active (4.5.3.4), and far
+    longer than the 32 UI in a row that clear a word of the test before.
+- assume: assume_aligner_bursts_tracked_lane_fixed
+  env: tool
+  why: The Lane that is watched, fixed per run.
+- assume: assume_aligner_bursts_first_start_known
+  env: remote
+  why: A wrong UI in the places the contract lists makes another frame of the
+    first one, which no Receiver can tell from Valid.
+- assume: assume_aligner_bursts_opened
+  by: [assert_aligner_bursts_opened]
+- assume: assume_aligner_bursts_not_active
+  by: [assert_aligner_bursts_not_active]
+- assume: assume_aligner_bursts_request_held
+  by: [assert_aligner_bursts_request_held, assert_mainband_rx_training_framed]
+- assume: assume_aligner_bursts_burst_count_legal
+  by: [assert_aligner_bursts_burst_count_legal]
+- assume: assume_aligner_bursts_one_group
+  by: [assert_aligner_bursts_one_group]
+- assume: assume_aligner_bursts_idle_count_known
+  by: [assert_aligner_bursts_idle_count_known, assert_mainband_rx_training_framed]
+- assume: [assume_aligner_bursts_running, assume_first_start_not_running]
+  by: [assert_aligner_bursts_running, assert_mainband_rx_training_framed]
+- assume: assume_aligner_bursts_ending
+  by: [assert_aligner_bursts_ending, assert_mainband_rx_training_framed]
+- assume: assume_aligner_bursts_one_comes
+  by: [assert_aligner_bursts_one_comes, assert_mainband_rx_training_framed]
+- assume: assume_aligner_bursts_two_left
+  by: [assert_aligner_bursts_two_left, assert_mainband_rx_training_framed]
+- assume: assume_burst_remote_gap_length
+  env: remote
+  why: The Idle Count follows a burst (4.5.1.1). A gated clock leaves 16 UI of it
+    and stops for a multiple of 8 UI (4.1.3). A PHY can fill up its last word.
+- assume: assume_burst_remote_burst_and_idle_fill_word
+  env: software
+  why: A burst and its idle fill the burst's last word, a limit of this design on
+    Burst Count and Idle Count.
+- assume: assume_burst_remote_gated_idle_starts_new_word
+  env: phy
+  why: The word with a burst's last UI is handed over before the
+    clock stops.
+- assume: assume_burst_remote_valid_follows_bursts
+  env: remote
+  why: Valid is framed in the bursts and low in the idle (4.5.1.1), but for the
+    UI that are named wrong.
+- assume: assume_burst_remote_no_wrong_ui_without_word
+  env: tool
+  why: The UI that are named wrong are looked at in a test's words only.
+- assume: [assume_burst_remote_earlier_pattern_framed, assume_burst_remote_postamble_before_first_burst]
+  env: remote
+  why: What a PHY still holds of the pattern before is whole frames, and 16 UI of
+    postamble follow it (4.1.3).
+- assume: [assume_burst_remote_one_wrong_ui_per_group, assume_burst_remote_one_wrong_ui_near_first_burst, assume_burst_remote_no_adjacent_wrong_ui_before_first_burst]
+  env: remote
+  why: More wrong UI than these make a frame of idle or idle of a frame, which no
+    Receiver can tell from Valid. The contract lists them, and tests beyond them
+    are judged by the rules for any wrong UI.
+- assume: assume_burst_remote_groups_aligned_to_first_burst
+  env: remote
+  why: The remote keeps one 8-UI grid from the words ahead of its first burst on.
+- assume: assume_burst_remote_wrong_ui_only_in_bursts
+  env: tool
+  why: The rules for any wrong UI look at those within a burst.
+- assume: [assume_rx_test_mode_follows_open, assume_rx_test_one_mode_at_a_time]
+  by: [assert_rx_test_mode_follows_open, assert_rx_test_one_mode_at_a_time]
+- assume: assume_mainband_rx_training_fixed
+  env: tool
+  why: The Lane is symbolic, fixed per run.
+- assume: assume_mainband_rx_training_phase
+  env: tool
+  why: The phase of the pattern in a consecutive test is symbolic, and any but
+    fixed in each test.
+- assume: assume_burst_errors_phase
+  by: [assert_d2c_idle_txptr, assert_d2c_idle_txewr, assert_d2c_idle_rxpt,
+    assert_d2c_idle_rxew]
+- assume: assume_burst_errors_data
+  env: remote
+  why: The Lane ID starts with each burst (4.5.1.1). The Lane that is watched is
+    a good one, and in an idle it holds anything.
+- assume: assume_burst_errors_old_ends
+  env: [remote, phy]
+  why: The pattern before was over when the test opened, so what still comes of
+    it are the words that the PHY kept, RX_WORDS_IN_PHY at most.
+- assume: assume_burst_errors_all_sent
+  env: [remote, phy]
+  why: The remote sends the full count and asks for the results then (4.5.1.1 to
+    4.5.1.4). The PHY keeps RX_WORDS_IN_PHY words of it at most.
+- assume: assume_mainband_rx_training_no_active
+  by: [assert_link_training_no_reader_window_after_mbtrain]
+  why: A window left open by a parked clock has had its verdict taken before
+    Active, so nothing reads it any more.
+- assume: assume_mainband_rx_training_no_start_late
+  by: [assert_link_training_rx_lane_map_moves_while_gated, assert_rdi_rx_gate_closed_before_active_exit, assert_mainband_rx_gate_shut_after_copy_follows]
+  why: As assume_mainband_rx_domain_reader_start_on_shut_gate, on separate clocks alone.
+- assume: assume_mainband_rx_training_gate_keeps_shut
+  by: [assert_mainband_rx_gate_shut_after_copy_follows]
+  why: As assume_mainband_rx_domain_gate_stays_shut, on separate clocks alone.
+- assume: assume_mainband_rx_training_lanes_held
+  by: [assert_link_training_reader_lane_settings_held]
+- assume: assume_mainband_rx_descrambler_groups_within_word
+  by: [assert_pattern_reader_lfsr_steps_by_sent_ui]
+- assume: [assume_mainband_rx_controller_lane_map_legal, assume_mainband_rx_controller_lane_map_stable]
+  by: [assert_mainband_rx_domain_controller_lane_map_legal, assert_mainband_rx_domain_controller_lane_map_held]
+- assume: assume_mainband_rx_controller_tracked_byte_index_fixed
+  env: tool
+  why: Symbolic byte, fixed per run.
+- assume: assume_mainband_rx_controller_no_error_in_history_clear
+  by: [assert_mainband_rx_domain_no_word_while_history_clears]
+- assume: assume_mainband_tx_controller_lane_map_legal
+  by: [assert_link_training_up_link_lane_codes_legal]
+- assume: assume_mainband_tx_controller_tracked_byte_index_fixed
+  env: tool
+  why: Symbolic byte, fixed per run.
+- assume: assume_mainband_tx_controller_lanes_ready_eventually
+  env: phy
+- assume: assume_mainband_tx_trdy_serializer_ready_fair
+  env: phy
+- assume: assume_mainband_tx_domain_byte_index_fixed
+  env: tool
+  why: The tracked byte is a symbolic constant.
+- assume: [assume_pattern_writer_cross_clk_keeps_rising, assume_pattern_writer_cross_clk_keeps_falling]
+  env: phy
+- assume: [assume_pattern_writer_cross_tx_clk_keeps_rising, assume_pattern_writer_cross_tx_clk_keeps_falling]
+  env: phy
+  why: txDivClk may park, and runs again before a pattern is asked for. Only
+    the host getting ready again rests on it.
+- assume: assume_clock_waveform_burst_dropped_only_outside_active
+  by: [assert_logical_phy_pattern_stop_only_with_drivers_off, assert_link_training_only_legal_state_arcs]
+  why: A burst is dropped only in RESET. ACTIVE is reached from there only by
+    way of MBTRAIN, whose tests send patterns, so a word goes out before it.
+- assume: assume_logical_phy_writer_stopped_follows_stop
+  by: [assert_pattern_writer_cross_stopped_rises_in_stop, assert_pattern_writer_cross_stopped_falls_after_stop]
+- assume: assume_logical_phy_no_writer_req_in_reset
+  by: [assert_link_training_no_writer_request_in_reset]
+- assume: assume_logical_phy_reset_exit_after_pattern_stop
+  by: [assert_link_training_reset_waits_for_pattern_stop]
+- assume: assume_pattern_writer_cross_words_in_phy_stable
+  env: software
+  why: PHY_WORDS is written before training only.
+- assume: assume_pattern_writer_cross_no_req_in_reset
+  by: [assert_link_training_no_writer_request_in_reset]
+- assume: assume_logical_phy_uncalibrated_free_state_in_mbtrain
+  by: [assert_link_training_free_clock_states_contiguous]
+- assume: assume_logical_phy_uncalibrated_training_ends_in_error
+  by: [assert_link_training_given_up_leads_to_train_error]
+- assume: assume_logical_phy_reset_not_from_free_clock
+  by: [assert_link_training_reset_not_from_free_clock_state]
+- assume: assume_link_training_rx_clock_moves_only_on_request
+  env: phy
+  why: The PHY moves its receive clock to ours only while rxClkFromTxQReq asks
+    for it, and rxClkFromTxQAck shows which clock it is on.
+- assume: assume_link_training_rate_ack_follows_req
+  env: phy
+  why: The PHY answers each new rate once its lock no longer speaks for the old
+    one, in its own time, and drops the answer after the request.
+- assume: assume_link_training_local_settings_valid
+  by: [assert_adapter_regs_settings_valid]
+- assume: assume_link_training_repairclk_bypass_held
+  env: software
+  why: The bypass register is set before training. Nothing in the design
+    enforces it.
+- assume: assume_logical_phy_clock_mode_held_while_free
+  by: [assert_link_training_clock_mode_held_while_free]
+- assume: assume_logical_phy_quarter_rate_moves_outside_free
+  by: [assert_link_training_clock_ratio_stable_while_free]
+- assume: assume_logical_phy_quarter_rate_held_in_recal
+  by: [assert_link_training_clock_ratio_held_in_recal]
+- assume: assume_mainband_rx_domain_lane_map_legal
+  by: [assert_link_training_up_link_lane_codes_legal]
+- assume: assume_mainband_rx_domain_active_from_linkinit
+  by: [assert_logical_phy_rx_gate_opens_only_at_active_entry, assert_mainband_rx_gate_opens_next_edge]
+  why: The gate opens in the first cycle of ACTIVE or not at all.
+- assume: assume_mainband_rx_domain_lane_map_held_in_active
+  by: [assert_link_training_rx_lane_map_held_from_linkspeed, assert_mbtrain_linkspeed_leaves_after_test,
+    assert_mbtrain_linkspeed_to_linkinit_conditions, assert_pattern_reader_lane_pass_matches_model]
+  env: remote
+  why: The map last moves before MBTRAIN.LINKSPEED. The remote sends 4K UI of
+    LFSR there (4.5.3.4.12), which clock it across, and a test that saw no
+    words fails.
+- assume: assume_mainband_rx_domain_lane_map_changes_in_training
+  by: [assert_link_training_rx_lane_map_moves_while_gated, assert_rdi_rx_gate_closed_before_active_exit, assert_mainband_rx_gate_shut_after_copy_follows]
+  why: The map moves only once the receive gate is shut.
+- assume: assume_mainband_rx_domain_linkinit_outside_active
+  by: [assert_rdi_rx_gate_closed_before_active_exit, assert_mainband_rx_gate_shut_after_copy_follows]
+  why: LINKINIT comes out of training, which RDI enters on a shut gate.
+- assume: assume_mainband_rx_domain_no_reader_start_in_linkinit
+  by: [assert_link_training_no_reader_window_after_mbtrain]
+- assume: assume_mainband_rx_domain_no_reader_window_in_linkinit
+  by: [assert_link_training_no_reader_window_after_mbtrain, assert_pattern_reader_cross_reader_window_closes]
+  why: The build with one clock only. The LTSM takes the last verdict before it
+    leaves MBTRAIN, and the window closes within the one sideband message it
+    still waits for. With two clocks the window may stay open.
+- assume: assume_mainband_rx_domain_linkinit_reset_into_active
+  by: [assert_logical_phy_rx_gate_opens_only_at_active_entry, assert_mainband_rx_gate_opens_next_edge]
+  why: LINKINIT's reset ends in the clock the gate opens.
+- assume: assume_logical_phy_ltsm_active_after_rdi_active
+  by: [assert_link_training_active_only_from_linkinit]
+- assume: assume_logical_phy_rdi_active_before_ltsm_active
+  by: [assert_rdi_ctrl_rdi_active_before_ltsm_active]
+- assume: assume_mainband_rx_domain_reader_start_on_shut_gate
+  by: [assert_link_training_rx_lane_map_moves_while_gated, assert_rdi_rx_gate_closed_before_active_exit, assert_mainband_rx_gate_shut_after_copy_follows]
+  why: A reader window opens only once the receive gate is shut.
+- assume: assume_mainband_rx_domain_gate_stays_shut
+  by: [assert_mainband_rx_gate_shut_after_copy_follows]
+  why: The gate stays shut until it is wanted again, also as a parked clock
+    comes back.
+- assume: assume_mainband_rx_domain_remote_valid_low_in_linkinit
+  env: remote
+  why: In LINKINIT "Track, Data, and Valid Transmitters are held low"
+    (4.5.3.5), and the first flit follows our Active.
+- assume: assume_mainband_rx_aligner_phase_moves_in_idle
+  env: remote
+  why: The remote keeps one 8-UI grid from its last training burst on, and
+    takes a new one only across idle (4.1.2).
+- assume: assume_pattern_reader_lane_map_held_in_window
+  by: [assert_link_training_reader_lane_settings_held]
+- assume: assume_pattern_reader_lfsr_held_when_idle
+  by: [assert_mainband_rx_domain_lfsr_held_while_idle]
+- assume: assume_pattern_writer_lfsr_stable_without_step
+  by: [assert_mainband_tx_domain_lfsr_held_on_stall]
+- assume: assume_pattern_writer_ready_eventually
+  env: phy
+- assume: assume_pattern_reader_cross_lane_map_held_in_window
+  by: [assert_link_training_reader_lane_settings_held]
+- assume: [assume_pattern_reader_cross_clk_keeps_rising, assume_pattern_reader_cross_clk_keeps_falling]
+  env: phy
+- assume: assume_pattern_reader_cross_no_edge_while_parked
+  env: phy
+- assume: assume_pattern_reader_cross_running_clk_rate
+  env: phy
+- assume: assume_pattern_reader_cross_requests_spaced
+  by: [assert_link_training_reader_windows_spaced]
+  why: Between two windows our resp leaves and the remote's next req comes
+    in, whichever of the reader's five clients takes them. Each is a 64 UI
+    sideband message, 64 control clocks, so 128. RESET lasts far longer.
+- assume: assume_link_training_one_pending_test_req
+  env: remote
+  why: The remote sends an LFSR clear or MBINIT init req and waits for our
+    resp before its next step (4.5.1.1 to 4.5.1.4, 4.5.3.3).
+- assume: assume_pattern_reader_cross_no_restart_while_resp_awaited
+  by: [assert_mbinit_reader_armed_only_during_exchange, assert_d2c_txptr_reader_armed_during_clear,
+       assert_d2c_txewr_reader_armed_during_clear, assert_d2c_rxpt_reader_armed_during_clear,
+       assert_d2c_rxew_reader_armed_during_clear]
+  env: remote
+  why: We ask for a window only before our resp, and the remote's pattern
+    comes only after it, so its clock starts 64 control clocks or more after
+    the request. The two dies of the UVM testbench show that ours does the same.
+- assume: assume_pattern_reader_cross_req_long_after_restart
+  by: [assert_link_training_reader_windows_spaced]
+  env: remote
+  why: The remote's clock starts for a pattern, and its results req, our resp
+    and its next clear req come before our next request, 192 control clocks.
+    We ask for 128. The last 64 are our half, as we ask only once that clear
+    req is in. The others are the remote's. Step 3 of 4.5.1.2 (ch4 lines 1831 to
+    1842) sends the pattern for the selected number of cycles, so it is over
+    before the results req of step 5, in Burst mode too. Step 7 is only the first
+    to say that it stops. The 64 between the spec's 192 and our 128 are left to
+    the PHY, whose clock may be that much later than the message sent with it.
+- assume: [assume_pattern_reader_cross_no_request_at_switch, assume_pattern_reader_cross_switch_lasts_one_cycle]
+  by: [assert_link_training_no_reader_req_during_clock_move, assert_link_training_no_pending_req_at_clock_move,
+       assert_link_training_one_clock_move_per_reader_req, assert_link_training_rx_clock_req_after_ack_low,
+       assert_logical_phy_clock_move_flagged_before_req, assert_logical_phy_clock_move_flagged_until_ack]
+  env: phy
+  why: The PHY moves its clock only when asked, and the LTSM asks
+    with no request waiting. The clock's first edge after the PHY's answer
+    comes within MOVE_LATE control clocks, which the controller needs of the PHY.
+- assume: assume_pattern_reader_cross_no_restart_after_switch
+  env: remote
+  why: As assume_pattern_reader_cross_no_restart_while_resp_awaited. After our switch the remote starts its
+    clock only for a new pattern, which waits for a request of ours or comes
+    three messages later, one at serRatio 8. A later start stays allowed.
+- assume: assume_pattern_reader_cross_glitch_only_after_stir
+  env: phy
+  why: The verdict logic settles within one rxDivClk period, as timing closes
+    it, so only the first host sample after an edge that moved it is at risk.
+- assume: assume_pattern_reader_cross_rx_edges_per_cycle_bounded
+  env: phy
+  why: At most 11 rx_clk edges in a control clock at 8 UI a word, 6 at 16 and
+    4 at 32. That is 64 GT/s over the slowest control clock, 800 MHz, and a
+    PHY that hands over a burst's last word 16 UI after the one before.
+- assume: assume_pattern_reader_cross_running_edge_while_resp_awaited
+  env: remote
+  why: assume_pattern_reader_cross_no_restart_while_resp_awaited on rx_clk's own edges.
+- assume: assume_pattern_reader_cross_req_long_after_reset
+  env: remote
+  why: SBINIT and its messages come before the first request.
+- assume: assume_pattern_reader_cross_req_fields_held
+  by: [assert_link_training_reader_request_held]
+- assume: assume_pattern_reader_cross_done_only_in_window
+  by: [assert_link_training_reader_done_only_in_window, assert_pattern_reader_client_done_only_in_open_window]
+- assume: assume_pattern_reader_cross_verdict_moves_only_on_word
+  by: [assert_pattern_reader_results_held_without_word]
+- assume: [assume_scrambler_reset_parked_clock_has_no_edge, assume_scrambler_reset_min_tx_clock_rate, assume_scrambler_reset_tx_clock_runs_after_pulse,
+           assume_scrambler_reset_tx_clock_runs_before_pulse]
+  env: phy
+  why: txDivClk runs through MBTRAIN into LINKINIT and edges at least every
+    seven control clocks. 32 UI at 4 GT/s are 8 ns, 6.4 of them.
+
+# ---------------------------------------------------------------------------
+# Training sub-states
+# ---------------------------------------------------------------------------
+- assume: assume_mbinit_no_rx_before_start
+  env: remote
+  why: SBINIT ends only once its done messages have been sent and taken
+    (assert_sb_init_done_only_after_both_exchanges, assert_sb_init_one_done_resp_to_done_req), and at once then
+    (assert_sb_init_done_at_once_after_last_resp). The remote's next message comes 72 clocks or more
+    after its last one (assert_sideband_channel_min_ltsm_message_spacing), or 64 or more after ours
+    (assert_sideband_channel_response_window_lasts_long_enough).
+- assume: assume_mbinit_remote_answers_after_gap
+  env: remote
+  why: The remote's next req waits for our resp to its last one, and its resp
+    for our req, and either takes a sideband message to cross.
+- assume: assume_mbinit_writer_pending_means_sending
+  by: [assert_pattern_writer_cross_sending_while_pending, assert_pattern_writer_cross_sending_through_postamble, assert_pattern_writer_cross_sending_ends_after_phy,
+       assert_pattern_writer_cross_sending_low_once_phy_done, assert_link_training_pattern_sending_level_forwarded]
+- assume: assume_mbtrain_to_ltsm_training_half_lasts
+  by: [assert_mbtrain_to_ltsm_training_half_lasts]
+- assume: [assume_rdi_tx_hold_asserted_after_fatal_error, assume_rdi_tx_hold_held_until_active_exit, assume_rdi_tx_hold_low_at_active_entry]
+  by: [assert_rdi_tx_hold_asserted_after_fatal_error, assert_rdi_tx_hold_held_until_active_exit, assert_rdi_tx_hold_low_at_active_entry]
+- assume: assume_logical_phy_timeout_held_until_trainerror
+  by: [assert_link_training_timeout_flag_held]
+- assume: assume_mbinit_remote_sends_legal_messages
+  env: remote
+- assume: assume_mbinit_remote_degrade_style_constant
+  env: remote
+  why: A remote may narrow its Transmitter as it hears a degrade or only with
+    its next code, and may or may not count our new code as a change of width.
+    The words of 4.5.3.3.6 step 3 allow each. It is free, and stays one kind.
+- assume: [assume_mbinit_remote_test_start_req_while_listening, assume_mbinit_remote_test_done_after_start]
+  env: remote
+  why: The remote starts its test of step 2 once a round, first after the start
+    handshake and again only when a width of its own changed. A test that is
+    done was started.
+- assume: [assume_mbinit_width_loaded_at_start, assume_mbinit_no_width_reset_at_start]
+  by: [assert_link_training_target_width_loaded_before_mbinit]
+- assume: assume_mbtrain_remote_sends_legal_messages
+  env: remote
+- assume: [assume_phy_retrain_handshake_only_defined_encodings, assume_runtime_recal_requester_status_defined]
+  by: [assert_logical_phy_undefined_message_dropped]
+- assume: [assume_mbtrain_engine_results_as_proven, assume_mbtrain_engine_results_once_per_test]
+  by: [assert_d2c_host_results_only_during_test, assert_d2c_host_done_with_or_after_results]
+- assume: assume_mbtrain_phy_words_follow_request
+  by: [assert_mainband_tx_training_rx_clock_cal_clock_and_track, assert_logical_phy_clock_runs_flag_true,
+       assert_logical_phy_clock_idle_flag_true]
+  why: The clock and Track words change only when the trainer asks for it, and
+    logical_phy's flag follows the words that the PHY took.
+- assume: assume_mbtrain_sweep_step_after_result_taken
+  by: [assert_d2c_step_results_once_per_step, assert_trainer_tx_decision_only_when_pending, assert_trainer_rx_decision_only_when_pending,
+       assert_trainer_interface_decision_after_result]
+  why: Our Tx eye sweep and the remote's Rx eye sweep step on only at the
+    Trainer's Repeat (d2c_engines), and the Trainer decides a step only
+    once it took that step's result. The decisions go from the Trainer to
+    the engines and never pass MBTrainSM.
+- assume: assume_mbtrain_remote_results_only_in_test
+  by: [assert_d2c_host_results_only_during_test]
+  env: remote
+  why: The remote's step results come inside its Rx eye sweep, and it sends
+    the end req only after our decision on the last step, so the results
+    show only while we wait for that end req.
+- assume: assume_phy_retrain_handshake_enter_starts_retrain
+  by: [assert_link_training_only_legal_state_arcs]
+- assume: assume_phy_retrain_handshake_no_reentry_after_abort
+  by: [assert_link_training_sub_fsm_reset_only_in_reset]
+- assume: assume_phy_retrain_handshake_not_active_during_retrain
+  by: [assert_link_training_active_only_from_linkinit]
+- assume: assume_phy_retrain_handshake_test_status_held_in_retrain
+  by: [assert_link_training_retrain_encoding_held]
+- assume: [assume_runtime_recal_init_req_after_resp, assume_runtime_recal_done_req_after_resp, assume_runtime_recal_adjust_req_after_resp]
+  env: remote
+  why: The remote waits for an answer before it sends the same req again, and a
+    message takes 64 UI to cross. It starts and adjusts only once it has the
+    answers of the flow before (4.6 steps 1 to 7).
+- assume: assume_runtime_recal_active_has_sideband
+  by: [assert_link_training_packet_mode_in_active]
+- assume: [assume_link_training_recal_done_resp_needs_req, assume_link_training_recal_init_resp_needs_req]
+  env: remote
+  why: The remote answers a recalibration req only once it has it (4.6 steps
+    2 and 6).
+- assume: [assume_runtime_recal_requester_adjust_resp_only_when_due, assume_runtime_recal_requester_done_resp_only_when_due,
+           assume_runtime_recal_requester_init_resp_only_when_due]
+  env: remote
+  why: The remote answers only the reqs we sent, in order, and sends no
+    adjust resp after its done resp (4.6 steps 2 to 7). Its init resp may come
+    after ACTIVE has ended here.
+- assume: assume_runtime_recal_requester_no_resp_on_active_reentry
+  by: [assert_link_training_active_only_from_linkinit]
+  env: remote
+  why: ACTIVE comes back only through a retrain, long after any resp.
+- assume: [assume_sb_init_remote_done_req_after_out_of_reset, assume_sb_init_remote_done_resp_after_done_req]
+  env: remote
+  why: A sideband message takes 64 UI to cross.
+- assume: assume_sb_init_link_sends_only_queued_words
+  by: [assert_serializer_none_made_up, assert_serializer_low_between,
+    assert_logical_phy_tx_word_start_reported]
+  why: >
+    The serializer starts a word only for one it took, and those come through
+    LogicalPhy's queue of one and the skid buffer. The clock rests between two
+    words, so its rise is the start of one. UVM checks the rounds at the pins.
+- assume: assume_handshake_responder_clocks_ok_eventually
+  env: phy
+- assume: assume_d2c_responder_pattern_stable
+  by: [assert_link_training_responder_pattern_type_held]
+- assume: assume_d2c_responder_lane_mask_stable
+  by: [assert_link_training_rx_lane_mask_held]
+- assume: assume_d2c_txptr_lane_mask_stable
+  by: [assert_link_training_rx_lane_mask_held]
+  why: The same, for the responder as d2c_engines holds it.
+- assume: assume_d2c_txewr_lane_mask_stable
+  by: [assert_link_training_rx_lane_mask_held]
+  why: The same, for the remote's Tx eye sweep.
+- assume: assume_d2c_rxew_lane_mask_stable
+  by: [assert_link_training_rx_lane_mask_held]
+  why: The same, for our Rx eye sweep.
+- assume: assume_rdi_ctrl_adapter_outputs_reset
+  by: [assert_rdi_reset_lp_control]
+  why: The Adapter comes out of the same reset, asking for nothing. Its
+    lp_stallack goes through a synchronizer that resets to 0.
+- assume: assume_rdi_ctrl_sideband_tx_ready_eventually
+  env: remote
+  why: The sideband takes a message eventually while it is up. A remote that
+    never drains it is a dead Link, which the LTSM handles.
+- assume: assume_rdi_ctrl_sidebanddown_matches_ltsm
+  by: [assert_link_training_sideband_down_reported, assert_logical_phy_rdi_wires_match]
+- assume: assume_rdi_ctrl_no_traffic_in_sideband_down
+  by: [assert_logical_phy_no_rdi_message_when_sideband_down, assert_logical_phy_rx_message_offer]
+- assume: [assume_sideband_tx_count_counts_zero_after_reset, assume_sideband_tx_count_accepted_count_increments, assume_sideband_tx_count_sent_count_increments, assume_sideband_tx_count_pending_within_limit]
+  by: [assert_sideband_tx_count_counts_zero_after_reset, assert_sideband_tx_count_accepted_count_increments, assert_sideband_tx_count_sent_count_increments,
+       assert_sideband_tx_count_sent_only_if_pending, assert_sideband_tx_count_pending_within_limit, assert_logical_phy_tx_counts_same_for_both]
+  why: LogicalPhy counts the words that RDI and the LTSM read here.
+- assume: [assume_rdi_waits_tx_words_leave, assume_link_training_sideband_word_leaves]
+  by: [assert_logical_phy_tx_count_eventually_catches_up]
+- assume: [assume_runtime_recal_one_word_at_a_time, assume_runtime_recal_requester_one_word_at_a_time]
+  by: [assert_link_training_one_message_sender]
+  why: The LTSM's arbiter lets one of its senders through at a time.
+- assume: [assume_logical_phy_channel_sends_only_held_words, assume_logical_phy_channel_holds_at_most_three, assume_logical_phy_channel_empty_when_all_sent,
+           assume_logical_phy_channel_word_eventually_sent]
+  by: [assert_sideband_channel_tx_left_only_with_ltsm_word_pending, assert_sideband_channel_ltsm_word_accepted_only_with_room, assert_sideband_channel_all_sent_means_all_words_reported,
+       assert_sideband_channel_ltsm_word_eventually_reported]
+- assume: assume_logical_phy_channel_eventually_ready
+  by: [assert_sideband_channel_ltsm_word_eventually_accepted]
+  why: The channel's rule also ends with linkReset. That can't come while a word
+    is on offer (assume_sideband_channel_link_reset_only_when_idle), and the word stays on offer until it is
+    taken (assert_logical_phy_tx_message_path).
+- assume: assume_logical_phy_ltsm_sideband_down
+  by: [assert_link_training_sideband_down_reported]
+- assume: assume_logical_phy_ltsm_sideband_rx_mode
+  by: [assert_link_training_sideband_channel_control]
+- assume: assume_logical_phy_ltsm_in_reset_after_reset
+  by: [assert_link_training_reset_state_after_reset]
+- assume: assume_logical_phy_ltsm_legal_state_arcs
+  by: [assert_link_training_only_legal_state_arcs]
+- assume: assume_logical_phy_inband_pres_rise_after_training
+  by: [assert_rdi_ctrl_inband_pres_rises_only_trained]
+- assume: assume_logical_phy_inband_pres_prompt
+  by: [assert_rdi_ctrl_inband_pres_rises_promptly]
+- assume: assume_logical_phy_rate_code_fits_speedmode
+  by: [assert_link_training_rate_code_three_bits]
+- assume: assume_logical_phy_sideband_frozen_when_down
+  by: [assert_link_training_sideband_channel_control]
+- assume: assume_link_training_sideband_tx_accepts_eventually
+  by: [assert_logical_phy_ltsm_message_eventually_accepted]
+- assume: assume_rdi_ctrl_ltsm_starts_in_reset
+  by: [assert_link_training_reset_state_after_reset]
+- assume: assume_rdi_ctrl_ltsm_moves_in_order
+  by: [assert_link_training_only_legal_state_arcs]
+- assume: assume_rdi_ctrl_ltsm_active_after_rdi_active
+  by: [assert_link_training_active_only_from_linkinit]
+- assume: assume_rdi_ctrl_ltsm_legal
+  env: tool
+  why: ltsmState is a nine state enum, so codes 9 to 15 never occur.
+- assume: assume_rdi_ctrl_rdi_down_before_training
+  by: [assert_link_training_rdi_down_until_trained]
+- assume: assume_rdi_ctrl_trainerror_forces_linkerror
+  by: [assert_link_training_train_error_takes_rdi_down, assert_logical_phy_link_error_request_causes]
+- assume: assume_rdi_controller_lt_timeout_told
+  by: [assert_link_training_timeout_reports_link_error, assert_logical_phy_link_error_request_causes]
+- assume: assume_rdi_ctrl_phyinrecenter_while_training
+  by: [assert_logical_phy_phy_in_recenter]
+- assume: assume_rdi_ctrl_internal_reset_only_with_link_down
+  by: [assert_logical_phy_rdi_internal_reset_request]
+- assume: assume_mbtrain_trainer_action_phase_legal
+  by: [assert_trainer_action_clock_phase_legal]
+- assume: assume_trainer_job_clock_phase_legal
+  by: [assert_adapter_regs_job_clock_phase_legal]
+  why: The vendor register block maps any other value to Center.
+# ---------------------------------------------------------------------------
+# sideband_interface_node
+# ---------------------------------------------------------------------------
+- assume: assume_interface_node_tx_in_opcode_supported
+  by: [assert_sideband_channel_node_opcode_supported]
+  why: The switch passes on only packets the PHY and the remote build, each
+    a Table 7-1 kind with Management Transport and priority packets aside.
+- assume: assume_interface_node_tx_hold_rises_only_when_idle
+  by: [assert_rdi_ctrl_cfg_ready_held]
+  why: LogicalPhy ties txHold to the inverse of cfgClockReady and feeds
+    txPending into cfgSidebandActive, so the clocks stay up while pending.
+- assume: assume_interface_node_hold_ends
+  by: [assert_rdi_ctrl_cfg_ready_eventually]
+- assume: assume_interface_node_rx_out_accepted_while_link_open
+  by: [assert_sideband_channel_node_packet_eventually_accepted]
+- assume: assume_interface_node_no_flush_requested
+  by: [assert_sideband_channel_flush_inputs_tied_low]
+  why: LogPhySidebandChannel ties the RDI node's flushes low, so the PHY
+    drops nothing it carries. The sideband channel target proves the wiring.
+- assume: assume_interface_node_tracked_tag_stable
+  env: tool
+  why: The free tag the per tag rules follow holds still from reset.
+- assume: assume_interface_node_tracked_request_has_tracked_tag
+  env: tool
+  why: The request followed carries the free tag, so every tag is covered.
+- assume: assume_interface_node_rx_completion_has_request
+  by: [assert_remote_requests_answer_requested, assert_remote_requests_answer_status]
+  why: This is the PHY's end of the RDI, so our Adapter sends these. It answers
+    only what came up, and once, as it never sends a Stall. The Adapter's own
+    node gets the remote's answers with Stalls among them, and this target
+    doesn't cover that. d2d_adapter does.
+- assume: assume_interface_node_rx_tracking_starts_once
+  env: tool
+  why: The free choice of packet to follow holds still once made.
+- assume: assume_interface_node_tx_tracking_starts_once
+  env: tool
+  why: The same, for the packet followed from the switch to pl_cfg.
+- assume: assume_interface_node_trace_selection_stable
+  env: tool
+  why: A free bit per liveness condition picks the traces that meet it and
+    holds still. With the bits low nothing below constrains a trace.
+- assume: assume_interface_node_idle_start_held
+  env: tool
+  why: The free flags that mark when a quiet takes hold never fall.
+- assume: assume_interface_node_idle_start_occurs
+  env: tool
+  why: Each quiet takes hold at some point, which a quiet trace allows.
+- assume: assume_interface_node_rx_idle_after_start
+  env: tool
+  why: A trace picked as lp_cfg going quiet has no input after that point.
+- assume: assume_interface_node_rx_bad_parity_flag_matches_header
+  env: tool
+  why: A free input of the model says ahead whether a packet's control parity is
+    wrong, and this ties it to the packet's bits. Both kinds stay possible.
+- assume: assume_interface_node_rx_out_accepted_while_unreachable
+  by: [assert_sideband_channel_node_packet_eventually_dropped]
+  why: With the bound of assume_sideband_channel_tx_hold_bounded on the Adapter's clocks.
+- assume: assume_interface_node_rx_out_local_request_accepted
+  by: [assert_sideband_channel_node_packets_target_remote_die]
+  why: The node offers no request for this die at all, which is stronger.
+- assume: assume_interface_node_link_open_only_in_reach
+  env: tool
+  why: link_open is a free input that says when the switch promises to take a
+    packet. The channel's own is only up while the remote can be reached.
+- assume: assume_interface_node_link_closes_before_remote_unreachable
+  by: [assert_sideband_channel_link_blocked_before_unreachable]
+- assume: assume_interface_node_rx_completion_has_room
+  by: [assert_sideband_channel_completions_fit_into_rdi_node]
+  why: The same count at the same port. It holds for a remote that has four
+    requests open at most. A RESET leaves none of them in the channel, which
+    the channel shows itself.
+- assume: assume_interface_node_tx_idle_after_start
+  env: tool
+  why: The same, for the switch.
+- assume: assume_interface_node_ltsm_up_after_start
+  env: tool
+  why: A trace picked as the LTSM leaving RESET and SBINIT for good gives
+    no leave to answer as UR after that point.
+- assume: assume_interface_node_adapter_returns_credits
+  env: tool
+  why: A trace picked as the Adapter returning credits always comes back to
+    all credits home or another return.
+
+# ---------------------------------------------------------------------------
+# sideband_link_deserializer
+# ---------------------------------------------------------------------------
+- assume: [assume_sideband_clocks_clk_rate_matches_rx_clk, assume_sideband_clocks_rx_clk_rate_matches_clk, assume_sideband_clocks_min_slip_spacing,
+           assume_sideband_clocks_rx_clk_edges_per_cycle]
+  env: remote
+  why: Both ends run the sideband at 800 MHz, so the forwarded clock keeps
+    our rate at an unknown, slowly drifting phase.
+- assume: assume_link_deserializer_word_ends_after_64_ui
+  env: remote
+  why: A sideband message is 64 UI of strobe (4.1.5). The remote may stop short
+    of that, as it does on a timeout or where its 1 ms of pattern ends in
+    SBINIT, but never runs on past it.
+- assume: assume_link_deserializer_word_continues_unless_stopped
+  env: remote
+  why: In PACKET mode a message ends early only when the remote stops, as it
+    does when it loses power or its reset (4.1.5).
+- assume: assume_link_deserializer_min_gap_between_words
+  env: remote
+  why: The remote leaves at least 32 UI low between messages (4.1.5).
+- assume: assume_link_deserializer_data_low_without_strobe
+  env: remote
+  why: It holds the data Lane low through the gap (4.1.5).
+- assume: [assume_link_deserializer_raw_mode, assume_link_deserializer_raw_mode_at_capture]
+  by: [assert_link_training_raw_mode_begins_at_sideband_reset, assert_sideband_channel_link_blocks_reset_by_link_reset_only]
+  env: tool
+  why: It splits the run by mode. This target covers RAW mode, and
+    sideband_link_deserializer_packet begins in RAW mode, may stay there for
+    any time and then has PACKET mode. Only a reset leads back.
+- assume: assume_link_deserializer_no_flush_requested
+  by: [assert_sideband_channel_flush_inputs_tied_low]
+  why: Its last part is the flush of the link node. The receiver's own flush is
+    the constant 0 in the channel's Verilog, so no signal is left there.
+- assume: assume_link_deserializer_consumer_accepts_in_time
+  by: [assert_sideband_channel_bounded_raw_word_stall]
+  why: >
+    In RAW mode. In PACKET mode it holds as long as the neighbors keep to
+    their promises, which assert_sideband_channel_rx_queues_never_block_link proves once the channel with
+    32 credits is through.
+# Link around the TX domain, link_to_tx_domain_props
+- assume: assume_link_to_tx_domain_levels_follow_ltsm_state
+  by: [assert_logical_phy_tx_domain_controls, assert_logical_phy_tx_active_only_in_active]
+- assume: assume_link_to_tx_domain_inputs_low_in_reset
+  by: [assert_logical_phy_tx_domain_controls, assert_logical_phy_continuous_clock_mode]
+- assume: assume_link_to_tx_domain_ltsm_state_arcs
+  by: [assert_link_training_only_legal_state_arcs, assert_link_training_handover_code_is_linkspeed]
+- assume: assume_link_to_tx_domain_ltsm_states_last
+  by: [assert_link_training_drivers_off_outside_training, assert_link_training_state_levels_held_long_enough,
+       assert_rdi_ctrl_retrain_active_req_after_linkinit, assert_rdi_ctrl_reset_active_req_after_inband_pres,
+       assert_phy_retrain_handshake_done_only_after_both_resps]
+  env: remote
+  why: MBINIT and both halves of MBTRAIN last eight control clocks whatever the
+    remote does. LINKINIT and PHYRETRAIN end with a request of ours and the
+    remote's resp to it, a round trip of 160 ns at 800 MT/s. Eight words take
+    64 ns at 4 GT/s, the slowest rate. A training that is given up leaves at
+    once, for a state with the drivers off.
+- assume: assume_link_to_tx_domain_words_sent_in_each_state
+  env: phy
+  why: The PHY takes a word on every txDivClk edge, and a state lasts at least
+    eight of them.
+- assume: assume_link_to_tx_domain_serializer_ready_eventually
+  env: phy
+- assume: assume_link_to_tx_domain_rdi_leaves_active_before_retrain
+  by: [assert_link_training_phyretrain_entry_conditions]
+- assume: assume_link_to_tx_domain_drain_outside_active
+  by: [assert_rdi_ctrl_drain_only_in_linkerror_stall]
+- assume: assume_link_to_tx_domain_toggles_low_in_reset
+  by: [assert_pattern_writer_cross_toggles_low_after_reset]
+- assume: assume_link_to_tx_domain_arm_only_when_writer_idle
+  by: [assert_pattern_writer_cross_arm_only_when_idle]
+- assume: assume_link_to_tx_domain_ack_follows_complete
+  by: [assert_pattern_writer_cross_ack_only_for_new_complete]
+- assume: assume_link_to_tx_domain_pattern_settings_stable
+  by: [assert_pattern_writer_cross_mode_stable_between_arms]
+- assume: assume_link_to_tx_domain_stop_rises_after_last_answer
+  by: [assert_pattern_writer_cross_stop_rises_after_stopped_low]
+- assume: assume_link_to_tx_domain_stop_held_until_answered
+  by: [assert_pattern_writer_cross_stop_falls_after_stopped]
+- assume: assume_link_to_tx_domain_stop_only_with_drivers_off
+  by: [assert_logical_phy_pattern_stop_only_with_drivers_off]
+- assume: assume_link_to_tx_domain_no_burst_outside_training
+  by: [assert_link_training_no_writer_burst_after_mbtrain, assert_link_training_no_writer_run_open_in_retrain,
+       assert_link_training_burst_ends_before_state_change, assert_pattern_writer_cross_nothing_left_when_ready]
+- assume: assume_link_to_tx_domain_valid_sent_before_late_training
+  by: [assert_link_training_pattern_sent_before_mbtrain]
+- assume: assume_link_to_tx_domain_clock_repair_before_valid_patterns
+  by: [assert_link_training_clock_repair_before_valid_pattern]
+- assume: assume_link_to_tx_domain_cal_clock_and_track_together
+  by: [assert_link_training_cal_clock_and_track_together]
+- assume: assume_link_to_tx_domain_cal_only_in_training
+  by: [assert_link_training_rx_cal_clock_only_in_mbtrain]
+- assume: assume_link_to_tx_domain_cal_changes_spaced
+  env: remote
+  why: The remote sends its done req only after our start resp, which leaves
+    after the clock has started, so the two are a round trip apart.
+- assume: assume_link_to_tx_domain_abandoned_training_ends
+  by: [assert_logical_phy_free_clock_starts_with_cal_clock, assert_logical_phy_free_clock_stops_after_state,
+       assert_link_training_free_clock_states_contiguous, assert_link_training_no_burst_across_clock_mode_change,
+       assert_link_training_given_up_leads_to_train_error]
+  env: phy
+  why: Only training that was given up moves the clock mode with no
+    calibration, and it stays in MBTRAIN until TRAINERROR. The rest are lengths
+    that real training always meets, 160 ns for the remote's done req after our
+    start resp and for TXSELFCAL's exchange, against 56 and 64 ns.
+- assume: assume_link_to_tx_domain_clock_mode_stable_in_linkinit
+  by: [assert_logical_phy_free_clock_stops_after_state, assert_logical_phy_free_clock_starts_with_cal_clock]
+- assume: assume_link_to_tx_domain_clock_mode_ends_in_retrain
+  by: [assert_logical_phy_continuous_clock_mode]
+- assume: assume_link_to_tx_domain_rate_changes_only_when_idle
+  by: [assert_link_training_quarter_change_while_writer_idle, assert_logical_phy_no_rate_change_while_free_running]
+  env: phy
+  why: The rate moves in SPEEDIDLE, after the last burst and at least two more
+    sideband round trips. Those take 320 ns at 800 MT/s and software's longest
+    postamble 248 ns at 4 GT/s.
+- assume: assume_link_to_tx_domain_rate_settled_before_state_change
+  env: remote
+  why: TXSELFCAL and its exchange come between SPEEDIDLE and RXCLKCAL.
+- assume: assume_link_to_tx_domain_lane_map_stable_while_link_up
+  by: [assert_link_training_training_results_held_on_up_link, assert_link_training_no_width_write_on_up_link]
+- assume: assume_link_to_tx_domain_lane_map_stable_in_retrain
+  by: [assert_link_training_lane_maps_held_in_retrain]
+- assume: assume_link_to_tx_domain_lane_map_code_defined
+  by: [assert_link_training_up_link_lane_codes_legal, assert_logical_phy_tx_domain_controls, assert_link_training_no_width_write_on_up_link]
+- assume: assume_link_to_tx_domain_scrambler_reset_before_linkinit
+  by: [assert_link_training_scrambler_reset_on_linkinit_entry, assert_link_training_no_writer_burst_after_mbtrain, assert_scrambler_reset_delivered_in_time]
+- assume: assume_link_to_tx_domain_scrambler_reset_before_active
+  by: [assert_link_training_scrambler_reset_on_linkinit_entry, assert_scrambler_reset_delivered_in_time]
+  env: remote
+  why: RDI's exchange with the remote comes between LINKINIT and ACTIVE, far
+    longer than the reset takes to cross.
+- assume: assume_link_to_tx_domain_drivers_off_until_settled
+  by: [assert_pattern_writer_cross_idle_once_stop_done, assert_logical_phy_pattern_stop_only_with_drivers_off, assert_link_training_reset_waits_for_pattern_stop]
+  why: RESET lasts 4 ms and until the writer has been stopped, so all the
+    levels have crossed long before MBINIT.
+- assume: assume_link_to_tx_domain_arm_after_levels_settled
+  env: remote
+  why: Every state opens with an exchange before its first pattern, and no
+    test runs in RXCLKCAL.
+- assume: assume_mainband_tx_domain_gate_moves_after_copy
+  by: [assert_rdi_trdy_gate_gate_waits_for_echo]
+- assume: assume_mainband_tx_domain_active_follows_rdi
+  by: [assert_logical_phy_tx_active_only_in_active]
+- assume: assume_mainband_tx_domain_rdi_active_before_ltsm
+  by: [assert_rdi_ctrl_rdi_active_only_before_ltsm_active]
+- assume: assume_mainband_tx_domain_active_falls_once
+  by: [assert_logical_phy_tx_active_falls_once]
+- assume: assume_mainband_tx_domain_rdi_exit_with_gate_shut
+  by: [assert_rdi_trdy_gate_gate_closed_before_state_exit, assert_rdi_trdy_gate_gate_opens_only_in_allowed_state]
+- assume: assume_mainband_tx_domain_gate_opens_in_active_or_drain
+  by: [assert_rdi_ctrl_gate_opens_only_active_or_drain]
+- assume: assume_mainband_tx_domain_drain_starts_gate_shut
+  by: [assert_rdi_ctrl_drain_starts_on_shut_gate]
+- assume: assume_mainband_tx_domain_drain_apart_from_active
+  by: [assert_rdi_ctrl_drain_apart_from_active]
+
+# ---------------------------------------------------------------------------
+# d2d_adapter_regs
+# ---------------------------------------------------------------------------
+- assume: assume_adapter_regs_chip_reset_at_start
+  env: tool
+  why: The proof starts with the chip in reset, as power up does.
+- assume: assume_adapter_regs_clock_before_reset_release
+  env: chip
+  why: The register block resets on a clock edge. The chip releases the
+    controller's reset through a synchronizer of this clock, so it has run
+    by then.
+- assume: [assume_mailbox_bus_opcode_supported, assume_mailbox_bus_address_aligned]
+  env: chip
+  why: The register node takes aligned gets and puts of up to four bytes, and
+    the chip's bus sends a node only what it says it takes.
+- assume: assume_adapter_regs_ltsm_arc_legal
+  by: [assert_link_training_reset_state_after_reset, assert_link_training_only_legal_state_arcs, assert_link_training_never_l1_l2]
+- assume: assume_adapter_regs_rdi_down_before_training
+  by: [assert_link_training_rdi_down_until_trained]
+- assume: assume_adapter_regs_rdi_active_before_phy
+  by: [assert_link_training_active_only_from_linkinit]
+- assume: assume_adapter_regs_link_down_restarts_from_reset
+  by: [assert_link_training_up_link_lost_needs_reset]
+- assume: assume_adapter_regs_layers_in_reset
+  by: [assert_controller_reset_ltsm_in_reset, assert_controller_reset_rdi_in_reset, assert_controller_reset_fdi_in_reset,
+       assert_controller_reset_layers_in_reset_one_cycle_after, assert_link_training_reset_state_after_reset, assert_rdi_state_reset_state_after_reset,
+       assert_protocol_layer_link_state_visible]
+  env: chip
+  why: >
+    A reset software asks for reaches all three, as LogicalPhy, D2DAdapter,
+    ProtocolLayer and UcieRegBridge have one reset at the top. So the LTSM is in
+    RESET and both interfaces in Reset. The Protocol Layer shows FDI's state,
+    which the Adapter starts in Reset. controller_reset proves it on the whole
+    controller, for the reset and the first clock after it.
+- assume: assume_adapter_regs_fdi_active_after_rdi
+  by: [assert_d2d_adapter_active_over_rdi_active]
+- assume: assume_adapter_regs_fdi_down_before_new_link
+  by: [assert_d2d_adapter_down_before_new_link, assert_d2d_adapter_no_request_while_up]
+  why: RDI goes to Active only on a request, and the Adapter makes none for a
+    new Link while FDI is up. With a PHY that goes there unasked the first rule
+    says it by itself.
+- assume: assume_adapter_regs_fdi_reset_follows_rdi
+  by: [assert_adapter_state_linkreset_done, assert_adapter_state_disabled_done,
+       assert_adapter_state_linkerror_after_rdi]
+- assume: assume_adapter_regs_width_and_speed_stable_in_active
+  by: [assert_link_training_rate_width_held_while_rdi_active]
+- assume: [assume_adapter_regs_width_request_rises_in_retrain, assume_adapter_regs_width_request_stable_in_linkup,
+           assume_adapter_regs_no_width_request_in_sbinit]
+  by: [assert_link_training_width_source_reported, assert_link_training_width_source_held, assert_link_training_widths_full_after_start,
+       assert_link_training_no_width_write_on_up_link, assert_link_training_full_width_at_training_start, assert_logical_phy_requested_width_flag,
+       assert_controller_reset_no_width_request_or_pause]
+  why: The flag rises only with a width that is written in PHYRETRAIN or
+    MBTRAIN, it holds between two writes, there are none in LINKINIT and ACTIVE,
+    and SBINIT clears it. logical_phy passes it on as it is.
+- assume: assume_link_training_rdi_active_only_retrained
+  by: [assert_rdi_ctrl_retrain_to_active_only_trained]
+- assume: assume_link_training_rdi_down_left_after_link_gone
+  by: [assert_rdi_ctrl_link_gone_before_down_exit]
+- assume: assume_logical_phy_rdi_active_after_linkinit
+  by: [assert_rdi_ctrl_reset_to_active_only_trained]
+- assume: assume_logical_phy_inband_pres_drops
+  by: [assert_rdi_ctrl_inband_pres_drops_on_link_down]
+- assume: assume_logical_phy_reset_residency
+  by: [assert_link_training_min_reset_time]
+- assume: assume_logical_phy_reset_min_time
+  env: software
+  why: RESET_TIMING stays at 4 ms, and 1024 clocks are the least
+    the sideband needs.
+- assume: assume_rdi_phy_error_reports_only_with_clocks_on
+  by: [assert_logical_phy_no_cerror_or_nferror]
+  why: Our PHY never raises pl_cerror or pl_nferror, so no report waits for the
+    clock handshake.
+- assume: assume_sb_init_idle_only_when_all_sent
+  by: [assert_logical_phy_tx_idle_waits_for_channel, assert_logical_phy_tx_idle_only_with_channel_idle]
+- assume: assume_mainband_tx_training_active_follows_rdi
+  by: [assert_logical_phy_tx_domain_controls]
+  why: The transmit domain's Active is the last clock's LTSM in ACTIVE with RDI
+    in Active, so RDI was there a clock before.
+- assume: assume_mainband_tx_training_drivers_rise_in_training
+  by: [assert_link_training_drivers_off_outside_training,
+       assert_logical_phy_tx_lane_enables_match]
+  why: The enables rise as a training ends at the latest. A training too short
+    for the transmit domain to see follows a RESET of 4 ms, as in
+    assume_link_to_tx_domain_drivers_off_until_settled.
+- assume: assume_mainband_tx_training_lane_map_held_in_burst
+  by: [assert_link_training_lane_map_held_during_writer_run,
+       assert_link_training_drivers_off_outside_training,
+       assert_logical_phy_tx_lane_enables_match]
+- assume: assume_mainband_tx_training_lane_map_held_after_link_init
+  by: [assert_link_training_no_width_write_on_up_link,
+       assert_link_training_lane_map_held_after_link_init,
+       assert_link_training_drivers_off_outside_training,
+       assert_logical_phy_tx_lane_enables_match]
+- assume: assume_mainband_tx_training_lane_map_held_after_retrain
+  by: [assert_link_training_lane_maps_held_in_retrain,
+       assert_link_training_lane_map_held_after_retrain,
+       assert_link_training_drivers_off_outside_training,
+       assert_logical_phy_tx_lane_enables_match]
+- assume: assume_mainband_tx_training_lane_map_moves_undriven
+  by: [assert_link_training_drivers_off_outside_training,
+       assert_logical_phy_tx_lane_enables_match]
+- assume: [assume_phy_message_packet_is_link_message, assume_phy_message_raw_word_is_pattern_or_message]
+  by: [assert_phy_message_packet_is_link_message, assert_phy_message_raw_word_is_pattern_or_message]
+  why: Every block that sends proves both for the modes it sends in, and
+    logical_phy proves them again where the words go into the sideband.
+- assume: assume_logical_phy_reset_after_messages_sent
+  by: [assert_link_training_packets_sent_before_reset]
+- assume: assume_logical_phy_all_sent_only_when_frozen_idle
+  by: [assert_sideband_channel_all_sent_only_when_frozen, assert_sideband_channel_all_sent_without_ltsm_word_offered]
+  why: The two parts at the same ports of logphy_sideband_channel, with no
+    precondition.
+
+# Assumes of rdi_controller's waits and of the Protocol Layer that are not the
+# same property proven as an assert on the other side. The form is that of the
+# list of assumes for the whole tree, so the entries can go in there as they
+# are.
+
+# ---------------------------------------------------------------------------
+# rdi_controller, new
+# ---------------------------------------------------------------------------
+- assume: assume_rdi_ctrl_ltsm_waits_for_down_move
+  by: [assert_link_training_reset_waits_for_rdi_move]
+  why: The LTSM starts no training while RDI still has to go down for a request
+    of the Link that is gone.
+- assume: assume_rdi_ctrl_no_linkinit_while_rdi_down
+  by: [assert_link_training_rdi_down_blocks_linkinit]
+  why: RDI in LinkReset, Disabled or LinkError takes the LTSM out of its
+    training. One may still end in the clock in which RDI goes there.
+- assume: [assume_rdi_ctrl_adapter_holds_pm_req, assume_rdi_state_req_power_state_req_held]
+  by: [assert_rdi_state_req_code_defined]
+  why: Our Adapter never asks RDI for L1 or L2, which assert_rdi_state_req_code_defined proves on
+    it with HAS_PM at 0. So assert_rdi_state_req_power_state_req_held has no case there. The rule is
+    the spec's for an Adapter that does ask (10.1.7), "Once requested, the
+    Adapter cannot change this request until it observes PM, Active.PMNAK,
+    Retrain, or LinkError state on pl_state_sts". Ours is assumed only while
+    RDI stays in Active, which asks less of the Adapter than that.
+- assume: assume_rdi_waits_timeout_set
+  env: software
+  why: HANDSHAKE_TIMING isn't 0, which would mean no timeout. The spec has 8 ms
+    and no way to turn it off.
+- assume: assume_rdi_waits_error_min
+  env: software
+  why: LINKERROR_TIMING is 16 clocks or more. It resets to 16 ms and has to stay
+    above 8 ms.
+- assume: assume_rdi_waits_reset_rests
+  by: [assert_link_training_min_reset_time]
+  env: software
+  why: The LTSM stays in RESET for RESET_TIMING, which software keeps at 4 ms.
+    1024 clocks are the least the sideband needs.
+- assume: [assume_rdi_ctrl_adapter_quiet_after_stall_ack, assume_rdi_waits_adapter_quiet_after_stall_ack]
+  by: [assert_d2d_adapter_stalled_quiet]
+- assume: assume_rdi_waits_adapter_cleans_in_linkerror
+  by: [assert_d2d_adapter_offer_ends_in_linkerror]
+- assume: [assume_rdi_waits_stalls_end, assume_rdi_waits_stalls_over]
+  env: remote
+  why: A Stall response starts the 8 ms again. A remote that sends them for ever
+    keeps our request open for ever, and no rule of the spec ends that.
+- assume: assume_rdi_waits_one_request
+  env: remote
+  why: The source of these messages must only have one outstanding request at a
+    time (7.1.3.1). LinkError is left out, so it may come at any time.
+- assume: assume_rdi_waits_asks_once
+  env: remote
+  why: The Active Entry handshake has one request of each side (10.1.6 steps 3
+    to 5), and it leads out of Reset or Retrain.
+- assume: assume_rdi_waits_retrain_in_active
+  env: remote
+  why: Its Retrain request comes out of its own Active (10.3.3.4). The task
+    early runs without this and shows what becomes of one that comes too soon.
+- assume: [assume_rdi_waits_trdy_gated, assume_rdi_waits_trdy_live]
+  by: [assert_tx_domain_to_rdi_trdy_only_with_open_gate, assert_tx_domain_to_rdi_gate_copy_follows_gate]
+- assume: assume_rdi_waits_state_ends
+  by: [assert_link_training_timeout_leads_to_train_error, assert_link_training_te_req_leaves, assert_link_training_te_timeout_leads_to_train_error]
+  env: software
+  why: Each of the five states asks for TRAINERROR when its time is up, and
+    that ends within its own 8 ms. Software sets neither to 0.
+- assume: [assume_rdi_waits_retrains_end, assume_rdi_waits_retrains_over]
+  env: remote
+  why: The remote or software may ask for one retrain after the other within a
+    training, and each is served. For ever, no wait of the Adapter's would end.
+- assume: assume_rdi_waits_no_pm
+  by: [assert_link_training_never_l1_l2]
+- assume: assume_rdi_waits_active_left
+  by: [assert_link_training_active_to_phyretrain, assert_link_training_rdi_down_ends_up_link, assert_link_training_te_req_leaves,
+       assert_link_training_te_timeout_leads_to_train_error]
+- assume: assume_rdi_waits_error_comes
+  by: [assert_link_training_link_error_stops_training, assert_link_training_link_error_in_reset,
+       assert_link_training_te_req_leaves, assert_link_training_te_timeout_leads_to_train_error]
+- assume: assume_rdi_waits_trainerror_ends
+  by: [assert_link_training_train_error_takes_rdi_down, assert_link_training_train_error_stops_accepting, assert_link_training_train_error_to_reset]
+- assume: assume_rdi_waits_reset_left
+  by: [assert_link_training_train_error_from_reset_has_cause]
+- assume: assume_rdi_waits_down_resets
+  by: [assert_link_training_rdi_down_ends_up_link, assert_link_training_timeout_leads_to_train_error, assert_link_training_te_req_leaves,
+       assert_link_training_te_timeout_leads_to_train_error, assert_link_training_train_error_to_reset]
+- assume: assume_rdi_waits_down_holds
+  by: [assert_link_training_reset_exit_only_with_rdi_up]
+- assume: assume_rdi_waits_reset_asked
+  by: [assert_logical_phy_rdi_internal_reset_request]
+- assume: assume_rdi_waits_error_in_reset
+  by: [assert_link_training_link_error_in_reset]
+- assume: assume_rdi_waits_error_stops
+  by: [assert_link_training_link_error_holds_state]
+- assume: [assume_rdi_waits_errors_end, assume_rdi_waits_errors_over]
+  env: remote
+  why: Errors on the sideband and LinkError requests of the remote may come in
+    LinkError, each of them holds it, and nothing bounds their number.
+- assume: assume_rdi_waits_trainerror_init
+  by: [assert_rdi_reset_values_pl_train_error]
+- assume: assume_rdi_waits_trainerror_cause
+  by: [assert_logical_phy_trainerror_only_on_fatal, assert_logical_phy_link_error_request_causes, assert_link_training_error_on_up_link_is_fatal,
+       assert_link_training_link_error_requested_until_entered]
+- assume: assume_rdi_waits_trainerror_held
+  by: [assert_logical_phy_trainerror_held_until_reset]
+
+# ---------------------------------------------------------------------------
+# protocol_layer and protocol_layer_sep
+# ---------------------------------------------------------------------------
+- assume: assume_protocol_layer_user_word_held
+  env: software
+  why: The user of the Protocol Layer keeps a word until it's taken, but for the
+    flush in a down state and the Reset after it. The contract asks for that.
+- assume: [assume_protocol_layer_any_packet_without_gap, assume_protocol_layer_any_packet_upper_data_zero]
+  by: [assert_fdi_config_completion_phases_without_gap, assert_fdi_config_completion_upper_data_zero]
+  env: phy
+  why: What the Adapter sends keeps to those two. Here any opcode may come, and
+    after a bad parity or a packet that is no completion nothing is assumed up
+    to the next gap.
+- assume: [assume_protocol_layer_tx_clk_goes_high_if_required, assume_protocol_layer_tx_clk_goes_low_if_required]
+  env: phy
+  why: The transmit clock comes back for a stall or a word that
+    waits, and once more after that.
+- assume: assume_protocol_layer_rx_clk_rate_bounded
+  env: tool
+  why: The receive clock has at most eight edges in one control clock. The
+    build needs 1.25, which is 32 GT/s with words of 32 UI and 800 MHz.
+- assume: [assume_protocol_layer_clk_goes_high, assume_protocol_layer_clk_goes_low]
+  env: phy
+  why: The control clock never stops.
+- assume: [assume_protocol_layer_starts_in_reset, assume_protocol_layer_clk_edge_in_reset]
+  env: tool
+  why: The run starts in a reset, and a reset has an edge of the control clock
+    before it ends.
+- assume: [assume_protocol_layer_control_inputs_synchronous, assume_protocol_layer_tx_inputs_synchronous]
+  env: tool
+  why: The inputs come from flops, so they move only with an edge of their
+    clock.
+- assume: assume_fdi_stall_no_offer_while_acked
+  by: [assert_fdi_stall_no_offer_while_acked]
+  why: '"When lp_stallack is asserted lp_valid and lp_irdy must both be
+    de-asserted" (10.3.2, rule 6), which names no clock. With separate clocks
+    both sides are judged at every edge of either one.'
+- assume: assume_fdi_stall_reset_waits_for_offer_end
+  by: [assert_fdi_stall_active_exit_during_handshake, assert_fdi_stall_reset_waits_for_offer_end]
+- assume: assume_fdi_state_no_power_state
+  by: [assert_fdi_state_no_power_state]
+  why: A rule of our own Adapter and not of the spec. Ours answers every PM
+    request with PMNAK, so FDI never shows L1 or L2. The Adapter of another
+    vendor may enter L1, and with one this Protocol Layer is not verified.
+
+# ---------------------------------------------------------------------------
+# FDI, where the two sides of a rule have different names. What is assumed is
+# never more than what the other side proves.
+# ---------------------------------------------------------------------------
+- assume: assume_fdi_clock_req_sideband_only_with_clocks_on_if_gated
+  by: [assert_fdi_clock_req_sideband_only_with_clocks_on]
+- assume: assume_fdi_wake_req_sideband_only_while_awake_if_gated
+  by: [assert_fdi_wake_req_sideband_only_while_awake, assert_fdi_config_no_req_without_register_port]
+- assume: assume_fdi_state_power_state_req_held
+  by: [assert_fdi_state_no_power_state_req]
+- assume: assume_fdi_transfer_irdy_falls_eventually_in_reset_state
+  by: [assert_fdi_transfer_no_irdy_in_reset_state]
+- assume: assume_req_ack_tied_req_held
+  by: [assert_req_ack_tied_req_never_drops]
+- assume: assume_fdi_config_gap_after_unknown_opcode
+  by: [assert_fdi_config_no_req_without_register_port]
+- assume: assume_fdi_config_tracked_tag_stable
+  env: tool
+  why: It picks one tag, any of the 32, and keeps it.
+- assume: assume_pause_register_resume_done_when_paused
+  by: [assert_link_training_training_pause_reported]
+  why: link_training_sm's assert_link_training_training_pause_reported says for its own outputs that
+    resumeTrainingDone is resumeTrainingPending and trainingPaused.
+- assume: assume_pause_register_no_pause_in_reset
+  by: [assert_link_training_no_pause_in_reset, assert_controller_reset_no_width_request_or_pause]
+  why: link_training_sm's assert_link_training_no_pause_in_reset says that it isn't paused in
+    RESET, and controller_reset says it for the reset of the controller.
+
+# d2d_adapter_regs, error registers
+- assume: assume_error_register_no_low_power_state
+  by: [assert_rdi_phy_no_power_state, assert_rdi_state_no_power_state, assert_fdi_state_no_power_state]
+  why: Every request for L1 or L2 is refused, so no state shows either.
+
+# ---------------------------------------------------------------------------
+# Mainband words, clocks and the tests
+# ---------------------------------------------------------------------------
+- assume: assume_lfsr_tx_groups_within_word
+  by: [assert_pattern_writer_lfsr_step_by_sent_ui]
+  why: The pattern writer steps it by what is sent of a word, and data steps it
+    by whole words.
+- assume: assume_logical_phy_lane_map_codes_fit_link
+  by: [assert_link_training_lane_codes_fit_link]
+- assume: assume_link_training_sideband_not_idle_after_send
+  by: [assert_logical_phy_tx_idle_waits_for_channel]
+- assume: assume_phy_retrain_handshake_ending_held
+  by: [assert_link_training_no_progress_after_error]
+  why: The end that is decided is a local error or RDI's way down. From then on
+    the LTSM only stays or goes to TRAINERROR.
+- assume: [assume_rdi_stall_active_exit_after_full_stall, assume_rdi_stall_active_exit_or_transfer_eventually]
+  env: phy
+  why: The note of 10.3.2 lets the PHY leave Active after the stall handshake
+    too, and one that stays takes words again. Our PHY moves inside it
+    (assert_rdi_stall_active_exit_during_handshake). The Adapter has to work with both.
+- assume: [assume_mainband_rx_training_seam, assume_mainband_rx_training_seam_fixed]
+  env: tool
+  why: One place of the raw words, any but fixed for a run, so each is covered.
+- assume: assume_link_deserializer_restarted_remote_silent_in_reset
+  env: remote
+  why: After a reset it stays in RESET for 4 ms at least (4.5.3.1) and sends
+    nothing. The rule asks for half of that.
+- assume: assume_link_deserializer_restarted_remote_sends_pattern
+  env: remote
+  why: After RESET comes SBINIT, and that begins with the 64 UI clock pattern
+    (4.5.3.2).
+- assume: assume_link_deserializer_late_data_is_not_pattern
+  env: remote
+  why: Data that is SBINIT's pattern bit for bit and comes after more than 2 ms
+    is taken for a remote that started over, a named limit. To wait
+    for the word behind it would let a remote that is reset twice write it.
+    After a shorter pause such data is allowed and has to arrive.
+- assume: assume_link_deserializer_recorded_word_matches_lane
+  env: tool
+  why: It only sets how the model's own flops start.
+- assume: assume_link_deserializer_mode_input_matches_model
+  by: [assert_link_training_packets_only_after_sbinit, assert_link_training_raw_mode_begins_at_sideband_reset]
+  why: The mode at the pins is the training logic's, one flop later.
+- assume: assume_link_deserializer_raw_mode_only_after_reset
+  by: [assert_link_training_raw_mode_begins_at_sideband_reset]
+- assume: assume_link_node_packet_mode_stays_on
+  by: [assert_link_training_raw_mode_begins_at_sideband_reset]
+- assume: assume_link_node_packet_mode_only_without_waiting_words
+  by: [assert_phy_message_last_raw_words_are_messages, assert_sideband_channel_serializer_mode_change_delayed_by_word]
+- assume: assume_link_node_opcode_supported
+  by: [assert_link_serializer_input_opcode_supported]
+
+# ---------------------------------------------------------------------------
+# logphy_sideband_channel, with 4 and with 32 credits, and _reserved
+# ---------------------------------------------------------------------------
+- assume: assume_sideband_channel_min_link_spacing
+  by: [assert_deserializer_output_min_packet_spacing]
+  env: remote
+  why: The same rule with MIN_SPACING at 80, in both modes. The remote needs 96
+    UI for each packet, and the crossing takes some off.
+- assume: assume_sideband_channel_packets_only_after_packet_mode
+  by: [assert_link_deserializer_packets_only_after_packet_mode]
+- assume: assume_sideband_channel_messages_target_remote_adapter
+  by: [assert_adapter_messages_source_and_destination_ids, assert_d2d_adapter_answer_ids]
+- assume: assume_sideband_channel_adapter_uses_its_own_source
+  by: [assert_adapter_messages_source_and_destination_ids, assert_d2d_adapter_answer_ids, assert_mailbox_request_addressed_to_remote_registers]
+  why: The srcid of the Physical Layer is reserved on RDI (Table 7-3), and our
+    Adapter gives every packet its own.
+- assume: assume_sideband_channel_no_reserved_packet_from_adapter
+  env: tool
+  why: It splits the runs. logphy_sideband_channel_reserved is the same target
+    without it and has the rules for packets with a reserved id.
+- assume: [assume_sideband_channel_loopback_tag_unique, assume_sideband_channel_local_tag_unique]
+  by: [assert_mailbox_request_tag_unique, assert_mailbox_request_addressed_to_remote_registers]
+  why: The mailbox is the only one in our Adapter that sends requests.
+- assume: assume_sideband_channel_no_management_request_to_remote
+  by: [assert_mailbox_request_only_legal_requests_sent]
+- assume: assume_sideband_channel_local_requests_pending_bounded
+  by: [assert_mailbox_request_one_at_a_time, assert_request_credits_open_requests_within_credits]
+  why: The spec allows four to the remote, and the mailbox has one at a time.
+- assume: [assume_sideband_channel_loopback_requests_bounded, assume_sideband_channel_loopback_requests_pause]
+  by: [assert_mailbox_request_addressed_to_remote_registers]
+  why: Our Adapter sends no request to its own Physical Layer.
+- assume: assume_sideband_channel_rdi_down_in_raw_mode
+  by: [assert_logical_phy_rdi_down_in_raw_mode]
+- assume: assume_sideband_channel_min_raw_mode_time
+  by: [assert_link_training_min_reset_time]
+  env: software
+  why: A RESET lasts "a minimum of 4 ms" (4.5.3.1), and the register for it
+    resets to that. Software must not set less than 1024 clocks.
+- assume: assume_sideband_channel_min_unreachable_time
+  by: [assert_link_training_min_reset_time]
+  env: software
+  why: The remote is out of reach for all of a RESET, so the rule for software
+    is the one of assume_sideband_channel_min_raw_mode_time.
+- assume: [assume_sideband_channel_adapter_completes_only_open_requests, assume_sideband_channel_adapter_sends_no_stall]
+  by: [assert_remote_requests_answer_requested, assert_remote_requests_answer_status]
+  why: Our Adapter answers what came up, once, and sends no Stall.
+- assume: assume_sideband_channel_adapter_completion_needs_request
+  by: [assert_remote_requests_answer_requested, assert_d2d_adapter_no_late_answer, assert_logical_phy_inv_quiet_count_follows_reset_time]
+  why: Our Adapter answers what came up, once. With one_request on, what it
+    owes 860 cycles after linkReset is taken as never answered. The Link and
+    its training are gone six cycles into a RESET and up to its end, and 64
+    cycles later the Adapter starts no completion any more, with a credit or
+    without. From the next training on it answers only what came up in it.
+  open: assert_d2d_adapter_no_late_answer is proven for one clock. Its proof on the
+    build with separate clocks is pending. Only assert_sideband_channel_request_eventually_sent leans
+    on the 860 cycles.
+- assume: assume_sideband_channel_adapter_eventually_returns_credits
+- assume: assume_last_credit_closed_sideband_eventually_ends
+  by: [assert_sideband_shut_reaches_raw_mode, assert_sideband_shut_open_in_link_error,
+       assert_logical_phy_link_error_request_causes, assert_rdi_ctrl_linkerror_eventually]
+  why: No single assert has its pins, it follows from these four.
+    link_training_sm shows that a sideband that is closed gets to RAW mode,
+    unless the LTSM asks RDI for LinkError or RDI is in LinkError
+    (assert_sideband_shut_reaches_raw_mode), and that it isn't closed in
+    LinkError (assert_sideband_shut_open_in_link_error). logical_phy shows that
+    the LTSM's request is one of RDI's
+    (assert_logical_phy_link_error_request_causes), and rdi_controller that
+    LinkError follows such a request (assert_rdi_ctrl_linkerror_eventually),
+    here as a new entry. The four are joined by the nets of logical_phy's
+    connectivity asserts for logPhySidebandChannel_link_ctrl_txMode,
+    logPhySidebandChannel_link_ctrl_freezeAcceptingPackets,
+    ltsm_rdi_plStateSts, rdi_plStateSts and rdiController_internalLinkError.
+- assume: assume_last_credit_no_local_request
+  by: [assert_mailbox_request_addressed_to_remote_registers]
+  why: No request of our own Adapter is for our own Physical Layer.
+  open: assert_adapter_inside_inv_credit_comes of d2d_adapter has no full proof yet. Only the
+    rules that something happens in the end lean on this.
+- assume: assume_sideband_channel_link_present_before_packet_mode
+  by: [assert_logical_phy_quiet_late_in_reset, assert_logical_phy_link_shown_before_packet_mode]
+- assume: [assume_reset_credits_returned_within_limit_without_link, assume_reset_credits_pending_within_limit]
+  by: [assert_reset_credits_returned_within_limit_without_link, assert_reset_credits_pending_within_limit, assert_rdi_ctrl_wake_ack_within_bound]
+  why: The Adapter's rule counts on a wake that is answered within three cycles,
+    and rdi_controller shows that.
+- assume: assume_sideband_channel_remote_leaves_credit_for_messages
+  env: tool
+  why: It is a case that rules name in their precondition. With the 32 credits
+    of the chip it asks for no more than assume_sideband_channel_remote_requests_pending_bounded.
+- assume: assume_sideband_channel_tx_hold_stays_low_while_active
+  by: [assert_rdi_ctrl_cfg_ready_held]
+- assume: assume_sideband_channel_tx_hold_bounded
+  by: [assert_rdi_ctrl_cfg_wait_bounded, assert_d2d_adapter_clk_ack_up, assert_d2d_adapter_clk_ack_down]
+  why: A transfer is held for six cycles at most if the Adapter follows each
+    level of the clock request within two, and the last two show that it does.
+    The eight here leave a margin.
+- assume: assume_sideband_channel_no_new_ltsm_word_when_frozen
+  by: [assert_logical_phy_tx_message_path]
+- assume: assume_sideband_channel_remote_unreachable_in_raw_mode
+  by: [assert_logical_phy_sideband_ur_until_up, assert_link_training_packets_only_after_sbinit]
+- assume: assume_sideband_channel_rx_mode_follows_tx_mode
+  by: [assert_logical_phy_sideband_rx_mode_registered, assert_link_training_sideband_channel_control]
+  why: The LTSM has one mode for both directions, and only the receiver's
+    leaves a flop.
+- assume: assume_sideband_channel_link_reset_only_when_idle
+  by: [assert_link_training_sideband_channel_control, assert_logical_phy_no_channel_input_in_reset]
+- assume: assume_sideband_channel_link_reset_after_all_packets_sent
+  by: [assert_link_training_packets_sent_before_reset]
+- assume: assume_sideband_channel_link_reset_lasts_one_cycle
+  by: [assert_link_training_sideband_reset_one_cycle]
+- assume: assume_sideband_channel_raw_mode_starts_with_link_reset
+  by: [assert_link_training_raw_mode_begins_at_sideband_reset]
+- assume: assume_sideband_channel_unreachable_only_after_all_sent
+  by: [assert_link_training_raw_mode_after_packets_drained]
+- assume: assume_sideband_channel_no_response_before_request_left
+  by: [assert_serializer_bit_in_turn]
+  env: remote
+  why: The remote can answer only what it has, and our message needs 64 UI to
+    get there.
+- assume: assume_sideband_channel_remote_pads_short_data_with_zeros
+  env: remote
+  why: The upper half of short data is 0 (7.1.2.1), and parity can't show it.
+- assume: [assume_sideband_channel_remote_completes_only_sent_requests, assume_sideband_channel_remote_completion_needs_request]
+  env: remote
+  why: Each access has a completion (7.1.1). Stalls before it (7.1.2.1) are
+    free in number and in time.
+- assume: assume_sideband_channel_remote_tag_unique
+  env: remote
+  why: The Tag "must be unique for all outstanding requests that require a
+    completion" (7.1.2.1).
+- assume: assume_sideband_channel_remote_requests_pending_bounded
+  env: remote
+  why: Each side has at most four open, as "the number of outstanding
+    transactions is limited to four at a time" (7.1.3.3). Rules that hold for
+    more have remote_floods on.
+- assume: assume_sideband_channel_remote_keeps_one_request_open
+  env: remote
+  why: Only for assert_sideband_channel_request_eventually_sent. A remote with the mailbox of the spec
+    has one request at a time.
+- assume: assume_sideband_channel_tracking_choices_stable
+  env: tool
+  why: The followed Tags and the switches are free, and never change.
+- assume: assume_traffic_pause_comes
+  env: tool
+  why: It is the condition of a rule that something goes out in the end, that
+    our own side pauses now and then. Only for assert_sideband_channel_request_eventually_sent and
+    assert_sideband_channel_completion_eventually_sent. No rule of the Adapter gives it alone,
+    since each message of the remote may bring an answer of ours. It takes a
+    remote that has one request open per kind and waits for the answer.
+
+# ---------------------------------------------------------------------------
+# logphy_sideband_channel_phy_turns, the queue in front of the channel
+# ---------------------------------------------------------------------------
+- assume: assume_pmnak_time_queue_drives_channel
+  by: [assert_logical_phy_tx_message_path, assert_logical_phy_no_ltsm_message_while_pmnak_pending, assert_rdi_ctrl_pm_open_sends_only_pmnak]
+  why: The channel's input is the one-entry queue, and while PMNAK is owed
+    neither the LTSM nor RDI puts another word into it.
+- assume: [assume_pmnak_time_queue_accepts_only_with_room, assume_pmnak_time_empty_queue_accepts_word]
+  by: [assert_logical_phy_tx_message_path, assert_logical_phy_pmnak_accepted_at_once, assert_logical_phy_earlier_offer_accepted,
+    assert_rdi_ctrl_pm_answer_offered_in_time, assert_rdi_ctrl_pm_answer_is_pmnak_after_floor]
+  why: A word goes in only with room, and at once then. RDI offers PMNAK in the
+    cycle in which its floor is up, not before and not after.
+- assume: [assume_pmnak_time_no_data_word_at_request, assume_pmnak_time_no_data_word_after_request]
+  by: [assert_link_training_no_data_packet_on_up_link, assert_phy_message_raw_word_is_pattern_or_message, assert_rdi_ctrl_remote_req_taken]
+  why: RDI's words never have data. The LTSM sends none with data in ACTIVE and
+    PHYRETRAIN, and the request comes in nowhere else. It leaves the remote
+    ahead of its messages for the Retrain, and RDI takes it at once unless an
+    earlier one is unanswered. There is none, as "the source of these messages
+    must only have one outstanding request at a time (i.e., one outstanding
+    message per Link Management Request MsgCode encoding)" (7.1.3.3, page 299),
+    and RDI counts its answer before that is on the wire. What the LTSM sent
+    before ACTIVE is out, as our answer for Active went behind it.
+
+# ---------------------------------------------------------------------------
+# phy_timer_regs and phy_timer_regs_chip
+# ---------------------------------------------------------------------------
+- assume: assume_vendor_reg_job_taken_only_when_offered
+  by: [assert_logical_phy_trainer_wires_match]
+  why: The training hardware takes a job only while one is on offer, and the
+    PHY passes both signals on as they are.
+
+# ---------------------------------------------------------------------------
+# adapter_timers
+# ---------------------------------------------------------------------------
+- assume: assume_adapter_timers_remote_one_req_at_a_time
+  env: remote
+  why: The source of these messages must only have one outstanding request at a
+    time (7.1.3.3), and {Rsp.PMNAK} is the answer to a request for L1 or L2. So
+    the next one can't be on its way before that answer has left.
+- assume: assume_sideband_bus_packet_phases_without_gap
+  owed: d2d_adapter
+  why: The Adapter sends the phases of a packet on lp_cfg back to back. It keeps
+    this and the four below with the channel's promises counted only up to the
+    clock before, so each side leans on what the other did earlier.
+- assume: assume_sideband_bus_opcode_supported
+  owed: d2d_adapter
+  why: The Adapter sends only Table 7-1 kinds the PHY takes.
+- assume: assume_sideband_bus_packet_has_credit
+  owed: d2d_adapter
+  why: The Adapter sends a credited packet only with a credit of ours.
+- assume: assume_sideband_bus_upper_data_zero
+  owed: d2d_adapter
+  why: The Adapter sends the unused half of a 32-bit data phase as 0.
+- assume: assume_sideband_bus_outputs_low_in_reset
+  owed: d2d_adapter
+  why: lp_cfg_vld is low as the Adapter leaves reset.
+- assume: [assume_count, assume_gray, assume_ready]
+  by: [assert_next_count, assert_next_gray, assert_next_ready]
+  env: tool
+  why: The write side's next values are cut so that one edge can be a torn one.
+    On every other edge they are what the design works out, which the three
+    asserts show without the cut.
+- assume: assume_torn_by_link_error
+  by: [assert_rdi_rx_gate_drop_on_link_error, assert_logical_phy_unrequested_rx_shutdown_reported, assert_receive_queue_pins_drop_matches]
+  why: A word can be torn only as the receive path shuts without a clock edge.
+    The controller has rxDrop up by then.
+- assume: assume_no_torn_edge_later
+  by: [assert_mainband_rx_gate_output_closed_on_rx_edges, assert_rdi_rx_gate_closed_before_active_exit, assert_receive_queue_pins_clear_in_linkerror]
+  why: rxClear follows RDI into LinkError, and RDI gets there only once the
+    receive path is shut. It opens again in the next training.
+- assume: assume_torn_edge_is_last
+  by: [assert_mainband_rx_gate_output_closed_on_rx_edges]
+- assume: assume_drop_with_clear
+  by: [assert_rdi_rx_gate_drop_on_link_error, assert_receive_queue_pins_drop_matches, assert_receive_queue_pins_clear_in_linkerror]
+  why: rxDrop is up in all of LinkError, and rxClear is that state one clock
+    later. RDI goes from LinkError to Reset, not to Active.
+- assume: assume_drop_until_clear
+  by: [assert_rdi_rx_gate_drop_held_while_active, assert_rdi_rx_gate_drop_ends_after_active, assert_receive_queue_pins_drop_matches]
+  why: Once it is up in Active the Link ends in LinkError, which clears the
+    queue.
+- assume: [assume_word_after_training, assume_drop_until_trained]
+  by: [assert_rdi_rx_gate_drop_ends_after_active]
+  env: chip
+  why: Both clocks run in training, for thousands of edges with the patterns
+    alone. The two sides of the queue need up to 16 each. RDI is Active only
+    after that, and no word comes before.
+- assume: assume_first_word
+  by: [assert_rdi_rx_gate_drop_ends_after_active, assert_logical_phy_rx_reopens_only_after_drop_cleared]
+  env: remote
+  why: rxDrop ends one clock after RDI is Active. The remote's first word comes
+    only after FDI is Active too, which takes a handshake over the sideband.
+
+- assume: assume_rdi_tx_data_held_until_accepted
+  by: [assert_rdi_tx_data_held_until_accepted, assert_adapter_mainband_data_held, assert_adapter_mainband_waits_on_fdi]
+  why: The Adapter keeps no word, so FDI's word is RDI's. The Protocol Layer
+    holds its data while FDI pl_trdy is low, which its own target proves under
+    the same name. The Adapter shows that RDI's data stands still while FDI's
+    does, and that a word that waits for RDI pl_trdy is one that still waits
+    on FDI.
+- assume: assume_rdi_tx_offer_held_until_accepted
+  by: [assert_rdi_tx_offer_held_until_accepted]
+  why: The Adapter's holds until RDI leaves Active. The training side of
+    MainbandTxDomain lets go by its own signal of the control clock, and that
+    this one is never later than RDI's state is for the PHY to show.
+    On FDI the Protocol Layer keeps its offer until Active ends. With separate
+    clocks it may withdraw one up to a round trip after that, even if FDI is in
+    Active again. That is what a Protocol Layer on its own clock needs and not a
+    sentence of the spec. The Adapter's proofs don't cover a Protocol Layer that
+    withdraws an offer later than that.
+- assume: assume_interface_node_tx_credit_return_not_excessive
+  by: [assert_config_port_no_excess]
+  why: The Adapter returns a credit only for a packet it took. Its rule is
+    stricter, as none may come in the clock in which the packet starts.
+- assume: assume_interface_node_rx_phases_without_gap
+  by: [assert_config_port_no_gap]
+  why: The Adapter sends the phases of a packet on lp_cfg back to back.
+- assume: assume_interface_node_rx_opcode_supported
+  by: [assert_d2d_adapter_sends_known]
+  why: Only requests, completions and messages start on lp_cfg. That is less
+    than the PHY takes.
+- assume: assume_interface_node_adapter_credit_available_when_used
+  by: [assert_config_port_credit_used_and_returned]
+  why: The Adapter starts a request or a message only with a credit left.
+
+# ---------------------------------------------------------------------------
+# d2d_adapter and d2d_adapter_sep
+# ---------------------------------------------------------------------------
+# What our PHY shows and the spec doesn't say
+- assume: assume_d2d_adapter_stale_requests_over
+  by: [assert_sideband_channel_no_request_delivered_at_reset_end, assert_rdi_phy_min_link_low_time]
+  why: Before each training come 40 clocks with pl_inband_pres and
+    pl_phyinrecenter low and no register request on pl_cfg. 4.5.3.1 has the PHY
+    stay in RESET for 4 ms on every entry. assert_sideband_channel_no_request_delivered_at_reset_end of the
+    sideband channel has the requests, with the same number, proven with 32
+    credits. assert_rdi_phy_min_link_low_time of rdi_controller has the two pins. Another
+    PHY has to give both too.
+    The time is a register, so software must leave it at 4 ms and never set
+    less than 1024 clocks (assume_logical_phy_reset_min_time). The sim setting of 20 clocks
+    is only for one die alone.
+    Without it FDI may go to LinkReset for a request of the training that failed
+    while the next one is under way, which 10.3.3.5 allows. Only
+    assert_adapter_state_no_linkreset_while_coming leans on it for that.
+- assume: assume_d2d_adapter_linkinit_ends
+  by: [assert_link_training_timeout_leads_to_train_error, assert_rdi_ctrl_inband_pres_drops_on_link_down]
+  why: LINKINIT ends after 8 ms like every state but RESET, Active, L1/L2 and
+    TRAINERROR (4.5). link_training_sm proves that, and rdi_controller that the
+    pin follows. Both are proven on the last build. The same passage starts
+    the time anew with every Stall. A Stall only answers a request, so this is
+    limited to the case in which no request for Active is up on lp_state_req.
+    The residency timeout has to be on. A register value of 0 switches it off,
+    which the spec doesn't have, so software must not set it.
+- assume: assume_d2d_adapter_rdi_reset_credits
+  by: [assert_sideband_channel_reset_returns_credits]
+  why: Every credit is back when RDI turns Active, once the Adapter was quiet
+    in RESET, which assert_d2d_adapter_quiet_without_link shows.
+- assume: assume_d2d_adapter_wake_bound
+  by: [assert_rdi_ctrl_wake_ack_within_bound]
+  env: phy
+  why: pl_wake_ack comes within 3 clocks, as our PHY never gates lclk. The spec
+    has no number, and the times of the PMNAK and of our answers lean on it.
+- assume: assume_d2d_adapter_phy_reset_lasts
+  env: phy
+  why: The PHY stays in RESET for 4 ms (4.5.3.1), which is far more than the 40
+    clocks that are assumed.
+- assume: assume_d2d_adapter_training_ends
+  env: phy
+  why: Every training state has a residency timeout of 8 ms (4.5), after which
+    the PHY is back in RESET. How a training ends stays open.
+
+# Remote die, by the spec's own words
+- assume: assume_d2d_adapter_remote_waits
+  env: remote
+  why: No word of a round comes before our Active response, for which the
+    remote's Adapter has to wait. An error without a word may come earlier.
+- assume: assume_d2d_adapter_remote_words_only_active
+  env: remote
+  why: The remote's own form of assert_d2d_adapter_words_only_active. With a
+    clock for each side that rule also allows an offer in LinkError if RDI came
+    there out of Active. It is left out here, as our PHY delivers no word in
+    LinkError (assume_rdi_phy_valid_only_in_active). With that promise both
+    forms are the same.
+- assume: assume_remote_messages_one_request
+  env: remote
+  why: The source of these messages has one open at a time for each MsgCode of a
+    Link Management Request (7.1.3.3), and all of {LinkMgmt.Adapter0.Req.*}
+    share one MsgCode.
+- assume: assume_remote_messages_one_parity
+  env: remote
+  why: 'The Adapter that sends {ParityFeature.Req} "must not request Retrain exit
+    to local RDI until a response for this request has been received" (3.9), and
+    RDI leaves Retrain for Active only when both sides ask. So a Link has one
+    open request at most, also across a Retrain. For Raw Format we send none
+    ourselves (assert_adapter_messages_message_code_known).'
+- assume: assume_remote_requests_tag_unique
+  env: remote
+  why: '"It must be unique for all outstanding requests that require a
+    completion" (7.1.2.1). It holds for the requests of one Link.'
+- assume: assume_request_credits_four_open
+  env: remote
+  why: The remote has four end to end credits for its register requests and what
+    we give back (7.1.3.3).
+- assume: assume_remote_messages_one_odd_kind_only
+  env: remote
+  why: One packet with an opcode of a feature that neither side has may come. A
+    second one adds nothing, and without a limit nothing else would have to
+    come.
+# Register block, which is another target
+- assume: [assume_remote_requests_regs_stay, assume_remote_requests_regs_take]
+  by: [assert_error_register_remote_request_accepted_in_time, assert_error_register_remote_request_answered_in_time]
+  why: The fairness of the rules that say an answer comes at all. The block
+    takes and answers each request within 8 clocks.
+- assume: assume_d2d_adapter_regs_reset
+  env: tool
+  why: The register block shares the reset of the domain, so its errors are 0 as
+    it ends.
+
+# One rule that says the Link gets to Active, if everybody wants it to. None of
+# these is part of any other rule, as they hold only from a point that the tool
+# chooses.
+- assume: assume_adapter_progress_settled_stays
+  env: tool
+  why: The point from which everybody plays along is chosen once.
+- assume: [assume_adapter_progress_rdi_active, assume_adapter_progress_no_error]
+  env: phy
+  why: RDI stays Active and nobody has an error or wants the Link down.
+- assume: [assume_adapter_progress_protocol_request, assume_adapter_progress_protocol_requests,
+           assume_adapter_progress_raw_format]
+  env: software
+  why: The Protocol Layer asks for Active by way of NOP and for nothing else,
+    and Raw Format is enabled.
+- assume: [assume_adapter_progress_caps_come, assume_adapter_progress_caps_agree,
+           assume_adapter_progress_remote_requests, assume_adapter_progress_remote_answers]
+  env: remote
+  why: The remote sends capabilities that agree with ours, asks for Active in
+    each round and answers our request.
+
+# What prove_answered in prove.tcl adds to a few steps, all the same line, that
+# FDI's lp_stallack comes for each pl_stallreq
+- assume: [assume_new_answered_extra, assume_answered_extra,
+           assume_ends_shut_extra, assume_ends_asked_extra,
+           assume_ends_acked_extra, assume_ends_both_extra,
+           assume_old_ends_up_extra, assume_lost_ends_extra]
+  by: [assert_fdi_stall_ack_eventually, assert_fdi_stall_offer_drained_eventually]
+  why: The Protocol Layer answers every stall, which its own target proves. That
+    leans on the Adapter taking what is on offer, so each of these steps starts
+    only once assert_fdi_stall_offer_drained_eventually is proven, without this line.
+
+# d2d_adapter_sep, how three clocks are modeled
+- assume: [assume_adapter_clocks_start_in_reset, assume_adapter_clocks_clk_in_reset]
+  env: tool
+  why: The run starts in the reset of the chip, and the control clock ticks
+    before it ends.
+- assume: [assume_adapter_clocks_control_in, assume_adapter_clocks_transmit_in,
+           assume_adapter_clocks_receive_in]
+  env: tool
+  why: Every input comes from a flop on the clock of its group, so it moves only
+    with a rising edge of that clock.
+- assume: assume_promise_between_edges
+  env: tool
+  why: The rules for the inputs of the control clock are judged at its edges
+    only, so a trace may end between two edges on an input that breaks one. This
+    judges 20 of them in every step of the tool, with the values that the clock
+    sampled last. It adds nothing to the rules at the edges, which have their
+    own entries. What it calls broken stays so until the clock comes, and there
+    the rule at the edge is broken too. The task between in the prove.tcl of
+    d2d_adapter_sep proves both for each of the 20 without this assumption, and
+    the run ends with an error if one of these proofs is open.
+# prove_on_clk in prove.tcl adds one assumption with the name of its task,
+# assume_<task>_inputs. It holds the inputs of the control clock from one edge
+# to the next as assume_adapter_clocks_control_in does, but not the two requests
+# for a clock.
+- assume: [assume_adapter_clocks_tx_clk_runs, assume_adapter_clocks_tx_clk_runs_low]
+  env: phy
+  why: The transmit clock may be parked, but not for ever while a stall or a
+    word waits for it.
+- assume: assume_adapter_clocks_linkerror_lasts
+  env: phy
+  why: 10.1.3 has "Clock gating is not permitted in LinkError state",
+    and RDI stays there for 16 ms. The slowest transmit clock at ratio 32 is
+    125 MHz, so it has about two million edges in that time. This asks for two
+    rounds of 8 transmit and then 8 control clock edges before RDI leaves. The
+    first round lets a gate that is on its way open arrive, also with the
+    transmit side still in reset, and the second shuts it. Only then does FDI
+    follow into LinkError. Software may not set link_error_min_cycles below
+    8 ms. Without it a PHY that stops the clock takes FDI from
+    Active to Reset with no LinkError in between.
+- assume: assume_adapter_clocks_stall_req_held
+  env: phy
+  why: pl_stallreq falls only once lp_stallack is up (10.3.2). It is stated
+    here on the transmit clock, from which it comes.
+- assume: assume_completion_credit_returned_before_completion
+  by: [assert_completion_credit_returned_before_completion, assert_completion_credit_only_for_pending_request]
+  why: The credit of a register request is back no later than the first phase
+    of its completion. It needs the same free net for the split between messages
+    and requests as assume_message_credit_returned_within_limit.
+# Remote die is an Adapter like this one, so each says what ours keeps too.
+- assume: assume_remote_messages_power_from_active
+  by: [assert_adapter_messages_request_subcode_known, assert_adapter_state_no_power_request]
+  why: A Link enters a power state from Active only ("transitions to L1 based on
+    observing lp_state_req == L1 while in the Active state"), and the remote is
+    in Active only once it has our Active response. Our Adapter never asks for
+    a power state, on the sideband or on RDI.
+- assume: assume_remote_messages_parity_after_active
+  by: [assert_adapter_messages_message_code_known]
+  why: '"The Adapters exchange sideband messages while the Adapter LSMs are in
+    Retrain or L1", and both come after Active. Our Adapter never sends a parity
+    request, as it does not insert parity.'
+- assume: assume_d2d_adapter_remote_requests_anew
+  env: remote
+  why: 'After a Retrain the remote asks for Active anew before its first word, also
+    where only our FDI has been in Active. The spec has no sentence for that
+    case. The remote has answered our request by then, so it can know, and our
+    Receiver is shut until the next handshake.'
+- assume: assume_register_access_watched_byte_enables_stable
+  env: tool
+  why: 'It picks one tag and one set of byte enables, any of them, and keeps
+    them.'
+- assume: [assume_remote_requests_regs_take_in_time, assume_remote_requests_regs_answer]
+  by: [assert_error_register_remote_request_accepted_in_time, assert_error_register_remote_request_answered_in_time]
+  why: 'The register block takes a request within 8 clocks and answers it within 8.
+    Its own target proves both.'
+- assume: [assume_adapter_clocks_clk_runs, assume_adapter_clocks_clk_runs_low]
+  env: phy
+  why: 'The control clock never stops.'
+- assume: assume_skew_late_one
+  env: tool
+  why: 'Each bit behind a synchronizer takes its value from one edge ago or from
+    two, so bits may land a cycle apart. An edge at which the input is about to
+    change may take anything.'
+- assume: [assume_sideband_bus_credit_return_only_for_used_credit, assume_sideband_bus_credit_return_low_in_reset]
+  by: [assert_config_port_no_excess, assert_rdi_reset_lp_sideband]
+  why: 'The Adapter returns no more credits on lp_cfg_crd than packets it took,
+    and none out of reset. That the two rules of the bus follow from this was
+    shown in a run of its own, with the rules of the bus bound to pl_cfg too.
+    The full targets leave that bind out, as it would keep unknown opcodes away.'
+- assume: assume_req_ack_req_rises_after_ack_falls
+  by: [assert_d2d_adapter_wake_req_after_ack, assert_d2d_adapter_clk_req_after_ack]
+  why: The handshake has four steps, so a new request waits until the
+    acknowledge of the last one is low again.
+- assume: assume_req_ack_req_low_in_reset
+  by: [assert_d2d_adapter_wake_req_reset, assert_d2d_adapter_clk_req_reset]
+  why: A request starts low, so that the first handshake has all four steps.
+- assume: assume_d2d_adapter_max_speed_settled
+  by: [assert_logical_phy_max_speedmode_changes_in_reset]
+  why: '"It indicates the negotiated maximum data rate by the Physical Layer
+    during MBINIT.PARAM; thus, this signal can only change while RDI is in Reset
+    state." (Table 10-1)'
+- assume: assume_logical_phy_ltsm_active_exit_reports_error
+  by: [assert_link_training_active_exit_reports_link_error]
+- assume: assume_logical_phy_ltsm_timeout_reports_error
+  by: [assert_link_training_timeout_reports_link_error]
+- assume: assume_write_bit_late_once
+  env: tool
+  why: A copy of the first synchronizer stage. Each bit shows its new value or,
+    for one clock, the old one.
+- assume: assume_read_bit_late_once
+  env: tool
+  why: As assume_write_bit_late_once, for the other direction.
+
+# RDI passes through Active although nobody asked for it, and pl_trdy in
+# LinkError. The first four hold for any PHY, the last two for ours.
+- assume: assume_rdi_phy_pass_from_retrain
+  env: phy
+  why: 'RDI "is permitted to transition to the Active state upon observing
+    lp_state_req == LinkReset or Disabled while the pl_state_sts == Retrain"
+    (10.3.3.4). Out of Reset it may turn Active unasked at any time.'
+- assume: assume_rdi_phy_pass_leaves
+  env: phy
+  why: 'Such an Active is one on the way to LinkReset or Disabled, as RDI "is
+    permitted to transition through Active State, and when it does, Active state
+    exit conditions apply" (10.3.3.1). An error may still take it to LinkError
+    and the PHY may retrain, as out of any Active.'
+- assume: assume_rdi_phy_pass_ends
+  env: phy
+  why: It is a state that RDI passes through, so it ends. No time is named.
+- assume: assume_rdi_phy_trdy_room_any
+  env: phy
+  why: 'pl_trdy "must only be asserted if pl_state_sts is Active or when performing
+    the pl_stallreq/lp_stallack handshake when the pl_state_sts is LinkError"
+    (Table 10-1). The handshake lasts until lp_stallack has fallen.'
+- assume: assume_rdi_phy_active_only_when_requested
+  by: [assert_rdi_phy_active_only_when_requested]
+  env: phy
+  why: Our PHY turns Active only on a request that has stood before. The
+    spec allows more, so only a step with "strict" in its name takes it.
+- assume: assume_rdi_phy_trdy_only_in_active_or_drain
+  by: [assert_rdi_phy_trdy_only_in_active_or_drain]
+  env: phy
+  why: Our PHY takes no word in LinkError once its pl_stallreq has fallen. The spec
+    allows it until lp_stallack falls, so only a step with "strict" in its name
+    takes it.
+- assume: assume_fdi_transfer_no_offer_outside_active
+  by: [assert_fdi_transfer_no_transfer_outside_active]
+  why: With one clock only. The spec keeps lp_irdy low in Reset, and our Protocol
+    Layer keeps it low in every state but Active. With separate clocks nobody
+    assumes it, so d2d_adapter_sep shows the same rules for a Protocol Layer that
+    does no more than the spec asks for.
+# Same limit on FDI
+- assume: [assume_fdi_config_req_one_unknown_opcode, assume_fdi_config_req_bad_unknown_opcode_ends]
+  by: [assert_fdi_config_no_req_without_register_port]
+  why: One request with an unknown opcode at most, and a gap behind a damaged header
+    with one. Our Protocol Layer sends no requests at all. Only a step with
+    "strict" in its name takes these two.
+# And on RDI
+- assume: assume_remote_messages_unknown_ends
+  env: remote
+  why: Nobody knows how long a packet with an unknown opcode is, so a gap shows
+    where it ends. This holds for a header with the right parity alone.
+- assume: assume_remote_messages_bad_unknown_ends
+  env: remote
+  why: The same behind a damaged header. The opcode isn't the one that was sent
+    then, so any words may follow. Only a step with "strict" in its name takes it.
+
+# ---------------------------------------------------------------------------
+# The flit formats
+# ---------------------------------------------------------------------------
+
+# adapter_exchange and parity_negotiation, about the queue on the sideband
+- assume: [assume_adapter_exchange_pending_header_is_queued,
+           assume_adapter_exchange_pending_header_is_capability_message]
+  by: [assert_flit_gates_message_kind_queued_once, assert_flit_gates_sent_message_was_queued]
+  why: Proven for the whole Adapter with its sideband in adapter_flit_gates.
+    The header is given as the pin shows only this one message to the
+    exchange.
+- assume: assume_parity_negotiation_sent_message_was_queued
+  by: [assert_flit_gates_message_kind_queued_once, assert_flit_gates_sent_parity_message_was_queued]
+- assume: assume_parity_negotiation_next_message_was_queued
+  by: [assert_flit_gates_message_kind_queued_once, assert_flit_gates_next_message_was_queued]
+- assume: assume_parity_negotiation_sent_message_is_not_next
+  by: [assert_flit_gates_sent_message_is_not_next]
+- assume: assume_parity_negotiation_rdi_absent_until_link_over
+  by: [assert_flit_gates_rdi_absent_until_link_over]
+- assume: assume_parity_negotiation_sent_message_is_parity_message
+  env: tool
+  why: The queue's other messages aren't shown to this target. No block here
+    looks at them.
+- assume: assume_parity_negotiation_link_end_empties_queue
+  by: [assert_flit_gates_link_end_empties_parity_messages]
+
+# adapter_exchange
+- assume: [assume_adapter_exchange_local_formats_built,
+           assume_adapter_exchange_local_caps_streaming_with_retry]
+  by: [assert_flit_gates_local_capabilities_advertised]
+  why: It gives every bit of the message from the registers. Streaming, Stack
+    0 and Retry are always 1, all bits without a register are 0, and of the
+    formats only those that are built can be 1.
+- assume: assume_adapter_exchange_speed_stable_while_active
+  env: phy
+  why: pl_speedmode is the current rate of the Link, and that changes only in
+    training, which is outside Active (4.5.3.4.3).
+
+# parity_negotiation
+- assume: assume_parity_negotiation_retrain_start_is_rising_edge
+  by: [assert_flit_gates_parity_agreement_starts_with_retrain]
+- assume: assume_parity_negotiation_no_retrain_in_reset
+  env: phy
+  why: RDI is in Reset as long as the reset lasts, so it isn't in Retrain.
+- assume: assume_parity_negotiation_link_loss_ends_link
+  by: [assert_flit_gates_parity_agreement_cleared_with_link]
+- assume: assume_parity_negotiation_format_changes_only_when_link_down
+  by: [assert_flit_gates_parity_format_matches_link]
+- assume: assume_parity_negotiation_retrain_left_only_when_both_ready
+  by: [assert_flit_gates_no_active_request_while_parity_waits]
+  env: phy
+  why: '"the Adapter that initiates the {ParityFeature.Req} sideband message
+    must not request Retrain exit to local RDI until a response for this
+    request has been received" (3.9). adapter_flit_gates proves that, and RDI
+    goes back to Active only on the Adapter''s request.'
+- assume: [assume_parity_negotiation_applied_flag_matches_setting,
+           assume_parity_negotiation_setting_stays_applied]
+  by: [assert_mainband_parity_setting_stays_applied,
+       assert_mainband_parity_applied_flag_falls_on_change,
+       assert_mainband_parity_setting_applied_in_tx_clock,
+       assert_mainband_parity_rx_uses_agreed_setting]
+  why: The mainband says that it follows only with the setting in use on both
+    of its sides, and keeps saying so until the next one.
+- assume: assume_parity_negotiation_remote_request_needs_link
+  env: remote
+  why: '"The Adapters exchange sideband messages while the Adapter LSMs are in
+    Retrain or L1" (3.9), so a request belongs to a Link that is up.'
+- assume: assume_parity_negotiation_timeout_setting_stable
+  env: software
+  why: The timeout is a register that software sets before it trains the Link.
+
+# adapter_mainband and its variants, about parity
+- assume: assume_mainband_parity_parity_starts_only_after_rdi_beat
+  by: [assert_link_parity_parity_starts_only_after_rdi_beat]
+- assume: assume_mainband_parity_no_parity_when_disabled
+  by: [assert_link_parity_no_parity_when_disabled,
+       assert_link_parity_no_parity_after_reset]
+- assume: assume_mainband_parity_parity_beat_held_until_accepted
+  by: [assert_link_parity_parity_beat_held_until_accepted]
+- assume: assume_mainband_parity_parity_ends_eventually
+  by: [assert_link_parity_at_most_256_bytes_of_parity,
+       assert_adapter_mainband_ready_asserted_in_time]
+  env: phy
+  why: Parity is at most 256 bytes long, and each beat goes as soon as RDI
+    takes it. RDI takes every offer in the end or leaves Active.
+- assume: assume_mainband_parity_no_rx_parity_when_disabled
+  by: [assert_link_parity_parity_beat_recognized]
+  why: It gives the beats that are parity, and there are none with the
+    direction off.
+- assume: assume_mainband_parity_error_level_lasts_64_edges
+  by: [assert_link_parity_error_held_long_enough,
+       assert_link_parity_error_stable_while_clock_rests]
+  why: Both are 255 words or more, and 64 edges are enough here.
+- assume: [assume_mainband_parity_tx_parity_matches_reference_flag,
+           assume_mainband_parity_rx_parity_matches_reference_flag,
+           assume_mainband_parity_error_level_is_registered]
+  env: tool
+  why: The cut pins are flops in the design, so they move with an edge of
+    their clock and are 0 in reset.
+- assume: [assume_mainband_parity_checked_lane_is_stable,
+           assume_link_parity_tracked_lane_stable]
+  env: tool
+  why: One Lane, any of them, and always the same.
+- assume: assume_mainband_parity_insert_count_is_built
+  by: [assert_parity_negotiation_insert_size_matches_setting]
+- assume: assume_mainband_parity_insert_count_changes_only_when_off
+  by: [assert_parity_negotiation_insert_count_changes_only_when_off]
+- assume: assume_mainband_parity_tx_enable_rises_only_when_applied
+  by: [assert_parity_negotiation_tx_enable_rises_only_when_applied]
+- assume: assume_mainband_parity_rx_enable_rises_only_when_applied
+  by: [assert_parity_negotiation_rx_enable_rises_only_when_applied]
+
+# link_parity
+- assume: assume_link_parity_tx_setting_stable_while_enabled
+  by: [assert_mainband_parity_tx_parity_held_until_accepted]
+- assume: assume_link_parity_rx_setting_stable_while_enabled
+  by: [assert_mainband_parity_rx_parity_held_until_received]
+- assume: assume_link_parity_rx_insert_size_fits_beat
+  by: [assert_mainband_parity_rx_parity_only_with_built_count]
+
+# crc_injection and the paths that carry its mask
+- assume: assume_crc_injection_flit_done_only_when_injection_allowed
+  by: [assert_adapter_mainband_flit_done_implies_injection_allowed]
+- assume: [assume_flit_tx_injection_stable_in_flit,
+           assume_flit_68b_tx_injection_stable_in_flit]
+  by: [assert_crc_injection_inversion_stable_in_flit,
+       assert_adapter_mainband_injection_reaches_transmit_path,
+       assert_adapter_mainband_injection_allowed_with_paths_free]
+
+# error_crossing
+- assume: assume_error_crossing_quiet_while_shut
+  by: [assert_adapter_mainband_error_report_rearmed,
+       assert_adapter_mainband_crossing_error_low_during_rearm]
+
+# How many receive edges there are
+- assume: [assume_error_crossing_rx_clock_rate_bounded,
+           assume_record_queue_at_most_8_writes_per_read_clock,
+           assume_adapter_mainband_max_rx_clock_period]
+  env: phy
+  why: At most eight edges of rxDivClk come in one control clock. At 32 GT/s
+    and a ratio of 8 there are four and one more for the phase. A slower
+    control clock is outside what this build supports, which
+    docs/assumptions.md says.
+- assume: assume_record_queue_rx_clock_lead_bounded
+  env: phy
+  why: '"the reference clock used by both dies on the same link must be from
+    the same clock source" (5.1.2), so over a long time the receive clock has no
+    more edges than ours. A PHY''s FIFO can give up to three at once.'
+
+# flit_68b_crc
+- assume: assume_flit_68b_crc_check_ends_at_start_position
+  by: [assert_flit_68b_rx_check_start, assert_flit_68b_rx_check_end]
+  why: A flit is one slot longer than a beat of 64 bytes, so it ends in the
+    slot where it began. flit_68b_rx proves both numbers against the place of
+    the flit in the stream.
+
+# What FDI's user does, in the transmit paths
+- assume: [assume_flit_tx_data_holds,
+           assume_flit_68b_tx_fdi_offer_stable_until_accepted,
+           assume_retry_tx_offer_holds,
+           assume_adapter_mainband_fdi_offer_stable_until_accepted]
+  by: [assert_rdi_tx_offer_held_until_accepted,
+       assert_rdi_tx_data_held_until_accepted,
+       assert_protocol_layer_tx_ready_after_round_trip]
+  env: phy
+  why: The Protocol Layer keeps an offer until it is taken or Active ends. The
+    gate has shut before that. With separate clocks it sees the end up to a
+    round trip late, and a Retrain of the PHY is far longer than that, as it
+    trains over the sideband (4.5.3.7), so no such end falls into the next
+    Active.
+- assume: [assume_adapter_mainband_fdi_offers_flit_without_gap,
+           assume_retry_tx_payload_offer_held_through_flit]
+  by: [assert_protocol_layer_tx_ready_after_round_trip,
+       assert_flit_gates_no_fdi_stall_in_flit_mode]
+  env: chip
+  why: '"the Protocol Layer is not permitted to insert bubbles in the middle
+    of a Flit transfer" (10.2.4). Ours adds none, as it hands on what it gets
+    and is never stalled in a flit format. Its user has to have the whole flit
+    there.'
+- assume: assume_protocol_layer_user_sends_no_nop_header
+  env: chip
+  why: 00b in the top two bits of the first header byte is a "D2D Adapter NOP
+    Flit" in Formats 3 to 6 (3.3.3, 3.3.4). The chip builds the header.
+
+# What RDI does
+- assume: [assume_flit_tx_rdi_fair, assume_flit_68b_tx_rdi_fair,
+           assume_adapter_mainband_rdi_accepts_eventually]
+  env: phy
+  why: The PHY takes every offer in the end while RDI is in Active, or RDI
+    leaves Active and the sink takes what is left. With one clock
+    assume_adapter_mainband_rdi_accepts_eventually counts behind the parity
+    block, whose own beats end by assert_link_parity_at_most_256_bytes_of_parity
+    in link_parity.
+
+# Retry buffer's flits
+- assume: assume_flit_68b_tx_replay_row_stable_until_accepted
+  by: [assert_flit_tx_replay_row_stable_until_accepted,
+       assert_retry_tx_no_buffer_error]
+- assume: assume_retry_tx_flit_format_selected
+  by: [assert_flit_tx_format_built,
+       assert_flit_68b_tx_new_flits_allowed_only_while_open,
+       assert_adapter_mainband_retry_only_with_flit_format]
+  why: Raw Format has no Retry, so the engine is off there. adapter_mainband
+    shows that it stays quiet then
+    (assert_adapter_mainband_retry_state_idle_without_retry).
+- assume: assume_retry_tx_format_stable_while_open_or_busy
+  by: [assert_flit_tx_format_stable_while_open_or_busy,
+       assert_flit_68b_tx_settings_stable_while_open_or_busy]
+- assume: assume_retry_tx_sink_held_through_flit
+  by: [assert_flit_tx_sink_held_through_flit,
+       assert_adapter_mainband_sink_held_until_tx_shut]
+- assume: [assume_retry_tx_tracked_item_stable,
+           assume_retry_tx_tracked_beat_in_range,
+           assume_fixed_register_tracked_word_stable]
+  env: tool
+  why: One place, any of them, and always the same.
+
+# retry_control
+- assume: assume_retry_control_shut_in_reset
+  by: [assert_adapter_mainband_gates_shut_in_reset]
+- assume: [assume_retry_control_drain_time,
+           assume_retry_control_drain_time_holds]
+  env: software
+  why: The time is a register that software sets before it trains the Link.
+    The proof's counter has 16 clocks to spare at its end.
+
+# How the clocks of the mainband and of the whole Adapter are modelled
+- assume: [assume_adapter_mainband_start_in_reset,
+           assume_adapter_mainband_clk_in_reset,
+           assume_adapter_mainband_reset_clocked]
+  env: chip
+  why: The run starts in the reset of the chip, and the control clock ticks
+    before it ends.
+- assume: [assume_adapter_mainband_clk_runs,
+           assume_adapter_mainband_clk_runs_low]
+  env: chip
+  why: The control clock never stops.
+- assume: [assume_adapter_mainband_tx_runs, assume_adapter_mainband_tx_runs_low]
+  env: phy
+  why: txDivClk may be parked, but not for ever while a gate has to follow.
+- assume: [assume_adapter_mainband_idle_rx_clock_reported,
+           assume_adapter_mainband_rx_clock_rate_matches_tx]
+  env: [phy, remote]
+  why: The remote runs and parks its clock as it likes. While it runs,
+    rxDivClk has an edge every serRatio / 5 control clocks at the slowest
+    rate, 4 GT/s.
+- assume: assume_adapter_mainband_rx_reset_released_before_active
+  env: phy
+  why: RDI is Active only after training (4.5.3.6), and that gives rxDivClk
+    the edges that its reset takes to end.
+- assume: assume_adapter_mainband_remote_clock_runs_within_flit
+  env: [phy, remote]
+  why: Only for the rule that no false loss is told. "The Physical Layer is
+    permitted to insert bubbles in the middle of a Flit transfer" (10.1.4),
+    and with separate clocks docs/assumptions.md limits how long rxDivClk may
+    rest within one.
+- assume: assume_adapter_mainband_flit_rest_arrives_before_timeout
+  env: [remote, software]
+  why: Only for the same rule. The remote sends the rest of a flit within the
+    timeout, and software leaves the timeout alone meanwhile.
+
+# Clock request on FDI
+- assume: [assume_fdi_clock_req_linkerror_held_until_handshake,
+           assume_fdi_clock_req_asserted_after_linkerror_entry]
+  by: [assert_fdi_clock_req_asserted_before_state_exit]
+  why: Ours has the request up a clock before every state that allows gating
+    ends, on the way into LinkError as well. So the case that both rules are
+    about, a LinkError ahead of the request, never comes.
+
+# X check of link_termination
+- assume: assume_link_termination_training_starts_in_reset
+  by: [assert_controller_reset_ltsm_in_reset]
+  why: Only for the X check, in the first clock after reset. The LTSM shows
+    RESET from the first clock of a controller reset on, and leaves it a clock
+    after the reset at the earliest.

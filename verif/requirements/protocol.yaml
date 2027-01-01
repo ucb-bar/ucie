@@ -1,0 +1,2317 @@
+# Protocol Layer, as FDI and the spec's chapters on Streaming see it. Only
+# rules for this side are here, the ones for the Adapter are in its own list.
+# The project's own rules, which the spec doesn't name, are in
+# contracts/protocol_layer.md. A rule marked na has nothing to check here, and
+# its why says what that rests on.
+
+- id: PROT-XFER-001
+  ref: {sec: 1.0, page: 38}
+  scope: na
+  why: >
+    A duty of the user of the Protocol Layer, which has to be written down for
+    that user.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In Raw Format the Adapter doesn't correct errors. Finding and repairing them
+    is up to the Protocol Layer or what sits above it.
+  props: []
+
+- id: PROT-FMT-003
+  ref: {sec: 2.0, page: 52}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    What we support and advertise is settled at build time or during reset,
+    before the parameter exchange starts, and doesn't change while the Link is
+    up.
+  props: []
+
+- id: PROT-FMT-004
+  ref: {sec: 2.0, page: 52}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer sends only in the negotiated protocol and format, which
+    here is Streaming in Raw Format. If FDI ever showed another format, it would
+    send nothing.
+  note: >
+    On three clocks it also says that a word shows only after Active. Only
+    Streaming in Raw Format is ever sampled, by the project decision on Format.
+    The Adapter has to prove assert_fdi_link_info_sampled_protocol_is_streaming_raw. The block offers its words
+    whatever format FDI shows, so if the other Streaming formats are ever built,
+    the transmit side has to look at the format first. Until then this check
+    rests on that assume alone.
+  props: [assert_protocol_layer_tx_only_in_raw_format, assume_fdi_link_info_sampled_protocol_is_streaming_raw]
+
+- id: PROT-FMT-008
+  ref: {sec: 2.4, page: 56}
+  scope: na
+  why: >
+    Follows from the Raw Format rules of the parameter exchange, which are the
+    Adapter's.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Without the Streaming Flit Formats the only standard format is Raw Format.
+  props: []
+
+- id: PROT-FMT-010
+  ref: {sec: 2.4.1, page: 56}
+  scope: na
+  why: >
+    A freedom that this block does not use, so there is nothing to check.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom. The spec doesn't define what the bytes mean between the two
+    Protocol Layers.
+  props: []
+
+- id: PROT-FMT-011
+  ref: {sec: 2.4.1, page: 56}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    All 64 bytes of a beat belong to the user. The Protocol Layer hands them on
+    unchanged, from its user to lp_data and from pl_data to its user.
+  note: >
+    The compare covers all 512 bits of a word that is picked freely.
+  props: [assert_word_order_words_in_order]
+
+- id: FDI-XFER-001
+  ref: {sec: 3.2.1.3, page: 71}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The FDI width follows from the clock and the bandwidth the Link needs.
+  props: []
+
+- id: PROT-FMT-023
+  ref: {sec: 3.3.1, page: 71, figure: 3-10}
+  scope: na
+  why: >
+    A duty of the user of the Protocol Layer, which has to be written down for
+    that user.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Raw Format means no Adapter Retry. The Protocol Layer gets the data as it
+    came over the Link, errors included.
+  props: []
+
+- id: PROT-FMT-036
+  ref: {sec: 3.3.5, page: 84, table: 3-6}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In Raw Format the Protocol Layer fills all 64 bytes of every beat. No byte
+    is kept for the Adapter.
+  note: >
+    The compare covers all 512 bits of a word that is picked freely.
+  props: [assert_word_order_words_in_order]
+
+- id: PROT-FMT-039
+  ref: {sec: 3.3.5, page: 85, table: 3-7}
+  scope: na
+  why: >
+    A freedom that this block does not use, so there is nothing to check.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom. For Streaming the format rules bind the Adapter only. What the
+    Protocol Layer supports and what its payload means is our choice.
+  props: []
+
+- id: PROT-FMT-045
+  ref: {sec: 3.4, page: 87}
+  scope: na
+  why: >
+    A freedom that this block does not use, so there is nothing to check.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom. Either side may take the Link to LinkError when the format isn't
+    the wanted one. A Protocol Layer that only knows Raw Format may raise
+    lp_linkerror on any other.
+  props: []
+
+- id: FDI-CFG-001
+  ref: {sec: 7.1, page: 268}
+  scope: na
+  why: >
+    An umbrella for the rules below.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The FDI sideband uses the packet formats and rules of Chapter 7.
+  props: []
+
+- id: FDI-CFG-002
+  ref: {sec: 7.1, page: 268}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer reads and writes local registers over lp_cfg, and the
+    remote's registers only through the mailbox registers in the Adapter.
+  note: >
+    Proven in the strongest form, as nothing is ever sent on lp_cfg. The
+    register port stays unconnected in the chip.
+  props: [assert_fdi_config_no_req_without_register_port, assert_fdi_config_no_credit_used_without_register_port]
+
+- id: FDI-CFG-005
+  ref: {sec: 7.1, page: 268}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer sends only register access requests on lp_cfg, and no
+    messages.
+  note: >
+    Proven in the strongest form, as nothing is ever sent on lp_cfg. The
+    register port stays unconnected in the chip.
+  props: [assert_fdi_config_no_req_without_register_port, assert_fdi_config_no_credit_used_without_register_port]
+
+- id: FDI-TIME-007
+  ref: {sec: 7.1, page: 268}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A register request on lp_cfg has an 8 ms timeout as well.
+  props: []
+
+- id: FDI-TIME-009
+  ref: {sec: 7.1, page: 268}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    An answer with the Stall encoding starts the 8 ms again for that request,
+    for state requests and for register requests.
+  props: []
+
+- id: FDI-CFG-007
+  ref: {sec: 7.1, page: 268}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In a register shared between layers, each layer reads 0 for the bits it
+    doesn't hold and ignores writes to them.
+  props: []
+
+- id: FDI-CFG-008
+  ref: {sec: 7.1, page: 268}
+  scope: na
+  why: >
+    No register is shared with the Protocol Layer or shadowed for Streaming.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    For a shared register the Protocol Layer passes the read on over FDI and ORs
+    the answer with its own bits.
+  props: []
+
+- id: FDI-CFG-011
+  ref: {sec: 7.1.1, page: 269}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The opcode in bits [4:0] of the first phase tells the type and the data
+    size. On FDI a packet without data is 2 phases of 32 bits and one with data
+    is 4.
+  note: >
+    Only completions come in, as page 268 says that "currently only Register
+    Access requests and completions are permitted on the FDI sideband", and note
+    a of Table 7-2 that "no requests are permitted from Adapter to Protocol
+    Layer over FDI sideband". A wrong phase count or order would break the
+    parity result that these prove for each kind of packet.
+  props: [assert_protocol_layer_linkerror_after_header_error, assert_protocol_layer_header_error_in_time,
+          assert_protocol_layer_linkerror_after_data_error, assert_protocol_layer_data_error_in_time,
+          assume_fdi_config_completion_opcode, assume_fdi_config_completion_phases_without_gap,
+          assume_fdi_config_completion_upper_data_zero]
+
+- id: FDI-CFG-012
+  ref: {sec: 7.1.1, page: 269, table: 7-1}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A request on lp_cfg has a register access opcode, 00000b to 00101b for 32
+    bits or 01000b to 01101b for 64 bits, and carries as much data as its opcode
+    says. Reserved opcodes are never sent.
+  props: []
+
+- id: FDI-CFG-014
+  ref: {sec: 7.1.1, page: 269, table: 7-1}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    No sideband packet from the Protocol Layer is meant for the remote's
+    Protocol Layer.
+  note: >
+    Proven in the strongest form, as nothing is ever sent on lp_cfg. The
+    register port stays unconnected in the chip.
+  props: [assert_fdi_config_no_req_without_register_port, assert_fdi_config_no_credit_used_without_register_port]
+
+- id: FDI-CFG-015
+  ref: {sec: 7.1.1, page: 270, table: 7-2}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A request on lp_cfg has srcid 000b. 100b is for a second stack and never
+    appears here.
+  props: []
+
+- id: FDI-CFG-016
+  ref: {sec: 7.1.1, page: 270, table: 7-2}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A request on lp_cfg has dstid 001b for the Adapter or 010b for the Physical
+    Layer, and no other value.
+  props: []
+
+- id: FDI-CFG-017
+  ref: {sec: 7.1.1, page: 270, table: 7-2}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    srcid and dstid carry no meaning in a completion on pl_cfg, and the Protocol
+    Layer doesn't use them.
+  note: >
+    An Adapter may send a completion that nobody asked for, so the rule can
+    trigger. Both fields are free on the input. The checks hold for every value
+    of them, so neither has an effect.
+  props: [assert_protocol_layer_linkerror_has_cause, assert_protocol_layer_linkerror_after_header_error,
+          assert_protocol_layer_header_error_in_time, assert_protocol_layer_linkerror_after_data_error,
+          assert_protocol_layer_data_error_in_time]
+
+- id: FDI-CFG-018
+  ref: {sec: 7.1.1, page: 270, table: 7-2}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so no request is
+    ever open and there is no match to show. A good completion has no effect
+    with any tag (assert_protocol_layer_linkerror_has_cause). The shared file has the rule for a
+    Protocol Layer that sends requests.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer matches a completion to its request by the tag alone.
+
+- id: FDI-CFG-020
+  ref: {sec: 7.1.2.1, page: 272, table: 7-5}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In a request on lp_cfg, CP makes the parity of all header bits but DP even,
+    reserved bits included.
+  props: []
+
+- id: FDI-CFG-021
+  ref: {sec: 7.1.2.1, page: 272, table: 7-5}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In a request on lp_cfg, DP makes the parity of the data even, and is 0 with
+    no data.
+  props: []
+
+- id: FDI-CFG-022
+  ref: {sec: 7.1.2.1, page: 272, table: 7-5}
+  scope: na
+  why: >
+    Nothing here takes a credit from Cr, as no request is sent and lp_cfg_crd
+    stays 0.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Cr bit has no meaning on FDI. Credits come back only on pl_cfg_crd and
+    lp_cfg_crd.
+  props: []
+
+- id: FDI-CFG-023
+  ref: {sec: 7.1.2.1, page: 272, table: 7-5}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The address bits below the access size are reserved, [2:0] for 64 bits and
+    [1:0] for 32 bits, so an access is always aligned. The Adapter doesn't use
+    them.
+  props: []
+
+- id: FDI-CFG-025
+  ref: {sec: 7.1.2.1, page: 272, table: 7-5}
+  scope: na
+  why: >
+    A freedom that this block does not use, so there is nothing to check.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom. Either side may set EP to mark bad data. When we set it is our
+    choice and has to be written down. A Protocol Layer that gets a completion
+    with EP set hands the data on as bad.
+  props: []
+
+- id: FDI-CFG-028
+  ref: {sec: 7.1.2.1, page: 272, table: 7-5}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Two requests that both wait for a completion never share a Tag, so at most
+    32 are open.
+  props: []
+
+- id: FDI-CFG-029
+  ref: {sec: 7.1.2.1, page: 273, table: 7-6}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In a memory request address bits [23:20] pick the register block, 0h to 3h
+    for Register Locators 0 to 3 and Fh for shadowed protocol registers, and
+    bits [19:0] are the byte offset.
+  props: []
+
+- id: FDI-CFG-030
+  ref: {sec: 7.1.2.1, page: 273, table: 7-6}
+  scope: na
+  why: >
+    No register is shared with the Protocol Layer or shadowed for Streaming.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    For protocol registers shadowed in the Adapter (RL Fh) the Protocol Layer
+    turns the address into the Adapter's own offset.
+  props: []
+
+- id: FDI-CFG-032
+  ref: {sec: 7.1.2.1, page: 273, table: 7-6}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In a configuration request address bits [23:20] are 0h for the UCIe Link
+    DVSEC or Fh for shadowed protocol registers, bits [19:12] are reserved and
+    bits [11:0] are the byte offset.
+  props: []
+
+- id: FDI-CFG-034
+  ref: {sec: 7.1.2.1, page: 273, figure: 7-1}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The first 32 bit phase of a request holds srcid [31:29], tag [26:22], BE
+    [21:14], EP [5] and opcode [4:0]. The second holds DP [31], CP [30], Cr
+    [29], dstid [26:24] and the address [23:0]. Then come data [31:0] and data
+    [63:32] if there is data. The other header bits are reserved.
+  props: []
+
+- id: FDI-CFG-044
+  ref: {sec: 7.1.2.1, page: 274, table: 7-7}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A completion with status 111b, Stall, starts the requester's 8 ms again and
+    leaves the request open.
+  props: []
+
+- id: FDI-CFG-047
+  ref: {sec: 7.1.3, page: 297}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip. No credited packet
+    goes either way, so there are no credits to keep apart. assert_fdi_config_no_credit_from_protocol_layer
+    proves that none is returned.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    FDI sideband credits are separate from those on RDI and on the Link.
+
+- id: FDI-CFG-049
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: na
+  why: >
+    The count is the CREDITS parameter. It matters only to a sender, and ours
+    sends nothing.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Each direction has a fixed credit count of at most 32.
+  props: []
+
+- id: FDI-CFG-050
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    One request takes one credit, whether it carries no data, 32 bits or 64
+    bits. Each credit stands for buffer space for a full 128 bit packet.
+  props: []
+
+- id: FDI-CFG-051
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip. No credited packet
+    goes either way, so there are no credits to keep apart. assert_fdi_config_no_credit_from_protocol_layer
+    proves that none is returned.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The credits for lp_cfg and those for pl_cfg are counted apart, and apart
+    from RDI's.
+
+- id: FDI-CFG-052
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer starts a register request only with a credit in hand, so
+    there are never more unreturned requests than credits.
+  props: []
+
+- id: FDI-CFG-054
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer has room for the completion of every request it has open,
+    and takes each one as it comes.
+  note: >
+    Completions may come at any time and back to back, also with no request
+    open. Each one is taken, or the parity result of the next one would be
+    wrong.
+  props: [assert_protocol_layer_linkerror_has_cause, assert_protocol_layer_linkerror_after_header_error,
+          assert_protocol_layer_header_error_in_time, assert_protocol_layer_linkerror_after_data_error,
+          assert_protocol_layer_data_error_in_time, cover_fdi_config_completions_back_to_back,
+          cover_protocol_layer_parity_error_after_good_packet]
+
+- id: FDI-CFG-056
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip. No credited packet
+    goes either way, so no credit comes back at all (assert_fdi_config_no_credit_from_protocol_layer, and
+    assert_protocol_layer_invalid_packet_no_credit behind broken packets).
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Credits come back only on pl_cfg_crd and lp_cfg_crd.
+
+- id: FDI-ERR-002
+  ref: {sec: 7.1.3.1, page: 298}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer checks CP and DP of every pl_cfg packet. A mismatch is an
+    uncorrectable internal error and takes the Link to LinkError.
+  note: >
+    The parity covers the opcode, so the opcode of a bad header may be broken
+    too. assert_protocol_layer_invalid_packet_header_reported has one check for each of the 32 opcodes, and
+    whatever follows the header is free. Nobody knows the length of such a
+    packet, so the next one that counts comes after a gap, and what follows up
+    to there may be reported or not. After the gap the data parity counts again,
+    which assert_protocol_layer_invalid_packet_then_data_error checks. assert_protocol_layer_invalid_packet_opcode_in_time is our own
+    reading and no rule of the spec. A packet that is no completion is an error
+    like a bad parity, for each of the 29 opcodes, and the node doesn't pass it
+    on (assert_protocol_layer_invalid_packet_not_forwarded). All of these run in a task of their own, in
+    which the three assumes of fdi_config_props on whole packets are off.
+  props: [assert_protocol_layer_linkerror_after_header_error, assert_protocol_layer_header_error_in_time,
+          assert_protocol_layer_linkerror_after_data_error, assert_protocol_layer_data_error_in_time,
+          assert_protocol_layer_invalid_packet_header_reported, assert_protocol_layer_invalid_packet_header_in_time,
+          assert_protocol_layer_invalid_packet_then_data_error, assert_protocol_layer_invalid_packet_opcode_in_time,
+          assert_protocol_layer_invalid_packet_not_forwarded, assert_protocol_layer_invalid_packet_has_cause,
+          assert_protocol_layer_invalid_packet_no_credit, cover_protocol_layer_header_parity_error, cover_protocol_layer_data_parity_error,
+          cover_protocol_layer_parity_error_after_good_packet, cover_protocol_layer_invalid_packet_then_gap,
+          cover_protocol_layer_invalid_packet_then_beat, cover_protocol_layer_invalid_packet_twice,
+          cover_protocol_layer_invalid_packet_then_data_error, cover_protocol_layer_invalid_packet_opcode_then_gap,
+          cover_protocol_layer_invalid_packet_opcode_then_beat, assume_protocol_layer_any_packet_without_gap,
+          assume_protocol_layer_any_packet_upper_data_zero]
+
+- id: FDI-CFG-063
+  ref: {sec: 7.1.3.3, page: 300, figure: 7-15}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A mailbox write takes an FDI credit like any other register request.
+  props: []
+
+- id: FDI-CLK-001
+  ref: {sec: 7.1.3.3, page: 301}
+  scope: na
+  why: >
+    Our half can not trigger, as nothing is sent on lp_cfg. The Adapter's half
+    is assumed.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Every cfg packet in either direction goes under its clock gating handshake
+    in the states where gating is allowed. The note recommends doing it in every
+    state.
+  props: [assume_fdi_clock_req_sideband_only_with_clocks_on_if_gated]
+
+- id: FDI-WAKE-001
+  ref: {sec: 7.1.3.3, page: 301, figure: 7-15}
+  scope: na
+  why: >
+    A recommendation.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A recommendation. The clock handshake is done for every sideband packet,
+    whatever pl_state_sts is.
+  props: []
+
+- id: FDI-CFG-067
+  ref: {sec: 7.1.4, page: 302}
+  scope: na
+  why: >
+    An umbrella for the rules below.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    FDI uses the same packet formats as RDI. The narrower rule for FDI, requests
+    only on lp_cfg and completions only on pl_cfg, still holds.
+  props: []
+
+- id: FDI-CFG-068
+  ref: {sec: 7.1.4, page: 302}
+  scope: na
+  why: >
+    Requests can not hold up completions here, as there are none. That
+    completions are always taken shows in the parity checks, which hold for back
+    to back packets.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A request that waits, on either side, never keeps completions from being
+    sent and taken. Every request gets its completion in the end.
+  props: []
+
+- id: FDI-CFG-069
+  ref: {sec: 7.1.4, page: 302}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The width of lp_cfg and pl_cfg is 8, 16 or 32 bits, and a packet is cut into
+    phases of that width, lowest bits first.
+  props: []
+
+- id: FDI-CFG-070
+  ref: {sec: 7.1.4, page: 302}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    From the first phase of a packet to its last, lp_cfg_vld or pl_cfg_vld stays
+    1 with no gap.
+  note: >
+    Only completions come in, as page 268 says that "currently only Register
+    Access requests and completions are permitted on the FDI sideband", and note
+    a of Table 7-2 that "no requests are permitted from Adapter to Protocol
+    Layer over FDI sideband". A wrong phase count or order would break the
+    parity result that these prove for each kind of packet.
+  props: [assert_protocol_layer_linkerror_after_header_error, assert_protocol_layer_header_error_in_time,
+          assert_protocol_layer_linkerror_after_data_error, assert_protocol_layer_data_error_in_time,
+          assume_fdi_config_completion_opcode, assume_fdi_config_completion_phases_without_gap,
+          assume_fdi_config_completion_upper_data_zero]
+
+- id: FDI-CFG-071
+  ref: {sec: 7.1.4, page: 302}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Packets may follow each other with no gap or with any gap, and the receiver
+    finds the first phase of the next one either way.
+  props: [assert_protocol_layer_linkerror_after_header_error, assert_protocol_layer_header_error_in_time,
+          assert_protocol_layer_linkerror_has_cause, cover_fdi_config_completions_back_to_back,
+          cover_protocol_layer_parity_error_after_good_packet]
+
+- id: FDI-CFG-072
+  ref: {sec: 7.1.4, page: 302}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    At 32 bits, a packet with data always takes four phases and one without
+    takes two. With 32 bits of data the last phase is all 0.
+  note: >
+    Only completions come in, as page 268 says that "currently only Register
+    Access requests and completions are permitted on the FDI sideband", and note
+    a of Table 7-2 that "no requests are permitted from Adapter to Protocol
+    Layer over FDI sideband". A wrong phase count or order would break the
+    parity result that these prove for each kind of packet.
+  props: [assert_protocol_layer_linkerror_after_header_error, assert_protocol_layer_header_error_in_time,
+          assert_protocol_layer_linkerror_after_data_error, assert_protocol_layer_data_error_in_time,
+          assume_fdi_config_completion_opcode, assume_fdi_config_completion_phases_without_gap,
+          assume_fdi_config_completion_upper_data_zero]
+
+- id: FDI-ERR-014
+  ref: {sec: 10.0, page: 521}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer counts one new error on each rising edge of pl_error,
+    pl_cerror and pl_nferror, however long the signal stays high.
+  note: >
+    Met for a log that is a sticky bit, as the spec's is, since any event sets
+    it. assert_protocol_layer_error_reported is what the block promises, that an enabled report
+    is up in every cycle in which its pin is, with the correctable one the OR of
+    pl_error and pl_cerror as Table 10-3 has it. On three clocks pl_error
+    crosses first, and assert_protocol_layer_word_error_logged says that each of its events is
+    reported after it. Two events that overlap or follow each other at once show
+    as one edge, so a counter of edges, or a bit cleared in between, can miss
+    one. The lead settled that no more is asked for.
+  props: [assert_protocol_layer_error_reported, assert_protocol_layer_word_error_reported,
+          assert_protocol_layer_word_error_logged, assert_protocol_layer_word_error_reported_in_time,
+          assert_protocol_layer_word_error_logged_in_time, assert_protocol_layer_word_error_in_both_reports,
+          assert_protocol_layer_word_error_report_has_event, assert_protocol_layer_word_error_report_ends,
+          cover_protocol_layer_error_reported_twice, cover_protocol_layer_word_error_reported_twice,
+          cover_protocol_layer_word_error_logged_twice, cover_protocol_layer_cerror_after_word_error,
+          assume_protocol_layer_rx_clk_rate_bounded]
+
+- id: FDI-ERR-017
+  ref: {sec: 10.1, page: 524, table: 10-1}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom of the Physical Layer. pl_error may come with pl_valid at 0. The
+    Adapter still forwards it, and the Protocol Layer still logs it.
+  props: [cover_protocol_layer_error_without_valid_word]
+
+- id: PROT-ERR-001
+  ref: {sec: 10.1, page: 524, table: 10-1}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom. What the Protocol Layer does with data that comes with pl_error
+    is our choice, and it has to be written down.
+  note: >
+    A freedom. Ours drops the word and reports it on status_errUncorrectable.
+  props: [assert_protocol_layer_word_error_reported, assert_protocol_layer_word_error_report_has_event,
+          assert_word_order_no_unrequested_word, cover_protocol_layer_rx_word_error_between_words]
+
+- id: FDI-PIN-004
+  ref: {sec: 10.2, page: 539}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    One FDI instance connects one Protocol Layer to the Adapter.
+  props: []
+
+- id: FDI-PIN-007
+  ref: {sec: 10.2, page: 539}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer drives every lp_ signal, and the Adapter only reads them.
+  props: []
+
+- id: FDI-PIN-008
+  ref: {sec: 10.2, page: 539}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Without Management Transport its encodings are reserved. pl_protocol is
+    never 1000b, 1001b, 1011b, 1100b, 1101b, 1110b or 1111b, and lp_stream and
+    pl_stream are never 05h or 15h with valid data.
+  props: [assert_fdi_transfer_stream_id, assume_fdi_receive_stream_id]
+
+- id: FDI-CLK-002
+  ref: {sec: 10.2, page: 540, table: 10-3}
+  scope: na
+  why: >
+    protocol_layer has all of FDI on one clock. protocol_layer_sep deviates from
+    this rule on purpose. Its words have clocks of their own, and the state, the
+    handshakes and the sideband have a third one. The spec has no such FDI, so
+    there it is an interface between our own two blocks, with the promises of
+    this block as its rule. That each signal keeps to its clock is a matter for
+    the CDC tool.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Every FDI signal is timed to lclk.
+  props: []
+
+- id: FDI-XFER-002
+  ref: {sec: 10.2, page: 540, table: 10-3}
+  scope: na
+  why: >
+    A freedom that this block does not use. lp_irdy never comes without
+    lp_valid, so the cover the rule asks for is unreachable and was taken out.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_irdy alone only says that data may come. It may be 1 while lp_valid is 0,
+    and then nothing moves.
+  props: []
+
+- id: FDI-XFER-003
+  ref: {sec: 10.2, page: 540, table: 10-3}
+  scope: na
+  why: >
+    The meaning of a pin or a figure. The word order checks use the same
+    transfer rule.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer has lp_irdy at 1 with lp_valid for each beat it wants
+    taken. A beat with lp_valid 1 and lp_irdy 0 is not offered and is not taken.
+  props: []
+
+- id: FDI-XFER-004
+  ref: {sec: 10.2, page: 540, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_irdy is low while pl_state_sts is Reset, unless Reset was entered from
+    LinkError.
+  note: >
+    The first two are for one clock, the others for three. On three clocks an
+    offer may stand in Reset only if LinkError came since Active, for one round
+    trip from the end of Active. After an exit that isn't inside the stall Reset
+    comes later than that round trip, which is a duty of our own Adapter on
+    three clocks (assert_fdi_stall_reset_waits_for_offer_end).
+  props: [assert_fdi_transfer_no_irdy_in_reset_state, assert_fdi_transfer_no_transfer_outside_active,
+          assert_protocol_layer_no_irdy_in_reset_state, assert_protocol_layer_word_offered_only_in_active,
+          cover_protocol_layer_word_offered_after_reset, cover_protocol_layer_word_offered_in_linkerror,
+          cover_protocol_layer_word_offered_in_reset, assume_fdi_stall_reset_waits_for_offer_end]
+
+- id: FDI-XFER-005
+  ref: {sec: 10.2, page: 540, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    After a move from LinkError to Reset, lp_irdy may still be 1 for a few
+    clocks, and then falls and stays 0 for the rest of Reset.
+  note: >
+    On one clock lp_irdy is never 1 in Reset on this block, so the rule on its
+    fall there can not trigger. The Adapter's target assumes it. On three it is
+    gone after one round trip from the end of Active. The spec gives no number.
+  props: [assert_fdi_transfer_no_irdy_in_reset_state, assert_protocol_layer_no_irdy_in_reset_state,
+          cover_protocol_layer_word_offered_in_reset]
+
+- id: FDI-XFER-007
+  ref: {sec: 10.2, page: 540, table: 10-3}
+  scope: na
+  why: >
+    The meaning of a pin or a figure. The word order checks use the same
+    transfer rule.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_valid high means lp_data holds valid data in that cycle.
+  props: []
+
+- id: FDI-XFER-008
+  ref: {sec: 10.2, page: 540, table: 10-3}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_data is NBYTES bytes wide, 64 bytes in this build, and every byte of a
+    valid beat counts, since there are no byte enables.
+  props: []
+
+- id: FDI-XFER-009
+  ref: {sec: 10.2, page: 541, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_stream names the protocol and stack of the beat. The Adapter uses it only
+    while lp_valid is 1.
+  props: [assert_fdi_transfer_stream_id]
+
+- id: FDI-XFER-010
+  ref: {sec: 10.2, page: 541, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    With lp_valid high lp_stream is 04h, the value for Streaming on stack 0. 00h
+    and every value not in the table are reserved and never driven with valid
+    data.
+  props: [assert_fdi_transfer_stream_id]
+
+- id: FDI-XFER-012
+  ref: {sec: 10.2, page: 541, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A beat of lp_data moves on a rising edge of lclk exactly when pl_trdy,
+    lp_valid and lp_irdy are all 1. The Adapter takes each such beat once and no
+    other.
+  props: [assert_word_order_words_in_order, assert_word_order_accepted_word_offered_eventually, assert_word_order_no_unrequested_word,
+          assert_word_order_bypassed_word_unchanged, assert_word_order_word_count_no_overflow, assert_protocol_layer_user_and_fdi_transfer_together,
+          assert_protocol_layer_tx_ready_when_not_paused, assert_protocol_layer_tx_ready_after_round_trip, cover_protocol_layer_tx_word_held_through_retrain,
+          cover_word_order_words_back_to_back, cover_protocol_layer_word_offered_after_stall,
+          cover_protocol_layer_offer_withdrawn, assume_protocol_layer_user_word_held]
+
+- id: PROT-XFER-003
+  ref: {sec: 10.2, page: 541, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Each beat the Protocol Layer takes from the user moves over FDI once and in
+    order, except those dropped by LinkReset, Disabled, LinkError or reset.
+  props: [assert_word_order_words_in_order, assert_word_order_accepted_word_offered_eventually, assert_word_order_no_unrequested_word,
+          assert_word_order_bypassed_word_unchanged, assert_word_order_word_count_no_overflow, assert_protocol_layer_user_and_fdi_transfer_together,
+          assert_protocol_layer_tx_ready_when_not_paused, assert_protocol_layer_tx_ready_after_round_trip, cover_protocol_layer_tx_word_held_through_retrain,
+          cover_word_order_words_back_to_back, cover_protocol_layer_word_offered_after_stall,
+          cover_protocol_layer_offer_withdrawn, assume_protocol_layer_user_word_held]
+
+- id: FDI-XFER-016
+  ref: {sec: 10.2, page: 541, table: 10-3}
+  scope: na
+  why: >
+    The Protocol Layer has no other stream to tell apart, so it does not use
+    pl_stream. assume_fdi_receive_stream_id has it at 04h with pl_valid, which the Adapter
+    proves.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    pl_stream names the protocol of the received beat. The Protocol Layer uses
+    it only while pl_valid is 1.
+  props: []
+
+- id: FDI-PIN-033
+  ref: {sec: 10.2, page: 542, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_state_req is 0000b NOP, 0001b Active, 0100b L1, 1000b L2, 1001b
+    LinkReset, 1011b Retrain or 1100b Disabled.
+  props: [assert_fdi_state_req_code_defined]
+
+- id: FDI-PIN-034
+  ref: {sec: 10.2, page: 542, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer never drives a reserved lp_state_req value: 0010b, 0011b,
+    0101b, 0110b, 0111b, 1010b, 1101b, 1110b or 1111b.
+  props: [assert_fdi_state_req_code_defined]
+
+- id: FDI-ERR-022
+  ref: {sec: 10.2, page: 542, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    An error the user reports as needing the Link down raises lp_linkerror, in
+    any state and whatever lp_state_req carries.
+  props: [assert_protocol_layer_linkerror_sent_on_request, assert_protocol_layer_linkerror_has_cause,
+          cover_fdi_wake_req_asserted_for_linkerror]
+
+- id: FDI-ERR-026
+  ref: {sec: 10.2, page: 542, table: 10-3}
+  scope: na
+  why: >
+    The Adapter asserts that lp_linkerror goes ahead. Here it may rise in every
+    state and with any request, as assert_protocol_layer_linkerror_sent_on_request has no other
+    condition.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_linkerror goes ahead of any state change, stall or request under way. The
+    Protocol Layer may raise it with any value on lp_state_req.
+  props: []
+
+- id: FDI-PIN-040
+  ref: {sec: 10.2, page: 542, table: 10-3}
+  scope: na
+  why: >
+    No port says up or down. The state is passed on, which assert_protocol_layer_link_state_visible
+    shows.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer treats the Link as up in Active, Active.PMNAK, Retrain,
+    L1 and L2, and as down in Reset, LinkReset, Disabled and LinkError.
+  props: []
+
+- id: FDI-ERR-034
+  ref: {sec: 10.2, page: 543, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In Raw Format the Protocol Layer's correctable error log takes pl_error or
+    pl_cerror.
+  props: [assert_protocol_layer_error_reported, assert_protocol_layer_report_has_error]
+
+- id: FDI-ERR-035
+  ref: {sec: 10.2, page: 543, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    pl_cerror always goes to the correctable log. Whether pl_error also counts
+    as uncorrectable is our choice, and it has to be written down.
+  props: [assert_protocol_layer_error_reported, assert_protocol_layer_report_has_error,
+          assert_protocol_layer_word_error_reported, assert_protocol_layer_word_error_logged,
+          assert_protocol_layer_correctable_report_has_event, assert_protocol_layer_correctable_report_ends,
+          assert_protocol_layer_correctable_report_enabled]
+
+- id: FDI-ERR-039
+  ref: {sec: 10.2, page: 543, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer logs pl_nferror and passes it on to software.
+  props: [assert_protocol_layer_error_reported, assert_protocol_layer_report_has_error]
+
+- id: PROT-ERR-002
+  ref: {sec: 10.2, page: 543, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer shows pl_trainerror to software as a fatal error.
+  props: [assert_protocol_layer_error_reported, assert_protocol_layer_report_has_error, cover_fdi_link_info_trainerror_until_linkerror_exit,
+          assume_fdi_link_info_trainerror_held_through_linkerror]
+
+- id: FDI-RXACT-003
+  ref: {sec: 10.2, page: 543, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The two signals step through request up, status up, request down, status
+    down, in that order.
+  props: [assert_fdi_receive_active_sts_rises_after_req, assert_fdi_receive_active_sts_falls_after_req_falls, cover_fdi_receive_handshake,
+          cover_fdi_receive_second_handshake, assume_fdi_receive_active_req_rises_in_allowed_state, assume_fdi_receive_active_req_falls_after_sts]
+
+- id: FDI-RXACT-004
+  ref: {sec: 10.2, page: 543, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer raises lp_rx_active_sts only once it can take data on
+    every cycle.
+  note: >
+    Readiness shows as no word lost from the rise of lp_rx_active_sts on, also
+    when the receive clock has not ticked since.
+  props: [assert_word_order_accepted_word_offered_eventually, assert_word_order_words_in_order, cover_protocol_layer_rx_word_on_first_edge,
+          cover_protocol_layer_rx_word_after_parked_clock]
+
+- id: FDI-PIN-049
+  ref: {sec: 10.2, page: 544, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer stores both values when pl_protocol_vld is 1,
+    pl_inband_pres is 1 and pl_state_sts is Reset.
+  note: >
+    Raw is the only format we build, and the registers behind these outputs have
+    its values from reset on. So a block that never stores them passes as well.
+    This is open and not unreachable. It closes when the Streaming formats come
+    and assume_fdi_link_info_sampled_protocol_is_streaming_raw lets them in.
+  props: [assert_protocol_layer_negotiated_protocol_held, assert_protocol_layer_no_protocol_before_negotiation]
+
+- id: FDI-PIN-050
+  ref: {sec: 10.2, page: 544, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer keeps the stored values, whatever the pins do, until
+    pl_state_sts is Reset with pl_inband_pres 0.
+  props: [assert_protocol_layer_negotiated_protocol_held, cover_protocol_layer_protocol_held_in_linkerror,
+          assume_fdi_link_info_protocol_stable_while_sampled, assume_fdi_link_info_protocol_valid_before_active,
+          assume_fdi_link_info_protocol_valid_falls_only_when_down]
+
+- id: FDI-STALL-001
+  ref: {sec: 10.2, page: 544, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Once pl_stallreq is 1 the Protocol Layer finishes the Flit it has started
+    and starts no new one.
+  note: >
+    On one clock a word may begin in the first two cycles of pl_stallreq, by the
+    decision on Stall. On three it may begin for one round trip between the
+    clocks. The Adapter takes every word until
+    lp_stallack, so none is lost.
+  props: [assert_fdi_stall_no_new_word_after_req, assert_protocol_layer_no_new_word_during_stall,
+          cover_protocol_layer_word_starts_after_stall_req, cover_fdi_stall_offer_pending_in_stall]
+
+- id: FDI-STALL-002
+  ref: {sec: 10.2, page: 544, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_stallack high means the Protocol Layer has stopped at a whole Flit.
+  props: [assert_fdi_stall_ack_at_clean_boundary, assert_fdi_stall_no_offer_while_acked]
+
+- id: FDI-STALL-003
+  ref: {sec: 10.2, page: 544, table: 10-3}
+  scope: na
+  why: >
+    A recommendation.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A recommendation. The lp_stallack logic should run on a clock that is never
+    gated.
+  props: []
+
+- id: FDI-PIN-053
+  ref: {sec: 10.2, page: 544, table: 10-3}
+  scope: na
+  why: >
+    It only says what the value may be used for. It is passed on to the user as
+    it is, which the checks on the status outputs show.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer may drive the Link Training/Retraining status bit from
+    pl_phyinrecenter. This is a freedom and not a duty.
+  props: []
+
+- id: FDI-PIN-057
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: na
+  why: >
+    It only says what the value may be used for. It is passed on to the user as
+    it is, which the checks on the status outputs show.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer uses pl_speedmode only while pl_state_sts is Active,
+    Active.PMNAK or Retrain.
+  props: []
+
+- id: FDI-PIN-060
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: na
+  why: >
+    It only says what the value may be used for. It is passed on to the user as
+    it is, which the checks on the status outputs show.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer uses pl_max_speedmode only when pl_state_sts goes from
+    Reset to Active.
+  props: []
+
+- id: FDI-PIN-063
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: na
+  why: >
+    It only says what the value may be used for. It is passed on to the user as
+    it is, which the checks on the status outputs show.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer uses pl_lnk_cfg only while pl_state_sts is Active,
+    Active.PMNAK or Retrain.
+  props: []
+
+- id: FDI-WAKE-005
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer has to notice pl_clk_req even while its own lclk is
+    gated.
+  props: []
+
+- id: FDI-WAKE-006
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    pl_clk_req and lp_clk_ack step through request up, acknowledge up, request
+    down, acknowledge down, in that order. A tied pl_clk_req stays 1 for good.
+  props: [assert_req_ack_ack_held_while_req, assert_req_ack_ack_released_eventually, cover_fdi_clock_req_second_handshake,
+          cover_req_ack_handshake, cover_req_ack_handshakes_back_to_back, cover_req_ack_req_and_ack_held,
+          assume_req_ack_req_held_until_ack, assume_req_ack_req_rises_after_ack_falls, assume_req_ack_tied_req_held]
+
+- id: FDI-WAKE-007
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A Protocol Layer that gates its clocks has them running before it raises
+    lp_clk_ack.
+  props: []
+
+- id: FDI-WAKE-009
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_clk_ack rises only while pl_clk_req is 1 and falls only after pl_clk_req
+    has fallen.
+  props: [assert_req_ack_ack_rises_after_req, assert_req_ack_ack_held_while_req]
+
+- id: FDI-WAKE-010
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Without clock gating the Protocol Layer returns pl_clk_req as lp_clk_ack
+    after one or more lclk cycles.
+  note: >
+    The spec names no number of cycles. assert_fdi_clock_req_ack_within_limit shows that this
+    block needs two at most.
+  props: [assert_req_ack_ack_eventually, assert_fdi_clock_req_ack_within_limit]
+
+- id: FDI-WAKE-012
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_wake_req and pl_wake_ack step through request up, acknowledge up, request
+    down, acknowledge down, in that order.
+  note: >
+    lp_wake_req never falls once it is up, so the phases after the acknowledge
+    do not occur.
+  props: [assert_req_ack_req_held_until_ack, assert_req_ack_tied_req_never_drops, assume_req_ack_ack_rises_after_req,
+          assume_req_ack_ack_held_while_req, assume_req_ack_ack_eventually]
+
+- id: FDI-WAKE-014
+  ref: {sec: 10.2, page: 545, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A Protocol Layer without clock gating may tie lp_wake_req to 1. This is a
+    freedom and not a duty.
+  props: [assert_req_ack_tied_req_never_drops, cover_protocol_layer_wake_req_held_in_active, cover_req_ack_req_and_ack_held]
+
+- id: FDI-CFG-075
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Each cycle with pl_cfg_vld high carries one phase, and the Protocol Layer
+    takes it in that cycle, since there is no ready signal.
+  note: >
+    Only completions come in, as page 268 says that "currently only Register
+    Access requests and completions are permitted on the FDI sideband", and note
+    a of Table 7-2 that "no requests are permitted from Adapter to Protocol
+    Layer over FDI sideband". A wrong phase count or order would break the
+    parity result that these prove for each kind of packet.
+  props: [assert_protocol_layer_linkerror_after_header_error, assert_protocol_layer_header_error_in_time,
+          assert_protocol_layer_linkerror_after_data_error, assert_protocol_layer_data_error_in_time,
+          assume_fdi_config_completion_opcode, assume_fdi_config_completion_phases_without_gap,
+          assume_fdi_config_completion_upper_data_zero]
+
+- id: FDI-CFG-077
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Every credited packet costs exactly one credit, whether it has no data, 32
+    bits or 64 bits.
+  props: []
+
+- id: FDI-CFG-079
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so no credit is
+    ever owed and none is returned (assert_fdi_config_no_credit_from_protocol_layer).
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Each lclk edge with pl_cfg_crd or lp_cfg_crd at 1 returns one credit, so two
+    cycles in a row return two.
+
+- id: FDI-CFG-080
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: na
+  why: >
+    The register port stays unconnected in the chip, so the rule can
+    not trigger and is not proven here. assert_fdi_config_no_req_without_register_port proves that none
+    is ever sent. The shared file has the rule for a Protocol Layer that sends
+    requests, and the Adapter's target assumes it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer starts out of reset with the full design time credit
+    count.
+  props: []
+
+- id: FDI-CFG-083
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_cfg carries sideband packets to the Adapter. Its width is 8, 16 or 32
+    bits, 32 in this build.
+  props: []
+
+- id: FDI-CFG-085
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: na
+  why: >
+    The meaning of a pin. assert_fdi_config_no_credit_from_protocol_layer shows it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_cfg_crd gives the Adapter back the credits it spent on pl_cfg packets.
+  props: []
+
+- id: FDI-CFG-086
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer returns one credit on lp_cfg_crd for each credited packet
+    it took. Completions take no credit and the Adapter sends nothing else, so
+    lp_cfg_crd stays 0.
+  note: >
+    The Adapter sends no credited packet, so a credit is never owed.
+  props: [assert_fdi_config_no_credit_from_protocol_layer]
+
+- id: FDI-CFG-087
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Adapter starts out of reset with the full credit count, and the Protocol
+    Layer doesn't pulse lp_cfg_crd to hand out the first credits.
+  note: >
+    The Adapter sends no credited packet, so a credit is never owed.
+  props: [assert_fdi_config_no_credit_from_protocol_layer]
+
+- id: FDI-CFG-088
+  ref: {sec: 10.2, page: 546, table: 10-3}
+  scope: na
+  why: >
+    Can not trigger, as nothing is sent on lp_cfg and lp_cfg_crd stays 0, which
+    assert_fdi_config_no_req_without_register_port and assert_fdi_config_no_credit_from_protocol_layer prove.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer has lp_wake_req and pl_wake_ack both high before it
+    pulses lp_cfg_crd.
+  props: []
+
+- id: FDI-RST-002
+  ref: {sec: 10.2.1, page: 547}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Both sides of FDI are reset from one source. FDI has no reset pin of its
+    own.
+  props: []
+
+- id: FDI-RST-004
+  ref: {sec: 10.2.1, page: 547}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Every lp_ signal is 0 when the Protocol Layer comes out of reset, so
+    lp_state_req reads NOP. A tied lp_stream is the exception.
+  note: >
+    Every lp output has a check of its own.
+  props: [assert_fdi_transfer_outputs_low_in_reset, assert_fdi_transfer_data_zero_in_reset, assert_fdi_state_req_nop_in_reset,
+          assert_fdi_receive_active_sts_low_in_reset, assert_fdi_stall_ack_low_in_reset, assert_req_ack_ack_low_in_reset,
+          assert_protocol_layer_wake_req_low_after_reset, assert_fdi_config_req_low_in_reset]
+
+- id: FDI-RST-005
+  ref: {sec: 10.2.1, page: 547}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_stream and pl_stream are either constant 04h from reset on, or 0 out of
+    reset. The Protocol Layer keeps this for lp_stream and the Adapter for
+    pl_stream.
+  props: [assert_fdi_transfer_stream_id_in_reset, assert_fdi_transfer_tied_stream_id_stable,
+          assume_fdi_receive_stream_id_in_reset, assume_fdi_receive_tied_stream_id_stable]
+
+- id: FDI-CLK-003
+  ref: {sec: 10.2.2, page: 547}
+  scope: na
+  why: >
+    protocol_layer has all of FDI on one clock. protocol_layer_sep deviates from
+    this rule on purpose. Its words have clocks of their own, and the state, the
+    handshakes and the sideband have a third one. The spec has no such FDI, so
+    there it is an interface between our own two blocks, with the promises of
+    this block as its rule. That each signal keeps to its clock is a matter for
+    the CDC tool.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Both sides of FDI run on one clock domain.
+  props: []
+
+- id: FDI-CLK-004
+  ref: {sec: 10.2.2, page: 547}
+  scope: na
+  why: >
+    protocol_layer has all of FDI on one clock. protocol_layer_sep deviates from
+    this rule on purpose. Its words have clocks of their own, and the state, the
+    handshakes and the sideband have a third one. The spec has no such FDI, so
+    there it is an interface between our own two blocks, with the promises of
+    this block as its rule. That each signal keeps to its clock is a matter for
+    the CDC tool.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The six cfg signals are in the same clock domain as the mainband signals.
+  props: []
+
+- id: FDI-CLK-005
+  ref: {sec: 10.2.2, page: 547}
+  scope: na
+  why: >
+    protocol_layer has all of FDI on one clock. protocol_layer_sep deviates from
+    this rule on purpose. Its words have clocks of their own, and the state, the
+    handshakes and the sideband have a third one. The spec has no such FDI, so
+    there it is an interface between our own two blocks, with the promises of
+    this block as its rule. That each signal keeps to its clock is a matter for
+    the CDC tool.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Every FDI signal changes on lclk. We have no Management Transport, so there
+    is no exception.
+  props: []
+
+- id: FDI-CLK-007
+  ref: {sec: 10.2.2, page: 547}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A clock crossing inside either block must not break any FDI rule at the
+    pins.
+  props: []
+
+- id: FDI-XFER-018
+  ref: {sec: 10.2.2, page: 547}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer takes a received beat on every cycle pl_valid is high and
+    never overflows inside.
+  props: [assert_word_order_words_in_order, assert_word_order_accepted_word_offered_eventually, assert_word_order_no_unrequested_word,
+          assert_word_order_bypassed_word_unchanged, assert_word_order_word_count_no_overflow, cover_word_order_words_back_to_back]
+
+- id: FDI-CLK-008
+  ref: {sec: 10.2.3, page: 547}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom. Either side may gate its clocks while pl_state_sts is Reset,
+    LinkReset or Disabled, and never in Active, Active.PMNAK or Retrain. A side
+    that never gates still does both handshakes.
+  props: []
+
+- id: FDI-CLK-009
+  ref: {sec: 10.2.3, page: 547}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Neither side gates its clocks while pl_state_sts is LinkError.
+  props: []
+
+- id: FDI-WAKE-017
+  ref: {sec: 10.2.3.1, page: 547}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer may raise lp_wake_req whenever it needs the Adapter's
+    clocks, also while the Adapter's lclk is gated.
+  props: [cover_fdi_wake_req_state_req_before_wake_ack]
+
+- id: FDI-WAKE-020
+  ref: {sec: 10.2.3.1, page: 547}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    When lp_state_req asks to leave Reset, LinkReset or Disabled, the Protocol
+    Layer does an lp_wake_req and pl_wake_ack handshake for that request. The
+    request may show before the acknowledge.
+  props: [assert_fdi_wake_req_asserted_for_state_req]
+
+- id: FDI-WAKE-021
+  ref: {sec: 10.2.3.1, page: 547}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    When lp_linkerror rises in Reset, LinkReset or Disabled, the Protocol Layer
+    does an lp_wake_req and pl_wake_ack handshake for it. lp_linkerror may rise
+    before the acknowledge.
+  props: [assert_fdi_wake_req_asserted_for_linkerror, cover_fdi_wake_req_asserted_for_linkerror]
+
+- id: FDI-WAKE-022
+  ref: {sec: 10.2.3.1, page: 547}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_wake_req stays 1 until pl_wake_ack is 1, and rises again only after
+    pl_wake_ack is back to 0. A tied lp_wake_req stays 1 for good.
+  note: >
+    lp_wake_req never falls once it is up, so the phases after the acknowledge
+    do not occur.
+  props: [assert_req_ack_req_held_until_ack, assert_req_ack_tied_req_never_drops, assume_req_ack_ack_rises_after_req,
+          assume_req_ack_ack_held_while_req, assume_req_ack_ack_eventually]
+
+- id: FDI-WAKE-023
+  ref: {sec: 10.2.3.1, page: 547}
+  scope: na
+  why: >
+    Can not trigger, as nothing is sent on lp_cfg and lp_cfg_crd stays 0, which
+    assert_fdi_config_no_req_without_register_port and assert_fdi_config_no_credit_from_protocol_layer prove.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer does the wake handshake before it sends a packet on
+    lp_cfg. Table 10-3 asks the same of a credit on lp_cfg_crd.
+  props: []
+
+- id: FDI-WAKE-025
+  ref: {sec: 10.2.3.1, page: 548}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    pl_wake_ack stays 1 as long as lp_wake_req is 1. Of the two falling edges,
+    that of lp_wake_req comes first.
+  note: >
+    lp_wake_req never falls once it is up, so the phases after the acknowledge
+    do not occur.
+  props: [assert_req_ack_req_held_until_ack, assert_req_ack_tied_req_never_drops, assume_req_ack_ack_rises_after_req,
+          assume_req_ack_ack_held_while_req, assume_req_ack_ack_eventually]
+
+- id: FDI-WAKE-026
+  ref: {sec: 10.2.3.1, page: 548}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom of the Protocol Layer. It may hold lp_wake_req until the state it
+    asked for shows, and through Active, Retrain and LinkError. The Adapter
+    holds pl_wake_ack all that time.
+  props: [assert_req_ack_tied_req_never_drops, cover_protocol_layer_wake_req_held_in_active, cover_req_ack_req_and_ack_held]
+
+- id: FDI-WAKE-028
+  ref: {sec: 10.2.3.1, page: 548}
+  scope: na
+  why: >
+    Can not trigger, as nothing is sent on lp_cfg and lp_cfg_crd stays 0, which
+    assert_fdi_config_no_req_without_register_port and assert_fdi_config_no_credit_from_protocol_layer prove.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_cfg and lp_cfg_vld start a packet only while lp_wake_req and pl_wake_ack
+    are both high, and both stay high until the last phase.
+  props: []
+
+- id: FDI-WAKE-030
+  ref: {sec: 10.2.3.2, page: 548}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Every rise of pl_clk_req is answered by lp_clk_ack, in every state.
+  note: >
+    The spec names no number of cycles. assert_fdi_clock_req_ack_within_limit shows that this
+    block needs two at most.
+  props: [assert_req_ack_ack_eventually, assert_fdi_clock_req_ack_within_limit]
+
+- id: FDI-WAKE-031
+  ref: {sec: 10.2.3.2, page: 548}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_clk_ack rises at least one lclk after pl_clk_req rises, and never in the
+    same cycle.
+  props: [assert_req_ack_ack_rises_after_req]
+
+- id: FDI-WAKE-032
+  ref: {sec: 10.2.3.2, page: 548}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_clk_ack rises only when the Protocol Layer's clocks are running again.
+  props: []
+
+- id: FDI-WAKE-033
+  ref: {sec: 10.2.3.2, page: 548}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_clk_ack stays 1 as long as pl_clk_req is 1. Of the two falling edges,
+    that of pl_clk_req comes first.
+  props: [assert_req_ack_ack_held_while_req, assert_req_ack_ack_released_eventually, cover_fdi_clock_req_second_handshake,
+          cover_req_ack_handshake, cover_req_ack_handshakes_back_to_back, cover_req_ack_req_and_ack_held,
+          assume_req_ack_req_held_until_ack, assume_req_ack_req_rises_after_ack_falls, assume_req_ack_tied_req_held]
+
+- id: FDI-CLK-011
+  ref: {sec: 10.2.3.2, page: 548}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer doesn't gate just because pl_clk_req is low. It also
+    needs pl_state_sts to allow gating and its own work to be finished.
+  props: []
+
+- id: FDI-WAKE-039
+  ref: {sec: 10.2.3.2, page: 548}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom of the Adapter. pl_inband_pres and pl_phyinrecenter may rise
+    before or after pl_clk_req does. The Protocol Layer works with either order.
+  props: [cover_fdi_clock_req_level_change_before_req, cover_fdi_clock_req_req_before_level_change, cover_fdi_clock_req_linkerror_before_req,
+          assume_fdi_clock_req_asserted_before_state_exit, assume_fdi_clock_req_error_reports_only_with_clocks_on, assume_fdi_clock_req_asserted_after_linkerror_entry,
+          assume_fdi_clock_req_linkerror_held_until_handshake]
+
+- id: FDI-WAKE-050
+  ref: {sec: 10.2.3.2, page: 549}
+  scope: na
+  why: >
+    A matter for the CDC and clock tools. No clock is gated in this block and no
+    gated clock is on its ports.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A Protocol Layer gated in Reset stays gated until pl_inband_pres is 1.
+  props: []
+
+- id: FDI-INIT-007
+  ref: {sec: 10.2.3.2, page: 549}
+  scope: na
+  why: >
+    The wait binds only a Protocol Layer whose clock is gated in Reset, and ours
+    isn't. It may ask early, which cover_protocol_layer_active_req_before_inband_pres shows.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In Reset, lp_state_req goes from NOP to Active only while pl_inband_pres is
+    1.
+
+- id: FDI-WAKE-052
+  ref: {sec: 10.2.3.2, page: 549}
+  scope: na
+  why: >
+    The return to NOP is a condition for gating the clock, and no clock is
+    gated.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    If pl_inband_pres falls in Reset, lp_state_req goes back to NOP before the
+    Protocol Layer gates its clocks. The gating itself is a freedom.
+  props: []
+
+- id: FDI-XFER-019
+  ref: {sec: 10.2.4, page: 549, figure: 10-14}
+  scope: na
+  why: >
+    The meaning of a pin or a figure. The word order checks use the same
+    transfer rule.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A beat moves in each cycle where lp_irdy, pl_trdy and lp_valid are all 1,
+    and in no other cycle.
+  props: []
+
+- id: FDI-XFER-020
+  ref: {sec: 10.2.4, page: 550, figure: 10-14}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    While lp_valid and lp_irdy are 1 and pl_trdy is 0, lp_data and lp_stream
+    stay the same until the beat is taken.
+  props: [assert_rdi_tx_offer_held_until_accepted, assert_rdi_tx_data_held_until_accepted]
+
+- id: FDI-XFER-021
+  ref: {sec: 10.2.4, page: 549}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer works with any pattern of pl_trdy, any fall and any
+    length of wait.
+  note: >
+    pl_trdy is free in Active, so any pattern of it is covered.
+  props: [assert_word_order_accepted_word_offered_eventually, assert_protocol_layer_tx_ready_when_not_paused, assert_protocol_layer_tx_ready_after_round_trip,
+          assert_rdi_tx_offer_held_until_accepted, assume_fdi_transfer_trdy_low_in_reset, assume_fdi_transfer_trdy_only_in_allowed_state]
+
+- id: FDI-XFER-022
+  ref: {sec: 10.2.4, page: 549}
+  scope: na
+  why: >
+    A word of 64 bytes is whole, so no Flit has a second beat. By decision F12.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Once a Flit of several beats has started, lp_valid and lp_irdy stay 1 until
+    its last beat is taken. Only pl_trdy may pause it.
+  props: []
+
+- id: FDI-XFER-023
+  ref: {sec: 10.2.4, page: 550}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A received beat moves in every cycle where pl_valid is 1. The Protocol Layer
+    takes each one in that cycle, in order, and loses none.
+  props: [assert_word_order_words_in_order, assert_word_order_accepted_word_offered_eventually, assert_word_order_no_unrequested_word,
+          assert_word_order_bypassed_word_unchanged, assert_word_order_word_count_no_overflow, cover_word_order_words_back_to_back]
+
+- id: FDI-XFER-024
+  ref: {sec: 10.2.4, page: 550}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    pl_valid may drop at any time, in the middle of a Flit too, and the Protocol
+    Layer still puts out the same data in the same order.
+  props: [assert_word_order_words_in_order, assert_word_order_accepted_word_offered_eventually, assert_word_order_no_unrequested_word,
+          assert_word_order_bypassed_word_unchanged, assert_word_order_word_count_no_overflow, cover_word_order_words_back_to_back]
+
+- id: FDI-RXACT-007
+  ref: {sec: 10.2.7, page: 552}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Adapter raises pl_rx_active_req before it passes any data up, and the
+    Protocol Layer answers it in the end with lp_rx_active_sts.
+  props: [assert_fdi_receive_active_sts_asserted_eventually]
+
+- id: FDI-RXACT-008
+  ref: {sec: 10.2.7, page: 552}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer doesn't start sending because of pl_rx_active_req. It
+    sends only once pl_state_sts is Active and by the rules of pl_trdy.
+  props: [assert_fdi_transfer_no_transfer_outside_active, assert_protocol_layer_word_offered_only_in_active]
+
+- id: FDI-RXACT-009
+  ref: {sec: 10.2.7, page: 552}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Closing or opening the receiver while pl_state_sts stays Active doesn't stop
+    data from the Protocol Layer to the Adapter.
+  props: [assert_word_order_accepted_word_offered_eventually, cover_protocol_layer_tx_while_receiver_closes]
+
+- id: FDI-RXACT-011
+  ref: {sec: 10.2.7, page: 553}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_rx_active_sts rises only while pl_rx_active_req is 1.
+  props: [assert_fdi_receive_active_sts_rises_after_req]
+
+- id: FDI-RXACT-013
+  ref: {sec: 10.2.7, page: 553}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_rx_active_sts rises at least one lclk after pl_rx_active_req rises, and
+    no path without a flop joins the two.
+  props: [assert_fdi_receive_active_sts_rises_after_req]
+
+- id: FDI-RXACT-014
+  ref: {sec: 10.2.7, page: 553}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    With both signals at 1 in Reset, Retrain or Active, the Protocol Layer takes
+    data on every pl_valid, even before pl_state_sts is Active.
+  note: >
+    Words may be lost from LinkReset, Disabled or LinkError on, until the
+    receiver has closed and opens again after FDI has left the state. Every
+    later one comes out, whichever edge of the receive clock it comes with, also
+    when that clock stood still in between. An Adapter that enters LinkReset or
+    Disabled with the receiver open may lose words for longer, and
+    assert_fdi_receive_closed_before_down_state on its side rules that out.
+  props: [assert_word_order_accepted_word_offered_eventually, assert_word_order_words_in_order, cover_protocol_layer_rx_word_on_first_edge,
+          cover_protocol_layer_rx_word_after_parked_clock, cover_protocol_layer_rx_word_in_reset_state, cover_protocol_layer_rx_word_in_retrain,
+          cover_protocol_layer_rx_word_in_pmnak]
+
+- id: FDI-RXACT-016
+  ref: {sec: 10.2.7, page: 553}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_rx_active_sts falls after pl_rx_active_req has fallen, in whatever state
+    FDI is, and never while pl_rx_active_req is 1.
+  props: [assert_fdi_receive_active_sts_deasserted_eventually, assert_fdi_receive_active_sts_falls_after_req_falls, assert_fdi_receive_active_sts_held_while_requested]
+
+- id: FDI-RXACT-019
+  ref: {sec: 10.2.7, page: 553}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom of the Adapter. The pair may go down and up again while
+    pl_state_sts stays Active, and the Protocol Layer has to follow it.
+  props: [cover_fdi_receive_reopened_within_active]
+
+- id: FDI-INIT-012
+  ref: {sec: 10.2.8, page: 553, figure: 10-20}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    After pl_inband_pres rises, the Protocol Layer sets lp_state_req to Active,
+    whichever side started the training. It may wait for pl_protocol_vld first,
+    so the Adapter raises pl_protocol_vld without waiting for the request.
+  note: >
+    Active is asked for whoever started the training, and in whatever format the
+    exchange ends, as the spec makes no exception. assume_fdi_link_info_sampled_protocol_is_streaming_raw leaves only
+    Raw here.
+  props: [assert_protocol_layer_active_req_after_inband_pres, cover_protocol_layer_active_without_user_request, cover_fdi_state_reset_to_active,
+          cover_fdi_link_info_inband_pres_rises_again]
+
+- id: PROT-STATE-001
+  ref: {sec: 10.2.8, page: 553, figure: 10-20}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    pl_inband_pres alone makes the Protocol Layer ask for Active on
+    lp_state_req. It needs no request of the user for that. Only a request of
+    the user for LinkReset, Disabled or LinkError holds it back. One for Retrain
+    doesn't, as the Adapter ignores Retrain in Reset (Table 10-4).
+  note: >
+    Active is asked for whoever started the training, and in whatever format the
+    exchange ends, as the spec makes no exception. assume_fdi_link_info_sampled_protocol_is_streaming_raw leaves only
+    Raw here.
+  props: [assert_protocol_layer_active_req_after_inband_pres, cover_protocol_layer_active_without_user_request, cover_fdi_state_reset_to_active,
+          cover_fdi_link_info_inband_pres_rises_again, assert_protocol_layer_reset_req_dropped_only_by_user,
+          cover_protocol_layer_active_despite_retrain_request]
+
+- id: FDI-INIT-013
+  ref: {sec: 10.2.8, page: 553, figure: 10-20}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The request for Active in Reset comes with the lp_wake_req handshake.
+  props: [assert_fdi_wake_req_asserted_for_state_req]
+
+- id: FDI-PM-010
+  ref: {sec: 10.2.9, page: 555}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The time to ask for L1 or L2 is our own choice, and our Protocol Layer never
+    asks. lp_state_req is never L1 or L2.
+  props: [assert_fdi_state_no_power_state_req, assume_fdi_state_no_power_state]
+
+- id: FDI-PM-020
+  ref: {sec: 10.2.9, page: 555}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    On seeing Active.PMNAK the Protocol Layer sets lp_state_req to Active.
+  note: >
+    Active.PMNAK is left free on the input, though ours never asks for a power
+    state.
+  props: [assert_fdi_state_req_changes_after_pmnak]
+
+- id: FDI-PM-022
+  ref: {sec: 10.2.9, page: 556}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer keeps taking received data in Active and Active.PMNAK,
+    except where the receive handshake has closed it.
+  note: >
+    Words may be lost from LinkReset, Disabled or LinkError on, until the
+    receiver has closed and opens again after FDI has left the state. Every
+    later one comes out, whichever edge of the receive clock it comes with, also
+    when that clock stood still in between. An Adapter that enters LinkReset or
+    Disabled with the receiver open may lose words for longer, and
+    assert_fdi_receive_closed_before_down_state on its side rules that out.
+  props: [assert_word_order_accepted_word_offered_eventually, assert_word_order_words_in_order, cover_protocol_layer_rx_word_on_first_edge,
+          cover_protocol_layer_rx_word_after_parked_clock, cover_protocol_layer_rx_word_in_reset_state, cover_protocol_layer_rx_word_in_retrain,
+          cover_protocol_layer_rx_word_in_pmnak]
+
+- id: FDI-STATE-027
+  ref: {sec: 10.3, page: 559}
+  scope: na
+  why: >
+    Every check that names Active takes Active.PMNAK with it, through is_active.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Every rule for Active holds in Active.PMNAK too, such as data transfer,
+    pl_trdy, stall, the receive handshake and the clock rules.
+  props: []
+
+- id: FDI-XFER-032
+  ref: {sec: 10.3.1, page: 559, figure: 10-26}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Byte n of a 64B beat is on byte n of the bus, lowest byte first.
+  note: >
+    The compare covers all 512 bits of a word that is picked freely.
+  props: [assert_word_order_words_in_order]
+
+- id: FDI-XFER-033
+  ref: {sec: 10.3.1, page: 559, figure: 10-26}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Bit n of a byte is on bit n of its byte lane. No bits are swapped.
+  note: >
+    The compare covers all 512 bits of a word that is picked freely.
+  props: [assert_word_order_words_in_order]
+
+- id: FDI-XFER-034
+  ref: {sec: 10.3.1, page: 559, figure: 10-26}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_data and pl_data use the same byte and bit order, so data sent by one
+    side comes out in the same places on the other.
+  note: >
+    The compare covers all 512 bits of a word that is picked freely.
+  props: [assert_word_order_words_in_order]
+
+- id: FDI-XFER-035
+  ref: {sec: 10.3.1, page: 559, figure: 10-26}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The beats of a larger unit go in rising byte order, bytes 0 to 63 first,
+    then 64 to 127, and so on. In Raw Format this means that beats keep their
+    order through both blocks.
+  note: >
+    The compare covers all 512 bits of a word that is picked freely.
+  props: [assert_word_order_words_in_order]
+
+- id: FDI-XFER-036
+  ref: {sec: 10.3.1, page: 559, figure: 10-26}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom. Beats of one unit need not come on cycles in a row.
+  props: [cover_fdi_transfer_offer_waits_for_trdy, cover_fdi_transfer_transfers_back_to_back]
+
+- id: FDI-XFER-037
+  ref: {sec: 10.3.1, page: 560, figure: 10-27}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    With any other bus width the bytes still go in rising order.
+  props: []
+
+- id: FDI-XFER-040
+  ref: {sec: 10.3.1, page: 561}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The FDI width times the lclk rate has to be at least the Link rate. x16 at
+    32 GT/s is 64 bytes per ns, so 64B needs lclk at 1 GHz.
+  props: []
+
+- id: FDI-XFER-043
+  ref: {sec: 10.3.1, page: 562}
+  scope: na
+  why: >
+    A size or build setting, fixed by the port list.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    In Raw Format we choose the FDI width. It is 64 bytes here.
+  props: []
+
+- id: FDI-STALL-007
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Both sides have the stall handshake, and every pl_stallreq is answered by
+    lp_stallack in the end.
+  props: [assert_fdi_stall_ack_eventually, assume_fdi_stall_offer_drained_eventually, assume_fdi_stall_req_released_eventually]
+
+- id: FDI-STALL-008
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    When lp_stallack rises no Flit is left half sent.
+  props: [assert_fdi_stall_ack_at_clean_boundary, assert_fdi_stall_no_offer_while_acked]
+
+- id: FDI-STALL-010
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_stallack is 0 when the domain comes out of reset.
+  props: [assert_fdi_stall_ack_low_in_reset, assume_fdi_stall_req_low_in_reset]
+
+- id: FDI-STALL-013
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_stallack rises only while pl_stallreq is 1.
+  props: [assert_fdi_stall_ack_rises_after_req]
+
+- id: FDI-STALL-014
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_stallack doesn't rise while an offered beat still waits for pl_trdy, or
+    in the middle of a Flit.
+  props: [assert_fdi_stall_ack_at_clean_boundary]
+
+- id: FDI-STALL-016
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_stallack falls only while pl_stallreq is 0, or in reset.
+  props: [assert_fdi_stall_ack_falls_after_req_falls]
+
+- id: FDI-STALL-017
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    While lp_stallack is 1, lp_valid is 0 and lp_irdy is 0.
+  props: [assert_fdi_stall_no_offer_while_acked]
+
+- id: FDI-STALL-020
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    lp_stallack answers pl_stallreq one lclk later at the earliest, and no path
+    without a flop joins the two.
+  props: [assert_fdi_stall_ack_rises_after_req]
+
+- id: FDI-STALL-021
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A stall handshake is complete only after pl_stallreq up, lp_stallack up,
+    pl_stallreq down and lp_stallack down.
+  props: [assert_fdi_stall_ack_rises_after_req, assert_fdi_stall_ack_falls_after_req_falls, assert_fdi_stall_ack_released_eventually,
+          cover_fdi_stall_handshake, cover_fdi_stall_second_handshake, cover_fdi_stall_retrain_during_handshake,
+          cover_fdi_stall_retrain_after_handshake, cover_fdi_stall_linkerror_during_stall,
+          assume_fdi_stall_req_rises_with_ack_low, assume_fdi_stall_req_falls_with_ack_high, assume_fdi_stall_active_exit_after_stall,
+          assume_fdi_stall_state_change_after_handshake]
+
+- id: FDI-STALL-022
+  ref: {sec: 10.3.2, page: 563}
+  scope: na
+  why: >
+    A recommendation.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A recommendation. lp_stallack runs on a clock that is never gated.
+  props: []
+
+- id: FDI-STALL-023
+  ref: {sec: 10.3.2, page: 563}
+  scope: na
+  why: >
+    A recommendation.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A recommendation. The stall handshake shouldn't take longer than it has to.
+  props: []
+
+- id: FDI-STATE-030
+  ref: {sec: 10.3.3, page: 564, table: 10-4}
+  scope: na
+  why: >
+    A general duty. The rules for each state assert it.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer changes lp_state_req to suit pl_state_sts, and doesn't
+    leave up a request the state ignores when it wants something else.
+  props: []
+
+- id: FDI-STATE-048
+  ref: {sec: 10.3.3.1, page: 565}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    To leave Reset the Protocol Layer changes lp_state_req from NOP to Active,
+    LinkReset or Disabled.
+  props: [assert_fdi_state_req_from_nop_leaves_reset]
+
+- id: FDI-STATE-049
+  ref: {sec: 10.3.3.1, page: 565}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    After each entry to Reset the Protocol Layer shows NOP for at least one lclk
+    before any request, also when the user's request is already there.
+  props: [assert_fdi_state_nop_before_new_req_in_reset, assert_fdi_state_nop_eventually_in_reset]
+
+- id: FDI-STATE-067
+  ref: {sec: 10.3.3.4, page: 566}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer sets lp_state_req to Retrain only when the stored format
+    is Raw Format.
+  note: >
+    It asks in Active.PMNAK as well, where all rules of Active apply.
+  props: [assert_protocol_layer_retrain_only_in_raw_format, assert_protocol_layer_retrain_req_sent,
+          assert_protocol_layer_retrain_only_by_user, cover_protocol_layer_retrain_req_in_pmnak]
+
+- id: FDI-STATE-071
+  ref: {sec: 10.3.3.4, page: 567}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    After Active to Retrain the Protocol Layer shows NOP and then Active on
+    lp_state_req to come back, also when nobody on this side asked for the
+    Retrain. Otherwise the Link stays in Retrain. Active never follows directly
+    on another request there, as that is no change from NOP.
+  note: >
+    In the first cycle of Retrain the request is still one from before, so the
+    change to Active is not judged there. A NOP comes after it.
+  props: [assert_protocol_layer_nop_during_retrain, assert_protocol_layer_active_req_after_retrain_nop,
+          cover_protocol_layer_retrain_without_user_request, cover_fdi_state_active_after_retrain,
+          assert_protocol_layer_retrain_active_req_from_nop,
+          cover_protocol_layer_other_req_withdrawn_in_retrain,
+          cover_protocol_layer_active_req_at_retrain_entry]
+
+- id: FDI-STATE-076
+  ref: {sec: 10.3.3.4, page: 567}
+  scope: na
+  why: >
+    A freedom that this block does not use. It never shows NOP for four cycles
+    in Retrain before it asks for Active, so the cover the rule asks for is
+    unreachable and was taken out.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom of the Protocol Layer. It may hold the Link in Retrain by keeping
+    lp_state_req at NOP, and the Adapter waits for it.
+  props: []
+
+- id: FDI-STATE-077
+  ref: {sec: 10.3.3.5, page: 567}
+  scope: na
+  why: >
+    The meaning of a state.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    LinkReset is the state that passes a device or Link reset to the remote.
+  props: []
+
+- id: FDI-STATE-081
+  ref: {sec: 10.3.3.5, page: 567}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Once pl_state_sts is LinkReset the Protocol Layer empties its transmit and
+    receive pipelines. No beat from before LinkReset comes out after the next
+    bring-up.
+  note: >
+    No word is ever inside the block, as one leaves the user only in the cycle
+    in which FDI takes it. So the word that still waits is the user's to flush,
+    and the assume lets it take that word back in the down states and in the
+    Reset after them. The word model starts empty after the down state, so a
+    word from before it would be one that never went in.
+  props: [assert_word_order_no_unrequested_word, assert_word_order_words_in_order, assert_fdi_transfer_no_transfer_outside_active,
+          assert_protocol_layer_word_offered_only_in_active, assert_protocol_layer_user_and_fdi_transfer_together,
+          cover_protocol_layer_user_withdraws_word, assume_protocol_layer_user_word_held]
+
+- id: FDI-STATE-093
+  ref: {sec: 10.3.3.6, page: 568}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    Once pl_state_sts is Disabled the Protocol Layer empties its transmit and
+    receive pipelines. No beat from before Disabled comes out after the next
+    bring-up.
+  note: >
+    No word is ever inside the block, as one leaves the user only in the cycle
+    in which FDI takes it. So the word that still waits is the user's to flush,
+    and the assume lets it take that word back in the down states and in the
+    Reset after them. The word model starts empty after the down state, so a
+    word from before it would be one that never went in.
+  props: [assert_word_order_no_unrequested_word, assert_word_order_words_in_order, assert_fdi_transfer_no_transfer_outside_active,
+          assert_protocol_layer_word_offered_only_in_active, assert_protocol_layer_user_and_fdi_transfer_together,
+          cover_protocol_layer_user_withdraws_word, assume_protocol_layer_user_word_held]
+
+- id: FDI-STATE-100
+  ref: {sec: 10.3.3.7, page: 568}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    One lclk after it has seen LinkError the Protocol Layer cleans out its own
+    data path, whether or not pl_trdy ever rises. No old beat goes out later.
+  note: >
+    No word is ever inside the block, as one leaves the user only in the cycle
+    in which FDI takes it. So the word that still waits is the user's to flush,
+    and the assume lets it take that word back in the down states and in the
+    Reset after them. The word model starts empty after the down state, so a
+    word from before it would be one that never went in.
+  props: [assert_word_order_no_unrequested_word, assert_word_order_words_in_order, assert_fdi_transfer_no_transfer_outside_active,
+          assert_protocol_layer_word_offered_only_in_active, assert_protocol_layer_user_and_fdi_transfer_together,
+          cover_protocol_layer_user_withdraws_word, assume_protocol_layer_user_word_held,
+          assert_fdi_stall_offer_ends_in_linkerror, assert_fdi_stall_answered_in_linkerror,
+          cover_fdi_stall_offer_ends_in_linkerror, cover_fdi_stall_waits_in_linkerror,
+          cover_fdi_stall_linkerror_lasts]
+
+- id: FDI-INIT-028
+  ref: {sec: 10.3.3.8, page: 570}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom of the Protocol Layer. It may hold back NOP to Active for as long
+    as it likes to keep the Link from training.
+  note: >
+    With pl_inband_pres at 1 the block asks for Active by itself, so there it
+    does not use the freedom.
+  props: [assert_protocol_layer_training_only_by_user, cover_protocol_layer_training_delayed_by_user]
+
+- id: FDI-STATE-118
+  ref: {sec: 10.3.3.8, page: 571}
+  scope: na
+  why: >
+    A duty of the user of the Protocol Layer, which has to be written down for
+    that user.
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    LinkReset and Disabled don't wait for traffic to finish. If the protocol
+    needs a quiet Link first, the Protocol Layer or software sees to it before
+    asking.
+  props: []
+
+- id: PROT-STATE-002
+  ref: {sec: 10.3.3.8, page: 571}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A user request for LinkReset or Disabled turns into the same request on
+    lp_state_req, in the states where the Adapter considers it. The note says
+    the text holds for both.
+  note: >
+    The user may take a request back at any time. While it keeps one up it shows
+    without a gap, which is our own promise, as the spec has no sentence for it.
+  props: [assert_protocol_layer_linkreset_req_sent, assert_protocol_layer_disabled_req_sent,
+          assert_protocol_layer_linkreset_only_by_user, assert_protocol_layer_disabled_only_by_user,
+          assert_protocol_layer_state_req_without_gap, assert_protocol_layer_reset_req_dropped_only_by_user,
+          assert_protocol_layer_reset_req_change_through_nop, cover_protocol_layer_state_req_repeated,
+          cover_protocol_layer_request_withdrawn, cover_protocol_layer_reset_req_replaced]
+
+- id: FDI-STATE-125
+  ref: {sec: 10.3.3.8, page: 571}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    A freedom of the Protocol Layer. On the side that got the request, it may
+    ask for Disabled or LinkReset again after FDI has gone back to Reset.
+  props: [cover_protocol_layer_linkreset_twice]
+
+- id: FDI-STATE-128
+  ref: {sec: 10.3.3.8, page: 571}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    To come back from LinkReset or Disabled the Protocol Layer drives Active
+    until pl_state_sts is Reset, then NOP, and then Active again. Either side
+    may do so. A request for Retrain that is still held doesn't stop it, as the
+    Adapter ignores it in all states in which the Link is down.
+  props: [assert_protocol_layer_active_req_leaves_down_state, assert_protocol_layer_state_req_without_gap,
+          assert_fdi_state_nop_before_new_req_in_reset, cover_fdi_state_active_after_linkreset,
+          cover_fdi_state_active_after_disabled, cover_fdi_state_withdrawn_active_req_in_disabled,
+          cover_fdi_state_withdrawn_active_req_in_linkerror,
+          cover_protocol_layer_down_state_exit_despite_retrain_request]
+
+- id: FDI-STATE-130
+  ref: {sec: 10.3.5.1, page: 575, figure: 10-31}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The flow runs in this order: lp_state_req LinkReset, request message to the
+    remote, remote pl_state_sts LinkReset and response, local pl_state_sts
+    LinkReset, RDI to LinkReset. The exit is Active on FDI, RDI to Reset, FDI to
+    Reset, then NOP and Active on FDI and RDI, then training.
+  props: [cover_protocol_layer_linkreset_to_active]
+
+- id: FDI-STATE-134
+  ref: {sec: 10.3.5.2, page: 576, figure: 10-32}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The flow runs in this order: lp_linkerror 1 on FDI, then on RDI, the RDI
+    LinkError messages, RDI LinkError, FDI LinkError. The exit is Active with
+    lp_linkerror 0, RDI to Reset, FDI to Reset, then NOP and Active.
+  props: [cover_protocol_layer_linkerror_to_active, cover_fdi_state_active_after_linkerror]
+
+- id: FDI-ERR-052
+  ref: {sec: 10.3.5.2, page: 576, figure: 10-32}
+  scope: in
+  owner: [protocol_layer, protocol_layer_sep]
+  text: >
+    The Protocol Layer holds the Link in LinkError by keeping lp_linkerror at 1
+    for as long as it needs.
+  props: [assert_protocol_layer_linkerror_held_for_user, assert_protocol_layer_linkerror_released,
+          assert_protocol_layer_linkerror_held_until_state, assume_fdi_state_linkerror_held_while_requested]
