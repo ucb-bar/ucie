@@ -1,0 +1,13 @@
+# Adapter's timeout comes from its own register, not from the trainer's or
+# the PHY's next to it, and is the same for everything in it that waits
+#,Name,Source Instance,Source Signal,Destination Instance,Destination Signal
+CONNECTION,register_to_adapter,regTop,io_vendorToPhy_adapterTimeout,dut,io_regs_timeoutCycles
+CONNECTION,register_to_mailbox,regTop,io_vendorToPhy_adapterTimeout,dut.d2dSideband.mailbox,io_timeoutCycles
+CONNECTION,register_to_exchange,regTop,io_vendorToPhy_adapterTimeout,dut.linkManager.initSM,io_timeoutCycles
+CONNECTION,register_to_requests,regTop,io_vendorToPhy_adapterTimeout,dut.linkManager.requester,io_timeoutCycles
+CONNECTION,register_to_fdi_stall,regTop,io_vendorToPhy_adapterTimeout,dut.fdiStallRequester,io_timeout
+# Chip's own controls pass the bridge unchanged
+#,Name,Source Instance,Source Signal,Destination Instance,Destination Signal
+CONNECTION,controls_power_good,,ctrl_pwrGood,,phy_ctrl_pwrGood
+CONNECTION,controls_retry_amount,,ctrl_retryTrainingAmt,,phy_ctrl_retryTrainingAmt
+CONNECTION,controls_repair_clock_bypass,,ctrl_repairClkBypass,,phy_ctrl_repairClkBypass
