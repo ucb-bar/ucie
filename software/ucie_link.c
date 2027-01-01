@@ -141,38 +141,39 @@ unsigned ucie_link_width_lanes(uint32_t width)
 }
 
 /* Members are copied as 32-bit words, so any other type is refused */
-#define SETTING(member, reg, field)                             \
-	{ _Generic(((struct ucie_link_config *)0)->member,      \
-	  uint32_t: offsetof(struct ucie_link_config, member)), \
-	  UCIEREG_##reg, UCIEREG_##reg##_##field##_MASK,        \
-	  UCIEREG_##reg##_##field##_SHIFT }
+#define SETTING(member, reg, field)                                   \
+	_Generic(((struct ucie_link_config *)0)->member,              \
+		uint32_t: offsetof(struct ucie_link_config, member)), \
+		UCIEREG_##reg, UCIEREG_##reg##_##field##_MASK,        \
+		UCIEREG_##reg##_##field##_SHIFT
 
 /* Where each member goes. The last register of a member is the one read. */
 static const struct setting {
 	size_t member;
 	uint32_t reg, mask, shift;
 } settings[] = {
-	SETTING(speed, LINK_CAP, MAX_LINK_SPEED),
-	SETTING(retries, RETRY_TRAINING, AMT),
-	SETTING(skip_repairclk, REPAIR_CLK_BYPASS, VALUE),
-	SETTING(has_tx_eq, PART_CAPABILITY, TXEQ_SUPPORT),
-	SETTING(tx_eq, PHY_CTRL, TX_EQ_EN),
-	SETTING(tx_swing, PART_CAPABILITY, TX_VSWING),
-	SETTING(tx_adjust, PART_CAPABILITY, TARR_SUPPORT),
-	SETTING(tx_adjust, PHY_CTRL, TARR_EN),
-	SETTING(free_running_clock, PHY_CTRL, RX_CLK_MODE_SEL),
-	SETTING(quadrature_clock, PART_CAPABILITY, RX_CLOCK_PHASE),
-	SETTING(quadrature_clock, PHY_CTRL, RX_CLK_PHASE_SEL),
-	SETTING(rx_term_at_rate, LINK_TERMINATION, RX_TERM_AT_RATE),
-	SETTING(tx_words_in_phy, PHY_WORDS, TX_WORDS_IN_PHY),
-	SETTING(rx_words_in_phy, PHY_WORDS, RX_WORDS_IN_PHY),
-	SETTING(vendor_id, VENDOR_ID, CHIP_VENDOR_ID),
-	SETTING(remote_rx_terminated, LINK_INTEGRATION, REMOTE_RX_TERMINATED),
-	SETTING(remote_rx_term_at_rate, LINK_TERMINATION,
-		REMOTE_RX_TERM_AT_RATE),
-	SETTING(remote_postamble_words, LINK_INTEGRATION,
-		REMOTE_RX_POSTAMBLE_WORDS),
-	SETTING(park_clock_low, LINK_INTEGRATION, TX_CLK_PARK_LOW),
+	{ SETTING(speed, LINK_CAP, MAX_LINK_SPEED) },
+	{ SETTING(retries, RETRY_TRAINING, AMT) },
+	{ SETTING(skip_repairclk, REPAIR_CLK_BYPASS, VALUE) },
+	{ SETTING(has_tx_eq, PART_CAPABILITY, TXEQ_SUPPORT) },
+	{ SETTING(tx_eq, PHY_CTRL, TX_EQ_EN) },
+	{ SETTING(tx_swing, PART_CAPABILITY, TX_VSWING) },
+	{ SETTING(tx_adjust, PART_CAPABILITY, TARR_SUPPORT) },
+	{ SETTING(tx_adjust, PHY_CTRL, TARR_EN) },
+	{ SETTING(free_running_clock, PHY_CTRL, RX_CLK_MODE_SEL) },
+	{ SETTING(quadrature_clock, PART_CAPABILITY, RX_CLOCK_PHASE) },
+	{ SETTING(quadrature_clock, PHY_CTRL, RX_CLK_PHASE_SEL) },
+	{ SETTING(rx_term_at_rate, LINK_TERMINATION, RX_TERM_AT_RATE) },
+	{ SETTING(tx_words_in_phy, PHY_WORDS, TX_WORDS_IN_PHY) },
+	{ SETTING(rx_words_in_phy, PHY_WORDS, RX_WORDS_IN_PHY) },
+	{ SETTING(vendor_id, VENDOR_ID, CHIP_VENDOR_ID) },
+	{ SETTING(remote_rx_terminated, LINK_INTEGRATION,
+		  REMOTE_RX_TERMINATED) },
+	{ SETTING(remote_rx_term_at_rate, LINK_TERMINATION,
+		  REMOTE_RX_TERM_AT_RATE) },
+	{ SETTING(remote_postamble_words, LINK_INTEGRATION,
+		  REMOTE_RX_POSTAMBLE_WORDS) },
+	{ SETTING(park_clock_low, LINK_INTEGRATION, TX_CLK_PARK_LOW) },
 };
 
 static uint32_t module_width(const struct ucie_link *link)
