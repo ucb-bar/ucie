@@ -1,38 +1,46 @@
+//| mill-version: 1.1.2
 package build
 
-import mill._
-import scalalib._
-import publish._
+import mill.*
 import mill.api.BuildCtx
+import mill.scalalib.*
+import mill.scalalib.publish.*
+
+object Versions {
+  val scala = "2.13.18"
+  val chisel = "7.9.0"
+  val substrate = "0.1.1"
+  val scalatest = "3.2.19"
+}
 
 trait UcieModule extends ScalaModule {
-  def scalaVersion = "2.13.18"
-  def chiselVersion = "7.9.0"
+  def scalaVersion = Versions.scala
 
+  def mvnDeps = Seq(
+    mvn"org.chipsalliance::chisel:${Versions.chisel}"
+  )
   def scalacPluginMvnDeps = Seq(
-    mvn"org.chipsalliance:::chisel-plugin:${chiselVersion}"
+    mvn"org.chipsalliance:::chisel-plugin:${Versions.chisel}"
   )
 }
 
 object `package` extends UcieModule, PublishModule {
-  def publishVersion = "0.0.1"
   def artifactName = "ucie"
+  def publishVersion = "0.0.1"
 
   def moduleDeps = Seq(testchipip)
-
-  def mvnDeps = Seq(
-    mvn"org.chipsalliance::chisel:${chiselVersion}",
-    mvn"io.github.ucb-substrate::chippy:0.1.1",
-    mvn"io.github.ucb-substrate::diplomacy:0.1.1",
-    mvn"io.github.ucb-substrate::cde:0.1.1",
-    mvn"io.github.ucb-substrate::rocketchip:0.1.1",
+  def mvnDeps = super.mvnDeps() ++ Seq(
+    mvn"io.github.ucb-substrate::chippy:${Versions.substrate}",
+    mvn"io.github.ucb-substrate::diplomacy:${Versions.substrate}",
+    mvn"io.github.ucb-substrate::cde:${Versions.substrate}",
+    mvn"io.github.ucb-substrate::rocketchip:${Versions.substrate}"
   )
 
   def pomSettings = PomSettings(
     description = "An open-source UCIe implementation",
     organization = "edu.berkeley.cs",
     url = "https://github.com/ucb-bar/ucie",
-    licenses = Seq(License.MIT),
+    licenses = Seq(License.`BSD-3-Clause`),
     versionControl = VersionControl.github("ucb-bar", "ucie"),
     developers = Seq(
       Developer("rohanku", "Rohan Kumar", "https://github.com/rohanku"),
@@ -40,14 +48,38 @@ object `package` extends UcieModule, PublishModule {
     )
   )
 
-  // Vendored from the `chiplet-router` branch of https://github.com/ucb-bar/testchipip, which
-  // carries the chiplet link support (`testchipip.soc.ChipletLink*`) that published testchipip
-  // releases do not.
+  object test extends ScalaTests, TestModule.ScalaTest {
+    def mvnDeps = Seq(
+      mvn"org.scalatest::scalatest:${Versions.scalatest}"
+    )
+    def testParallelism = false
+
+    // Elaboration of UcieTL overflows the default JVM stack
+    def forkArgs = Seq("-Xss64m")
+
+    // Mill caches the PATH of the first run. As an input it is read in every
+    // run, so the tests find the simulators of the current shell.
+    def shellPath = Task.Input { Task.env.get("PATH") }
+    def javaHomePathForkEnv = Task {
+      val javaHomeBin =
+        (javaHome().fold(os.Path(sys.props("java.home")))(_.path) / "bin").toString
+      Map("PATH" -> shellPath().fold(javaHomeBin)(p => s"$javaHomeBin:$p"))
+    }
+  }
+
+  // Submodule with the branch `chiplet-router`, as the published releases have
+  // no chiplet link (`testchipip.soc.ChipletLink*`)
   object testchipip extends UcieModule, PublishModule {
     def publishVersion = "0.1.1-chiplet-router"
 
     def sources = Task.Sources("src/main/scala")
     def resources = Task.Sources("src/main/resources")
+
+    def mvnDeps = super.mvnDeps() ++ Seq(
+      mvn"io.github.ucb-substrate::cde:${Versions.substrate}",
+      mvn"io.github.ucb-substrate::rocketchip:${Versions.substrate}",
+      mvn"io.github.ucb-substrate::rocketchip-blocks:${Versions.substrate}"
+    )
 
     def pomSettings = PomSettings(
       description = "Test chip IP, vendored for chiplet link support",
@@ -57,106 +89,33 @@ object `package` extends UcieModule, PublishModule {
       versionControl = VersionControl.github("ucb-bar", "testchipip"),
       developers = Seq()
     )
-
-    def mvnDeps = Seq(
-      mvn"org.chipsalliance::chisel:${chiselVersion}",
-      mvn"io.github.ucb-substrate::cde:0.1.1",
-      mvn"io.github.ucb-substrate::rocketchip:0.1.1",
-      mvn"io.github.ucb-substrate::rocketchip-blocks:0.1.1",
-    )
   }
 
-  // Spec-view wrappers and formal targets. Kept out of the main module so
-  // none of it ships with the RTL. See verif/ at the repo root.
+  // Verilog for the verification, called by verif/run.py. A module of its own,
+  // so the wrappers are not published with the RTL.
   object verif extends UcieModule {
     def verifRoot = BuildCtx.workspaceRoot / os.up / "verif"
 
     def moduleDeps = Seq(build)
     def sources = Task.Sources(verifRoot / "chisel")
 
-    // Read at startup, since Mill needs the names before compiling anything.
+    // Build settings of the RTL and its checkers, such as "serRatio=16"
+    def settings = Task.Input { Task.env.getOrElse("UCIE_SETTINGS", "") }
+
+    // two_die is not in targets.txt, as it has no proofs
     def targetNames = BuildCtx.watchValue(
       os.read.lines(verifRoot / "targets.txt").map(_.trim).filter(_.nonEmpty)
-    )
+    ) :+ "two_die"
 
-    object target extends Cross[VerifTarget](targetNames)
-    trait VerifTarget extends Cross.Module[String] {
+    object target extends Cross[Target](targetNames)
+    trait Target extends Cross.Module[String] {
       def rtl = Task {
         verif.runner().run(
-          Seq(crossValue, Task.dest.toString),
+          Seq(crossValue, Task.dest.toString, verif.settings()),
           mainClass = "edu.berkeley.cs.uciedigital.verif.VerifElab"
         )
         PathRef(Task.dest)
       }
-
-      def formalInputs =
-        Task.Sources(verifRoot / "formal")
-      // jg comes from the caller's PATH. Mill's daemon keeps the env it
-      // started with, so pass the current one through.
-      def toolPath = Task.Input { Task.env.get("PATH") }
-
-      // A failing run throws, so only clean results are cached.
-      def formal = Task {
-        formalInputs()
-        run(rtl().path, Task.dest, toolPath(), Seq.empty)
-        PathRef(Task.dest)
-      }
-
-      // Opens the Jasper GUI on the same setup. It is never cached.
-      def debug() = Task.Command {
-        run(rtl().path, Task.dest, toolPath(), Seq("--gui"))
-      }
-
-      private def run(
-          elab: os.Path,
-          work: os.Path,
-          path: Option[String],
-          extra: Seq[String]
-      )(implicit ctx: mill.api.TaskCtx): Unit = {
-        val script = verifRoot / "formal" / "flow" / "run_formal.sh"
-        val res = os.proc(script, crossValue, elab, work, extra).call(
-          env = path.map("PATH" -> _).toMap,
-          stdout = os.Inherit,
-          stderr = os.Inherit,
-          check = false
-        )
-        if (res.exitCode != 0) Task.fail(s"$crossValue failed, see $work")
-      }
-    }
-
-    object sim extends ScalaTests, TestModule.ScalaTest {
-      def sources = Task.Sources(verifRoot / "sim")
-      def mvnDeps = Seq(mvn"org.scalatest::scalatest:3.2.19")
-      def testParallelism = false
-      def shellPath = Task.Input { Task.env.get("PATH") }
-      def javaHomePathForkEnv = Task {
-        val javaHomeBin =
-          (javaHome().fold(os.Path(sys.props("java.home")))(_.path) / "bin").toString
-        Map("PATH" -> shellPath().fold(javaHomeBin)(p => s"$javaHomeBin:$p"))
-      }
-    }
-  }
-
-  object test extends ScalaTests, TestModule.ScalaTest {
-    def mvnDeps = Seq(
-      mvn"org.scalatest::scalatest:3.2.19",
-    )
-    def testParallelism = false
-    // Chisel's FIRRTL converter recurses once per command, so elaborating
-    // UcieTL overflows the default JVM stack.
-    def forkArgs = Seq("-Xss64m")
-
-    // Mill's own `javaHomePathForkEnv` reads PATH in a cached task that nothing
-    // invalidates, so the forked tests -- and the simulators they spawn -- keep
-    // whatever PATH the shell had the first time it ran. Reading PATH through
-    // an input re-reads it every run, so a PATH change (e.g. putting Spectre
-    // ahead of another Cadence install for xrun's `amsspice`) takes effect.
-    def shellPath = Task.Input { Task.env.get("PATH") }
-    def javaHomePathForkEnv = Task {
-      val javaHomeBin =
-        (javaHome().fold(os.Path(sys.props("java.home")))(_.path) / "bin").toString
-      Map("PATH" -> shellPath().fold(javaHomeBin)(p => s"$javaHomeBin:$p"))
     }
   }
 }
-
