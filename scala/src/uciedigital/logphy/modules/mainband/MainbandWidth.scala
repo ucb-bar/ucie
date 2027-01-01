@@ -1,12 +1,10 @@
-/*
-  The Lane width code of each mainband direction
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
 
-// One valid per direction, because REPAIRMB may change only one
+/** New width codes, with one valid for each direction, as REPAIRMB may change
+  * only one.
+  */
 class MainbandWidthWrite extends Bundle {
   val txValid = Bool()
   val txCode = UInt(3.W)
@@ -14,6 +12,9 @@ class MainbandWidthWrite extends Bundle {
   val rxCode = UInt(3.W)
 }
 
+/** Stores the width code of each mainband direction. All Lanes are in use until
+  * a repair changes it.
+  */
 class MainbandWidth extends Module {
   val io = IO(new Bundle {
     val resetWidth = Input(Bool())
@@ -22,14 +23,14 @@ class MainbandWidth extends Module {
     val rxCode = Output(UInt(3.W))
   })
 
-  // Training starts at every Lane PARAM negotiates, and a x8 Target Link
-  // Width is applied in REPAIRMB so the remote hears it
+  // Training starts with all Lanes that PARAM negotiated. A Target Link Width
+  // of x8 is applied in REPAIRMB, so that the remote is informed, and a degrade
+  // by software in REPAIR.
   val fullWidth = "b011".U(3.W)
 
   val txCode = RegInit(fullWidth)
   val rxCode = RegInit(fullWidth)
 
-  // A software degrade arrives through REPAIR
   when(io.resetWidth) {
     txCode := fullWidth
     rxCode := fullWidth
@@ -42,7 +43,9 @@ class MainbandWidth extends Module {
   io.rxCode := rxCode
 }
 
-// One valid, because the apply degrade resp follows both
+/** Width codes that both sides agreed on, with a single valid, as the apply
+  * degrade resp follows both.
+  */
 class MainbandWidthApply extends Bundle {
   val valid = Bool()
   val txCode = UInt(3.W)
