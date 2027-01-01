@@ -1,11 +1,10 @@
-/*
-  Valid framing per 8 UI group, 0x0F with a byte and 0x00 without
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
 
+/** Framing of the Valid Lane in groups of 8 UI, 0x0F for a byte and 0x00 for
+  * idle.
+  */
 object ValidFraming {
   val GroupUI = 8
   val DataGroup = 0x0f
@@ -13,7 +12,7 @@ object ValidFraming {
   def framePattern(serRatio: Int): UInt =
     VecInit(Seq.tabulate(serRatio)(i => ((i % GroupUI) < 4).B)).asUInt
 
-  // Per group, because a burst can start or end part way through a word
+  // For each group, as a burst can start or end within a word
   def groups(valid: UInt, serRatio: Int): Seq[UInt] =
     Seq.tabulate(serRatio / GroupUI)(g =>
       valid(GroupUI * g + GroupUI - 1, GroupUI * g)
@@ -22,10 +21,7 @@ object ValidFraming {
   def hasData(valid: UInt, serRatio: Int): Bool =
     groups(valid, serRatio).map(_ === DataGroup.U(GroupUI.W)).reduce(_ || _)
 
-  def isIdle(valid: UInt, serRatio: Int): Bool =
-    groups(valid, serRatio).map(_ === 0.U(GroupUI.W)).reduce(_ && _)
-
-  // A rotation by part of a group shows here. A whole group rotation does not.
+  // Detects a rotation by part of a group, but not one by whole groups
   def isBad(valid: UInt, serRatio: Int): Bool =
     groups(valid, serRatio)
       .map(g => g =/= DataGroup.U(GroupUI.W) && g =/= 0.U(GroupUI.W))
