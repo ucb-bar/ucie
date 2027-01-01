@@ -1,22 +1,24 @@
-/*
-  Elaboration entry point for the D2D Adapter
- */
-
 package edu.berkeley.cs.uciedigital.elaboration
 
-import edu.berkeley.cs.uciedigital.rdi._
 import circt.stage.ChiselStage
+import edu.berkeley.cs.uciedigital.config.UcieSettings
 import edu.berkeley.cs.uciedigital.d2dadapter._
-import edu.berkeley.cs.uciedigital.fdi._
-import edu.berkeley.cs.uciedigital.common._
-import edu.berkeley.cs.uciedigital.sideband._
+import edu.berkeley.cs.uciedigital.regs.UcieRegMap
 
+/** Emits the Verilog of the D2D Adapter. */
 object MainD2DAdapter extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
     new D2DAdapter(
-      new FdiParams(64, 32),
-      RdiParams(64, 32),
-      new SidebandParams()
+      s.fdiParams,
+      s.rdiParams,
+      s.sidebandParams,
+      s.queueDepths,
+
+      // PHY register block alone
+      Seq(UcieRegMap.DvsecPageSize -> UcieRegMap.D2dPhySize),
+      s.afe.separateDivClocks,
+      s.afe.serRatio
     ),
     args = Array("-td", "./generatedVerilog/d2dadapter"),
     firtoolOpts = Settings.production
