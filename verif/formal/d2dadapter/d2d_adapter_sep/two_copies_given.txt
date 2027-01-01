@@ -1,0 +1,4 @@
+# Rule proven in d2d_adapter that excludes states the step can't exclude
+# itself. A capability message that is sent was queued before, which writes the
+# register that is logged now. assert_adapter_inside_inv_started_new.
+!a.dut.linkManager.initSM.left || a.dut.linkManager.initSM.advCapSentPayload == b.dut.linkManager.initSM.advCapSentPayload

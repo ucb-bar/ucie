@@ -1,0 +1,8 @@
+# Data that is valid only with its valid signal. Without it the block may not
+# use the data.
+rdi_plCfg a.rdi_plCfgVld
+rdi_plData a.rdi_plValid
+fdi_lpCfg a.fdi_lpCfgVld
+fdi_lp(Data|Stream) a.fdi_lpValid && a.fdi_lpIrdy
+regs_mailboxSideband_req_bits_\w+ a.regs_mailboxSideband_req_valid
+regs_sidebandRegTarget_resp_bits_\w+ a.regs_sidebandRegTarget_resp_valid

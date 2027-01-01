@@ -1,0 +1,8 @@
+# Rules proven in d2d_adapter that exclude states the step can't exclude itself.
+#
+# Capability message that is sent was queued before, which writes the register
+# that is logged now. assert_adapter_inside_inv_started_new.
+!a.dut.linkManager.initSM.left || a.dut.linkManager.initSM.advCapSentPayload == b.dut.linkManager.initSM.advCapSentPayload
+# `lp_irdy` on RDI is high for a word or for the query after a stall, never for
+# both at once. assert_inv_asks_shut.
+!(a.dut.d2dMainband.txAsking && a.dut.d2dMainband.txGate.io_out)
