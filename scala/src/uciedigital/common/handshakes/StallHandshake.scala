@@ -1,36 +1,32 @@
-/*
-  The requester side of the stall handshake, shared by RDI and FDI. RDI and
-  FDI Raw Format stall on each exit from Active to Retrain, PM, LinkReset or
-  Disabled. FDI Flit Mode stalls only on a PM exit.
- */
-
 package edu.berkeley.cs.uciedigital.common
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.UcieTiming
 
+/** Control and status for the owner of the stall. */
 class StallRequesterCtrlIO extends Bundle {
   val startStall = Input(Bool())
   val releaseStall = Input(Bool())
-  val downstreamQuiesced = Input(Bool())
+  val downstreamStopped = Input(Bool())
   val awaitingAck = Output(Bool())
   val isStalled = Output(Bool())
-  val inIdle = Output(Bool())
   val timedOut = Output(Bool())
 }
 
-class StallRequester(timeoutCycles: Int) extends Module {
-  require(timeoutCycles > 1)
-
+/** Requests a stall on RDI or FDI. The request rises only while the ack is low
+  * and falls only while it is high. A late ack is only reported.
+  */
+class StallRequester extends Module {
   val io = IO(new Bundle {
     val ctrl = new StallRequesterCtrlIO
     val req = Output(Bool())
     val ack = Input(Bool())
+
+    // In cycles, 0 for no timeout
+    val timeout = Input(UInt(UcieTiming.timerWidth.W))
   })
 
-  // ===========================================================================
-  // State machine
-  // ===========================================================================
   object State extends ChiselEnum {
     val sIDLE, sWAIT_ACK_ASSERT, sSTALLED, sWAIT_ACK_DEASSERT = Value
   }
@@ -41,9 +37,8 @@ class StallRequester(timeoutCycles: Int) extends Module {
 
   switch(currentState) {
     is(State.sIDLE) {
-      // The request may assert only while the ack is low, and only while this
-      // layer can still accept data
-      when(io.ctrl.startStall && !io.ack && !io.ctrl.downstreamQuiesced) {
+      // Rises only while the ack is low and this layer can still accept data
+      when(io.ctrl.startStall && !io.ack && !io.ctrl.downstreamStopped) {
         nextState := State.sWAIT_ACK_ASSERT
       }
     }
@@ -53,8 +48,7 @@ class StallRequester(timeoutCycles: Int) extends Module {
       }
     }
     is(State.sSTALLED) {
-      // Also wait for the ack. This side must wait even when a peer breaks the
-      // rules and de-asserts its ack early.
+      // Waits for the ack, even if it falls too early
       when(io.ctrl.releaseStall && io.ack) {
         nextState := State.sWAIT_ACK_DEASSERT
       }
@@ -66,37 +60,23 @@ class StallRequester(timeoutCycles: Int) extends Module {
     }
   }
 
-  // ===========================================================================
-  // Outputs
-  // ===========================================================================
-  // Register pl_stallreq, because RDI sends it into another clock domain and
-  // the state decode can glitch. Loading it from nextState adds no delay.
+  // Flop, as pl_stallreq crosses clocks on RDI. Loading it from nextState
+  // adds no delay.
   val reqReg = RegInit(false.B)
   reqReg := nextState === State.sWAIT_ACK_ASSERT ||
     nextState === State.sSTALLED
   io.req := reqReg
   io.ctrl.awaitingAck := currentState === State.sWAIT_ACK_ASSERT
   io.ctrl.isStalled := currentState === State.sSTALLED
-  io.ctrl.inIdle := currentState === State.sIDLE
 
-  // ===========================================================================
-  // Timeout
-  // ===========================================================================
-  // Count only while the peer must send an edge. In sSTALLED this side waits
-  // for its own work, which has its own 8 ms bound on RDI.
+  // Counts while the other side owes an edge or the request can't rise. In
+  // sSTALLED this side does its own work, which RDI limits separately.
   val handshakeOutstanding =
-    (currentState === State.sIDLE && io.ctrl.startStall) ||
+    (currentState === State.sIDLE && io.ctrl.startStall &&
+      (io.ack || io.ctrl.downstreamStopped)) ||
       (currentState === State.sWAIT_ACK_ASSERT) ||
       (currentState === State.sWAIT_ACK_DEASSERT)
 
-  // Report the timeout only. The request may de-assert only while lp_stallack
-  // is asserted, so a timeout cannot withdraw it.
-  val timeoutCounter = RegInit(0.U(log2Ceil(timeoutCycles).W))
-  val timedOut = timeoutCounter === (timeoutCycles - 1).U
-  when(!handshakeOutstanding) {
-    timeoutCounter := 0.U
-  }.elsewhen(!timedOut) {
-    timeoutCounter := timeoutCounter + 1.U
-  }
-  io.ctrl.timedOut := handshakeOutstanding && timedOut
+  io.ctrl.timedOut := handshakeOutstanding &&
+    PhyTimers.expired(PhyTimers.cyclesWaited(handshakeOutstanding), io.timeout)
 }
