@@ -1,0 +1,648 @@
+# RDI as the Physical Layer drives it. The signal list, the state machine and
+# its request rules, the stall handshake, bring up and PM. The mainband data
+# rules are in mainband.yaml, the req/ack handshakes in handshakes.yaml and
+# the pins LogicalPhy drives from other blocks in link_training.yaml (LP-*).
+# Every request for L1 or L2 is refused, so rules on what happens in them are
+# marked na.
+
+# ---------------------------------------------------------------------------
+# Signals (Table 10-1)
+# ---------------------------------------------------------------------------
+
+- id: RDI-VAL-01
+  ref: {sec: 10.1.1, page: 529}
+  scope: in
+  owner: [rdi_reset_values]
+  text: >
+    Every RDI signal the Physical Layer drives is 0 coming out of reset, data
+    included, because the two sides may leave reset a few clocks apart.
+  note: >
+    pl_lnk_cfg is part of it, although 0 is no width.
+  props: [assert_rdi_reset_values_pl_trdy, assert_rdi_reset_values_pl_valid, assert_rdi_reset_values_pl_data,
+          assert_rdi_reset_values_pl_state_sts, assert_rdi_reset_values_pl_inband_pres,
+          assert_rdi_reset_values_pl_error, assert_rdi_reset_values_pl_correctable_error, assert_rdi_reset_values_pl_nonfatal_error,
+          assert_rdi_reset_values_pl_train_error, assert_rdi_reset_values_pl_phy_in_recenter,
+          assert_rdi_reset_values_pl_stall_req, assert_rdi_reset_values_pl_speedmode,
+          assert_rdi_reset_values_pl_max_speedmode, assert_rdi_reset_values_pl_lnk_cfg,
+          assert_rdi_reset_values_pl_clk_req, assert_rdi_reset_values_pl_wake_ack, assert_rdi_reset_values_pl_cfg,
+          assert_rdi_reset_values_pl_cfg_valid, assert_rdi_reset_values_pl_cfg_credit, cover_rdi_reset_values_out_of_reset,
+          assert_rdi_phy_active_only_when_requested, assert_rdi_phy_down_req_served_from_reset,
+          assert_rdi_waits_reset_remote_linkreset_served, assert_rdi_waits_reset_remote_disable_served,
+          assert_rdi_waits_reset_remote_linkerror_served]
+
+- id: RDI-PIN-01
+  ref: {sec: 10.1, table: 10-1, page: 522}
+  scope: in
+  owner: [logical_phy, mainband_tx_domain_trdy, rdi_controller]
+  text: >
+    pl_trdy is asserted only while pl_state_sts is Active, Active.PMNAK
+    being a sub-state of Active, or while the pl_stallreq/lp_stallack
+    handshake drains the Adapter in LinkError.
+  note: >
+    With separate clocks pl_trdy has to fall before pl_state_sts leaves
+    Active, although it is on another clock. The RDI controller's half is
+    rdi_trdy_gate_props, proven in rdi_controller on logical_phy's echo.
+  props: [assert_logical_phy_trdy_only_in_active_or_drain, cover_logical_phy_trdy_in_linkerror_drain, assert_logical_phy_trdy_gate_latency,
+          assert_tx_domain_to_rdi_gate_copy_follows_gate, assert_tx_domain_to_rdi_trdy_only_with_open_gate, assert_rdi_trdy_gate_gate_closed_after_reset,
+          assert_rdi_trdy_gate_gate_waits_for_echo, assert_rdi_trdy_gate_gate_opens_only_in_allowed_state, assert_rdi_trdy_gate_gate_closed_before_state_exit,
+          assert_rdi_trdy_gate_gate_closed_before_stall_ends, assert_rdi_trdy_gate_echo_low_after_reset, assert_rdi_trdy_gate_echo_only_follows_gate]
+
+- id: RDI-PIN-02
+  ref: {sec: 10.1, table: 10-1, page: 522}
+  scope: in
+  owner: [logical_phy, mainband_tx_domain_trdy]
+  text: >
+    The Physical Layer ignores lp_irdy while pl_state_sts is Reset.
+  note: >
+    pl_trdy is low in Reset, and the TX domain takes a beat only with
+    pl_trdy, so lp_irdy there moves nothing.
+  props: [assert_logical_phy_trdy_only_in_active_or_drain, assert_tx_domain_to_rdi_trdy_only_with_open_gate]
+
+- id: RDI-PIN-03
+  ref: {sec: 10.1, table: 10-1, page: [522, 523]}
+  scope: na
+  why: We are not a Retimer, and pl_retimer_crd is for an Adapter behind one.
+    The parameter exchange refuses a Retimer on the other side, so no credits
+    are built.
+  text: >
+    pl_retimer_crd returns Retimer credits, and must not assert when the
+    remote is not a Retimer.
+
+- id: RDI-PIN-04
+  ref: {sec: 10.1, table: 10-1, page: 523}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    pl_state_sts is always one of Reset, Active, Active.PMNAK, L1, L2,
+    LinkReset, LinkError, Retrain or Disabled.
+  props: [assert_rdi_state_code_defined]
+
+- id: RDI-PIN-05
+  ref: {sec: 10.1, table: 10-1, page: 523}
+  scope: in
+  owner: [rdi_controller, logical_phy]
+  text: >
+    While lp_linkerror is 1 the Physical Layer moves to LinkError and stays
+    there.
+  note: >
+    LogicalPhy passes lp_linkerror to the RDI controller as linkErrorHold.
+  props: [assert_rdi_ctrl_lp_linkerror_enters, assert_rdi_ctrl_lp_linkerror_holds, assert_logical_phy_linkerror_passed_to_rdi,
+          assert_rdi_phy_linkerror_eventually, assert_rdi_phy_linkerror_held_while_requested]
+
+- id: RDI-PIN-06
+  ref: {sec: 10.1, table: 10-1, page: 523}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    pl_inband_pres rises once the Link has finished training, and once 1
+    stays 1 until the LTSM goes to TRAINERROR or RESET.
+  note: >
+    Training is done once the LTSM is in LINKINIT or ACTIVE. A training may end
+    in the clock in which RDI goes to LinkReset, Disabled or LinkError, and
+    pl_inband_pres then rises there. It falls before RDI leaves them.
+    For a new Link it has been low for the whole of RESET, which "Physical Layer
+    must remain in RESET for a minimum of 4 ms upon every entry" makes the
+    least.
+  props: [assert_rdi_ctrl_inband_pres_rises_only_trained, assert_rdi_ctrl_inband_pres_rises_promptly, assert_rdi_ctrl_inband_pres_falls_only_on_link_down,
+          cover_rdi_ctrl_inband_pres_rise_with_clk, assert_rdi_phy_min_inband_pres_low_time, assert_rdi_phy_inband_pres_rise_after_linkerror_bounded,
+          assert_rdi_phy_inband_pres_low_after_down_state, assert_rdi_phy_inband_pres_rise_in_down_state_bounded,
+          cover_rdi_phy_inband_pres_rises_in_linkerror, cover_rdi_ctrl_down_as_training_ends,
+          assert_link_training_rdi_down_blocks_linkinit]
+
+- id: RDI-PIN-07
+  ref: {sec: 10.1, table: 10-1, page: 524}
+  scope: in
+  owner: [logical_phy]
+  text: >
+    pl_cerror and pl_nferror are pulses that may come in any state. In a
+    state where clock gating is permitted, the Physical Layer completes the
+    clock handshake before asserting either.
+  note: >
+    Neither has a source today and both are tied low, so no pulse can come
+    while the clock may be gated. A new source must finish the clock
+    handshake first, and the assert fails until it is reviewed.
+  props: [assert_logical_phy_no_cerror_or_nferror]
+
+- id: RDI-PIN-08
+  ref: {sec: 10.1, table: 10-1, page: [525, 526]}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    pl_clk_req is the Physical Layer's request to ungate the Adapter, and
+    pl_wake_ack answers lp_wake_req. The handshake protocol is in
+    handshakes.yaml. What starts and holds pl_clk_req is HS-06.
+  note: >
+    pl_wake_ack is HS-05 on rdi_fdi_handshakes.
+  props: [assert_req_ack_req_low_in_reset, assert_req_ack_req_held_until_ack, assert_req_ack_req_rises_after_ack_falls]
+
+# ---------------------------------------------------------------------------
+# State machine (Figure 10-6, Table 10-4)
+# ---------------------------------------------------------------------------
+
+- id: RDI-SM-01
+  ref: {sec: 10.1.5, fig: 10-6, page: 533}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    RDI starts in Reset out of domain reset and moves only along Figure
+    10-6. LinkError from any state, Disabled from any state but LinkError,
+    LinkReset from any state but Disabled and LinkError, Reset to Active,
+    Active to and from Active.PMNAK, L1, L2 and Retrain, L1 to Retrain, L2
+    to Reset, and LinkReset, Disabled and LinkError to Reset. Active.PMNAK
+    may also go to Retrain, on a link event while it waits for the Active
+    request, but never to L1 or L2 (10.3.3).
+  props: [assert_rdi_state_code_defined, assert_rdi_state_reset_state_after_reset, assert_rdi_state_allowed_transitions]
+
+- id: RDI-SM-02
+  ref: {sec: 10.3.3, table: 10-4, page: 565}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    A request on lp_state_req moves RDI only where Table 10-4 says Yes for
+    the current status, and is ignored elsewhere. NOP counts only in Reset.
+    Active counts everywhere but Active. L1, L2 and Retrain count only in
+    Active. LinkReset counts in Reset, Active, L1, L2 and Retrain, and
+    Disabled in those and LinkReset, both from Reset only after NOP.
+    lp_linkerror counts everywhere.
+  note: >
+    A request counts only from its sampling in the current status, the cycle of
+    the move included. Active.PMNAK counts as Active. No sentence gives a time
+    in which a request has to be followed. These say that it is followed at all.
+  props: [assert_rdi_state_allowed_transitions, assert_rdi_ctrl_retrain_has_cause, assert_rdi_ctrl_linkreset_has_cause,
+          assert_rdi_ctrl_disabled_has_cause, assert_rdi_ctrl_linkerror_has_cause,
+          assert_rdi_ctrl_down_state_exit_requested, assert_rdi_ctrl_reset_exit_after_nop,
+          assert_rdi_ctrl_active_req_leaves_pmnak, assert_rdi_phy_state_req_served_eventually,
+          assert_rdi_phy_down_req_served_from_reset, assert_rdi_phy_disabled_req_served_eventually,
+          assert_rdi_phy_linkreset_req_served_eventually]
+
+- id: RDI-SM-03
+  ref: {sec: 10.3.3, table: 10-4, page: 565}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    In Active.PMNAK an Active request takes RDI back to Active.
+  note: >
+    A remote exit answered in the cycle the Active request is sampled wins
+    and lands a cycle later, which the spec's Active.PMNAK to Retrain,
+    LinkReset or Disable allowance permits. So RDI leaves Active.PMNAK
+    within two cycles.
+  props: [assert_rdi_ctrl_active_req_leaves_pmnak, cover_rdi_ctrl_pmnak_to_active]
+
+# Reset (10.3.3.1)
+
+- id: RDI-RST-01
+  ref: {sec: 10.3.3.1, page: 565}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    pl_state_sts leaves Reset only when the Adapter asks, by moving
+    lp_state_req from NOP to another encoding. A request held from before
+    Reset does not count, NOP must be seen for at least one clock in Reset
+    first. The remote's LinkReset, Disabled or LinkError request and an
+    internal LinkError are the other ways out.
+  note: >
+    The remote's requests out of Reset are arcs of RDI-SM-01.
+  props: [assert_rdi_ctrl_reset_exit_after_nop, assert_rdi_ctrl_reset_down_req_prompt,
+          assert_rdi_ctrl_reset_down_req_gets_clk, assert_rdi_ctrl_reset_down_resp_moves,
+          cover_rdi_ctrl_reset_to_active]
+
+- id: RDI-RST-02
+  ref: {sec: [10.3.3.1, 10.1.6], page: [565, 534]}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    Reset to Active completes only after the Active Entry handshake, the
+    Physical Layer having both sent and received {LinkMgmt.RDI.Rsp.Active}.
+  note: Sent means that its last bit has left the die.
+  props: [assert_rdi_ctrl_active_after_both_resps, cover_rdi_ctrl_reset_to_active,
+          cover_rdi_ctrl_active_waits_for_resp_sent, assert_logical_phy_tx_counts_same_for_both,
+          assert_logical_phy_tx_counts_match_words_pending, assert_logical_phy_tx_count_eventually_catches_up,
+          assert_rdi_waits_active_after_both_resps, assert_rdi_phy_training_ends_eventually]
+
+- id: RDI-RST-03
+  ref: {sec: 10.3.3.1, page: 565}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    Reset goes to LinkReset or Disabled after NOP then that request, or on
+    the remote's sideband request, and to LinkError on an internal request,
+    lp_linkerror or the remote's request.
+  note: >
+    A remote request counts until our response goes out, a Stall response
+    aside. An RDI handshake left waiting on the Adapter, raising or
+    releasing, counts as the internal LinkError it may time out into.
+  props: [assert_rdi_ctrl_linkreset_has_cause, assert_rdi_ctrl_disabled_has_cause, assert_rdi_ctrl_linkerror_has_cause,
+          cover_rdi_ctrl_reset_to_linkreset]
+
+# Active and Retrain (10.3.3.2, 10.3.3.4)
+
+- id: RDI-ACT-01
+  ref: {sec: 10.3.3.2, page: 566}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    Active goes to Retrain on a Retrain request or an internal retrain
+    request, and to L1 or L2 on that request once the other conditions of
+    PM entry are met. Active.PMNAK never goes to L1 or L2.
+  note: >
+    The L1 and L2 half has no case here, as every PM request is refused.
+  props: [assert_rdi_ctrl_retrain_has_cause, assert_rdi_ctrl_retrain_req_prompt, assert_rdi_state_allowed_transitions,
+          cover_rdi_ctrl_active_to_retrain, cover_rdi_ctrl_retrain_asked]
+
+- id: RDI-RTR-01
+  ref: {sec: 10.3.3.4, page: 566}
+  scope: in
+  owner: [rdi_controller, logical_phy]
+  text: >
+    The Physical Layer takes RDI to Retrain on a Valid framing error, on
+    the remote's Retrain request and on the Adapter's.
+  note: >
+    The framing error half is VALID-03. logical_phy shows the error reaches
+    internalRetrainRequest, and rdi_controller that the request goes out.
+  props: [assert_rdi_ctrl_retrain_has_cause, assert_rdi_ctrl_retrain_req_prompt,
+          assert_rdi_ctrl_move_req_answered, cover_rdi_ctrl_retrain_own,
+          cover_rdi_ctrl_active_to_retrain, assert_logical_phy_framing_error_requests_retrain,
+          assert_logical_phy_retrain_only_on_framing_error, assert_rdi_waits_remote_move_followed,
+          assert_rdi_waits_remote_retrain_followed, assert_rdi_waits_internal_retrain_followed]
+
+- id: RDI-RTR-02
+  ref: {sec: 10.3.3.4, page: 567}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    Out of a Retrain entered from Active, the Active Entry handshake starts
+    only after a NOP to Active transition on lp_state_req. Out of one
+    entered from L1, it starts on an Active request. RDI reaches Active only
+    once the handshake has completed.
+  note: >
+    The L1 half has no case here, as every PM request is refused.
+  props: [assert_rdi_ctrl_active_req_after_adapter_asks, assert_rdi_ctrl_active_resp_after_adapter_asks,
+          assert_rdi_ctrl_active_after_both_resps, cover_rdi_ctrl_retrain_active_req]
+
+- id: RDI-RTR-03
+  ref: {sec: 10.3.3.4, page: 567}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    A LinkReset or Disabled request in Retrain may pass through Active on
+    its way to the requested state.
+  props: [assert_rdi_state_allowed_transitions, assert_rdi_ctrl_linkreset_has_cause, assert_rdi_ctrl_disabled_has_cause]
+
+# LinkReset, Disabled, LinkError (10.3.3.5 to 10.3.3.8)
+
+- id: RDI-DOWN-01
+  ref: {sec: [10.3.3.5, 10.3.3.6], page: [567, 568]}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    LinkReset and Disabled go to Reset on an internal request or an Active
+    request once their actions are done, and to LinkError on an internal
+    request or lp_linkerror. LinkReset also goes to Disabled on that
+    request. The remote's request does the same, before RDI may go to Reset,
+    and also with no answer if the sideband goes down first.
+  props: [assert_rdi_ctrl_remote_disabled_followed, assert_rdi_ctrl_disabled_without_answer,
+          assert_rdi_ctrl_linkreset_without_answer, assert_rdi_ctrl_unanswered_req_served_first,
+          cover_rdi_ctrl_disabled_without_answer, cover_rdi_ctrl_linkreset_without_answer,
+          cover_rdi_ctrl_reset_disabled_unanswered, cover_rdi_ctrl_unanswered_waits,
+          assert_rdi_ctrl_unanswered_req_only_of_old_link, assert_rdi_ctrl_down_move_only_with_cause,
+          assert_rdi_waits_down_move_ends, cover_rdi_ctrl_down_move_waits,
+          assert_rdi_ctrl_down_state_exit_requested, assert_rdi_ctrl_linkerror_has_cause,
+          assert_rdi_ctrl_disabled_has_cause, assert_rdi_ctrl_disabled_follows_linkreset, assert_rdi_ctrl_disable_in_linkreset_is_local,
+          cover_rdi_ctrl_linkreset_to_disabled, cover_rdi_ctrl_disabled_to_reset,
+          assert_rdi_phy_down_state_left_eventually, assert_rdi_waits_reset_from_down]
+
+- id: RDI-DOWN-04
+  ref: {sec: 10.3.3.8, page: 571}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    From a Link down state with the Link not training, a move to LinkReset or
+    Disabled needs no message to the remote. While it trains, the handshake is
+    done.
+  note: >
+    From LinkReset. Out of Reset we only skip it with the LTSM down, which the
+    spec's "no need" allows.
+  props: [assert_rdi_ctrl_disable_in_linkreset_is_local, assert_rdi_ctrl_no_disable_req_from_linkreset,
+          assert_rdi_ctrl_disable_in_training_has_handshake, cover_rdi_ctrl_disable_in_linkreset_is_local]
+
+- id: RDI-PRIO-01
+  ref: {sec: 10.3.3.8, page: 569}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    LinkError outranks Disabled, and Disabled outranks LinkReset.
+  props: [assert_rdi_ctrl_linkerror_is_next_state, assert_rdi_ctrl_disabled_outranks_linkreset,
+          assert_rdi_ctrl_adapter_disabled_outranks_linkreset, assert_rdi_ctrl_disabled_follows_linkreset,
+          cover_rdi_ctrl_disabled_outranks_linkreset, cover_rdi_ctrl_adapter_disabled_outranks_linkreset]
+
+- id: RDI-MSG-01
+  ref: {sec: 7.1.3.3, page: 299}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    Only one RDI Link Management request of ours is outstanding at a time.
+  props: [assert_rdi_ctrl_one_own_req_at_a_time, assert_rdi_ctrl_own_resp_taken,
+          assert_rdi_ctrl_down_req_has_cause, cover_rdi_ctrl_late_own_resp,
+          cover_rdi_ctrl_linkerror_req_after_open_req]
+
+- id: RDI-MSG-02
+  ref: {sec: 7.1.3.3, page: 299}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    Every RDI Link Management request from the remote sinks and has a
+    response.
+  note: >
+    Req.Active waits for the Adapter's own request (10.1.6). In LinkError the
+    message sinks with no response, as the remote is meant to time out
+    (10.3.3.7), but for a LinkError request, which is always answered. PM
+    requests are RDI-PM-02's.
+  props: [assert_rdi_ctrl_linkerror_answered, cover_rdi_ctrl_linkerror_answered,
+          assert_rdi_ctrl_remote_req_taken, assert_rdi_ctrl_move_req_answered,
+          assert_rdi_ctrl_move_req_stalls_active, assert_rdi_ctrl_entry_resp_prompt,
+          cover_rdi_ctrl_resp_in_disabled, cover_rdi_ctrl_retrain_resp_in_linkreset]
+
+- id: RDI-LE-01
+  ref: {sec: 10.3.3.7, page: 568}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    LinkError is entered on lp_linkerror, an internal LinkError, or the
+    remote's LinkError request. No stall handshake is needed first.
+  note: >
+    Shown for lp_linkerror, with lp_stallack free, so the entry never waits
+    on a stall. The internal and remote causes have their own rules.
+  props: [assert_rdi_ctrl_lp_linkerror_enters, assert_rdi_ctrl_linkerror_is_next_state, assert_rdi_ctrl_linkerror_prompt,
+          assert_rdi_ctrl_linkerror_eventually, assert_rdi_state_allowed_transitions, cover_rdi_ctrl_remote_linkerror]
+
+- id: RDI-LE-02
+  ref: {sec: 10.3.3.7, page: 569}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    LinkError goes to Reset only on an internal request, or on an Active
+    request with lp_linkerror low after at least 16 ms in LinkError and with
+    nothing internal holding it there.
+  note: >
+    LINKERROR_TIMING.link_error_min_cycles, which resets to 16 ms of the 800
+    MHz sideband clock. Proven for any 24 bit value. The exit also has to
+    happen. Once asked, with the clock handshake done and the sideband free,
+    RDI is gone within eight cycles.
+  props: [assert_rdi_ctrl_linkerror_exit_conditions, assert_rdi_ctrl_linkerror_gate_shuts, assert_rdi_ctrl_linkerror_clk_handshake,
+          assert_rdi_ctrl_le_leaves, assert_rdi_ctrl_one_stall_in_linkerror, assert_rdi_ctrl_linkerror_gate_opens_only_for_stall,
+          assert_phy_timer_holds_last_write, assert_phy_timer_reset_to_spec_values, cover_rdi_ctrl_linkerror_exit_on_active_req,
+          cover_rdi_ctrl_linkerror_exit_at_min_time, cover_rdi_ctrl_linkerror_exit_taken, assert_rdi_phy_linkerror_left_eventually,
+          assert_rdi_phy_min_linkerror_cycles, assert_rdi_ctrl_linkerror_exit_with_link_gone,
+          assert_rdi_phy_phyinrecenter_low_after_down_state, cover_rdi_ctrl_down_as_training_starts]
+
+- id: RDI-LE-03
+  ref: {sec: 10.3.3.7, page: 568}
+  scope: in
+  owner: [rdi_controller, mainband_tx_domain_trdy]
+  text: >
+    A stall handshake run in LinkError comes with pl_trdy so the Adapter
+    drains.
+  note: >
+    The gate opens in every LinkError stall until the ack, and the TX
+    domain takes an offer while its copy of the gate is open with the lanes
+    left to data. No proof covers the drain end to end at the pins, with the
+    LTSM's lane controls in TRAINERROR.
+  props: [assert_rdi_ctrl_linkerror_stall_opens_gate, assert_rdi_ctrl_drain_ends_after_timeout, assert_mainband_tx_trdy_offer_accepted,
+          cover_mainband_tx_trdy_drain_accepts, cover_rdi_ctrl_drain_ends_after_timeout, assert_rdi_phy_offer_drained_during_stall]
+
+- id: RDI-COM-01
+  ref: {sec: 10.3.3.8, page: 569}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    Active, Retrain, L1 and L2 go to LinkReset, Disabled or LinkError on the
+    request, an internal request or the remote's sideband request. For each
+    such move the Physical Layer starts the sideband handshake with the
+    remote, and goes to LinkError if no response comes within 8 ms.
+  note: >
+    HANDSHAKE_TIMING.handshake_timeout_cycles, which resets to 8 ms, with 0
+    for none. Proven for any 24 bit value, never early (-0%) and at most a
+    cycle late. The stall and clock requests share it. A Link that is down
+    has no remote to answer, which ends the wait. A move the remote makes
+    first does not. What the remote asks for from Reset or Retrain moves RDI
+    within 4 cycles of our answer (10.3.3.1 rules 2 and 3), unless a Disabled
+    of ours is still out, which outranks its LinkReset. An Active request that
+    the remote's LinkReset or Disabled overtakes has no true answer (10.1.6),
+    so its time ends without LinkError.
+  props: [assert_rdi_ctrl_down_resp_moves, assert_rdi_ctrl_disable_resp_moves,
+          assert_rdi_ctrl_owed_move_leaves_active, cover_rdi_ctrl_resp_moves_from_reset,
+          cover_rdi_ctrl_resp_moves_from_retrain, cover_rdi_ctrl_resp_disables_from_reset,
+          cover_rdi_ctrl_resp_disables_from_retrain, assert_rdi_ctrl_adapter_down_req_prompt,
+          assert_rdi_ctrl_answered_down_req_moves, assert_rdi_ctrl_linkreset_from_up_has_msg,
+          assert_rdi_ctrl_disabled_from_up_has_msg, assert_rdi_ctrl_linkerror_from_up_tells_remote,
+          assert_rdi_ctrl_resp_timeout_reaches_linkerror, assert_rdi_ctrl_resp_timeout_not_early, cover_rdi_ctrl_resp_timeout,
+          cover_rdi_ctrl_timeout_after_stall, assert_rdi_ctrl_hs_active_over,
+          cover_rdi_ctrl_dropped_active_req, assert_rdi_ctrl_no_new_active_req_while_down_agreed,
+          assert_rdi_ctrl_only_down_req_after_dropped_active, cover_rdi_ctrl_only_down_req_after_dropped_active,
+          cover_rdi_ctrl_dropped_active_stall_in_time, cover_rdi_ctrl_dropped_active_stall_late,
+          cover_rdi_ctrl_dropped_active_then_linkerror, cover_rdi_ctrl_active_to_linkreset,
+          cover_rdi_ctrl_retrain_to_disabled, assert_rdi_waits_remote_move_followed]
+
+- id: RDI-COM-02
+  ref: {sec: 10.3.3.8, page: 569}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    After LinkError, LinkReset or Disabled to Reset, training begins only
+    on a NOP to Active transition on lp_state_req or a Link Training
+    trigger from Chapter 4.
+  note: >
+    Read as a trigger that comes with RDI back in Reset. The Start bit is a
+    level that software holds until the Link is up, so one still set counts.
+    The LTSM also starts no training while RDI is down. LinkError holds it in
+    TRAINERROR (LTSM-20), LinkReset and Disabled in RESET. It also waits there
+    while RDI has yet to go down for a request of the old Link.
+  props: [assert_link_training_no_training_while_rdi_down, assert_link_training_reset_exit_only_with_rdi_up, cover_link_training_training_after_rdi_down,
+          cover_link_training_pattern_while_rdi_down,
+          assert_link_training_reset_waits_for_rdi_move, cover_link_training_reset_waiting_for_rdi]
+
+# ---------------------------------------------------------------------------
+# Stall handshake (10.3.2)
+# ---------------------------------------------------------------------------
+
+- id: RDI-STALL-01
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    The stall handshake is used on every exit from Active to Retrain, PM,
+    LinkReset or Disabled.
+  note: >
+    A stall that no move wants any more ends in Active. It isn't dropped while
+    one is still wanted, and a request that comes as it ends gets a stall of its
+    own.
+  props: [assert_rdi_stall_active_exit_during_handshake, assert_rdi_stall_req_rises_with_ack_low, assert_rdi_stall_req_falls_with_ack_high,
+          assert_rdi_waits_stall_kept_for_move]
+
+- id: RDI-STALL-02
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [rdi_controller, logical_phy]
+  text: >
+    pl_stallreq is low out of reset, rises only while lp_stallack is low,
+    and falls only while lp_stallack is high or in reset. There is a flop
+    between pl_stallreq and lp_stallack.
+  props: [assert_rdi_stall_req_low_after_reset, assert_rdi_stall_req_rises_with_ack_low, assert_rdi_stall_req_falls_with_ack_high,
+    cover_rdi_stall_handshake]
+
+- id: RDI-STALL-03
+  ref: {sec: 10.3.2, page: 563}
+  scope: in
+  owner: [rdi_controller, mainband_tx_domain_trdy]
+  text: >
+    While pl_stallreq is up, the Physical Layer accepts any data the Adapter
+    presents until lp_stallack rises. pl_trdy need not be continuous.
+  note: >
+    In Active the gate opens while the stall waits on lp_stallack, unless
+    RDI goes to LinkError, where the drain takes over (RDI-LE-03), and the
+    TX domain takes an offer while its copy is open. A stall for LinkError
+    shuts the gate before the ack, which the spec allows as LinkError need
+    not finish the stall.
+  props: [assert_rdi_ctrl_stall_in_active_keeps_trdy, assert_rdi_ctrl_linkerror_stall_opens_gate, assert_mainband_tx_trdy_offer_accepted,
+          assert_rdi_waits_trdy_eventually, assert_rdi_phy_offer_drained_during_stall]
+
+- id: RDI-STALL-04
+  ref: {sec: 10.3.2, impl_note: true, page: 564}
+  scope: in
+  owner: [rdi_controller, logical_phy]
+  text: >
+    A state transition out of Active completes the stall handshake as one
+    of the two orders the note allows. Either the status and pl_trdy change
+    after lp_stallack and before pl_stallreq falls, or pl_trdy falls after
+    lp_stallack and the status changes after pl_stallreq falls.
+  note: >
+    The first order. The status leaves Active only once the TX domain has
+    echoed pl_trdy's gate shut, so pl_trdy is already down, and lp_stallack
+    is still up as pl_stallreq is. rdi_controller proves it in either build
+    and logical_phy at the pins of the divided one.
+  props: [assert_rdi_stall_active_exit_during_handshake, assert_logical_phy_trdy_low_before_active_exit, cover_rdi_stall_active_exit_during_handshake,
+          assert_rdi_phy_stall_released_eventually]
+
+# ---------------------------------------------------------------------------
+# Bring up (10.1.6)
+# ---------------------------------------------------------------------------
+
+- id: RDI-UP-01
+  ref: {sec: 10.1.6, page: 534}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    Once training completes the Physical Layer does the clock handshake and
+    raises pl_inband_pres.
+  props: [assert_rdi_ctrl_inband_pres_rises_eventually, assert_rdi_ctrl_inband_pres_change_gets_handshake, cover_rdi_ctrl_inband_pres_rise_with_clk,
+          assert_rdi_phy_inband_pres_before_active, assert_rdi_phy_inband_pres_new_for_each_link,
+          assert_rdi_phy_inband_pres_rises_after_training]
+
+- id: RDI-UP-02
+  ref: {sec: 10.1.6, page: 534}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    {LinkMgmt.RDI.Req.Active} goes to the remote only after the Physical
+    Layer has sampled lp_state_req = Active, and so does
+    {LinkMgmt.RDI.Rsp.Active}, which answers each Req.Active.
+  note: >
+    The edge that samples lp_state_req = Active may also hand the message to
+    the sideband, which serializes it after. A Req.Active that came in once
+    Active was sampled may be answered after RDI has moved on.
+  props: [assert_rdi_ctrl_active_req_after_adapter_asks, assert_rdi_ctrl_active_resp_after_adapter_asks,
+          assert_rdi_ctrl_entry_req_prompt, assert_rdi_ctrl_entry_resp_prompt]
+
+- id: RDI-UP-03
+  ref: {sec: 10.1.6, page: 534}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    pl_state_sts goes to Active once the Physical Layer has sent and
+    received {LinkMgmt.RDI.Rsp.Active}, on every entry to Active.
+  props: [assert_rdi_ctrl_active_after_both_resps, assert_rdi_ctrl_entry_moves_to_active,
+          cover_rdi_ctrl_active_from_retrain]
+
+# ---------------------------------------------------------------------------
+# PM (10.1.7)
+# ---------------------------------------------------------------------------
+
+- id: RDI-PM-01
+  ref: {sec: 10.1.7, page: 535}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    The Physical Layer sends a PM Request only after it samples the PM
+    encoding on lp_state_req and has completed the stall handshake.
+  props: [assert_rdi_ctrl_own_pm_req_caused]
+
+- id: RDI-PM-02
+  ref: {sec: 10.1.7, page: [535, 536]}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    A received PM Request is answered within 2 us. With the local Adapter
+    asking for the same PM state, or already in PM, the answer is the PM
+    Response, and the status goes to PM after it if not there. With status
+    and request both Active for 1 us after the request, the answer is
+    {LinkMgmt.RDI.Rsp.PMNAK}.
+  note: >
+    PM entry is not built, so the answer is always PMNAK.
+    It goes after 1 us in any state. The covers of an answer after the full
+    wait need more clocks than formal reaches, so the UVM testbench shows those.
+    Nothing else of the PHY starts while it is owed, so the time adds up from
+    the wait, two packets of the Adapter and its own bits. A word of the LTSM
+    from before the request has no data, which keeps that sum short. LinkError
+    drops the answer, and none opens again until the sideband resets.
+  props: [assert_rdi_ctrl_pm_answer_offered_in_time, assert_rdi_ctrl_pm_answer_is_pmnak_after_floor,
+    assert_rdi_ctrl_pmnak_sent_alone, assert_rdi_ctrl_pm_open_while_resp_owed, assert_rdi_ctrl_pm_open_only_while_pending,
+    assert_rdi_ctrl_pm_open_closes_with_pmnak, assert_rdi_ctrl_pm_open_ends_eventually, assert_rdi_ctrl_pm_open_until_answered,
+    assert_rdi_ctrl_pm_answer_within_deadline, assert_logical_phy_no_ltsm_message_while_pmnak_pending, assert_logical_phy_pmnak_accepted_at_once,
+    assert_serializer_starts_at_once, assert_serializer_taken_when_sent,
+    cover_rdi_ctrl_pm_answer_reset, assert_rdi_ctrl_pm_open_sends_only_pmnak, cover_rdi_ctrl_pm_earlier_offer,
+    assert_rdi_ctrl_pm_open_stays_closed_after_drop, cover_rdi_ctrl_pm_open_stays_closed_after_drop,
+    cover_rdi_ctrl_pm_dropped_by_remote_linkerror, assert_rdi_ctrl_pm_floor_covers_queue,
+    assert_logical_phy_earlier_offer_accepted, cover_logical_phy_earlier_offer_accepted, assert_link_training_no_data_packet_on_up_link,
+    cover_link_training_message_sent_in_active]
+
+- id: RDI-PM-03
+  ref: {sec: 10.1.7, page: 536}
+  scope: in
+  owner: [rdi_controller]
+  text: >
+    A PM Response to our PM Request takes the status from Active to PM, and
+    a PMNAK takes it to Active.PMNAK. In any other state neither does
+    anything. A retry comes at least 2 us after the PMNAK, or on the
+    remote's own PM Request.
+  note: >
+    PM entry is not built, so a PM Response stays open in Active. Our Adapter
+    never asks for PM. The retry waits 2 us even if the remote has asked in
+    between, which is permitted.
+  props: [assert_rdi_ctrl_pmnak_state_has_cause, assert_rdi_ctrl_pmnak_moves, assert_rdi_ctrl_active_req_leaves_pmnak,
+          assert_rdi_ctrl_pm_retry_waits_floor, cover_rdi_ctrl_pmnak_taken,
+          cover_rdi_ctrl_pmnak_to_active,
+          assert_rdi_phy_no_power_state]
+
+- id: RDI-PM-04
+  ref: {sec: 10.1.7, page: 536}
+  scope: na
+  why: PM entry isn't built, and every PM request is refused.
+  owner: [rdi_controller]
+  text: >
+    PM exit starts on the Adapter's Active request, with Req.Active sent to
+    the remote. The status leaves PM for Active only after both sides have
+    sent and received Rsp.Active. A Req.Active received in PM does the
+    clock handshake and moves the status to Retrain. L2 exits through
+    Reset.
+  props: []
+
+- id: RDI-PM-05
+  ref: {sec: 10.1.7, page: 535}
+  scope: na
+  why: PM entry isn't built, and every PM request is refused.
+  owner: [rdi_controller]
+  text: >
+    The Physical Layer does the clock handshake before forwarding a
+    sideband request to the Adapter while in PM, unless pl_clk_req is
+    already up.
+  props: []

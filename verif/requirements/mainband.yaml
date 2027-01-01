@@ -1,0 +1,880 @@
+# Mainband byte mapping, valid framing and the RDI transfer rules that
+# define what a transfer is. Pages are the spec's printed page numbers.
+#
+# Owner is the target that proves it (mainband_tx_controller,
+# mainband_rx_controller) or the layer env (logphy). Props get filled in as
+# properties are written. blocked_by names the setup.tcl assume that keeps a
+# mode off until it gets proven.
+
+- id: LANEMAP-01
+  ref: {sec: 4.1.1, fig: 4-1, page: 98}
+  scope: in
+  owner: [mainband_tx_controller, mainband_rx_controller]
+  text: Within each byte, bit 0 goes out first.
+  props:
+    - assert_mainband_tx_controller_byte_on_its_lane
+    - assert_mainband_rx_controller_byte_from_its_lane
+
+- id: LANEMAP-02
+  ref: {sec: 4.1.1, fig: [4-4, 4-5], table: 4-9, page: [99, 100, 154]}
+  scope: in
+  owner: [mainband_tx_controller, mainband_rx_controller]
+  text: >
+    With W active lanes (16, 8 or 4, from the lane map code), byte k goes
+    on the (k mod W)th active lane, in UIs 8*(k div W) to 8*(k div W)+7.
+  props:
+    - assert_mainband_tx_controller_byte_on_its_lane
+    - cover_mainband_tx_controller_x16_byte
+    - cover_mainband_tx_controller_x8_lower_byte
+    - cover_mainband_tx_controller_x8_upper_byte
+    - cover_mainband_tx_controller_x4_lower_byte
+    - cover_mainband_tx_controller_x4_upper_byte
+    - cover_mainband_tx_controller_last_byte
+    - assert_mainband_rx_controller_byte_from_its_lane
+    - cover_mainband_rx_controller_x16_transfer
+    - cover_mainband_rx_controller_x8_lower_transfer
+    - cover_mainband_rx_controller_x8_upper_transfer
+    - cover_mainband_rx_controller_x4_lower_transfer
+    - cover_mainband_rx_controller_x4_upper_transfer
+    - cover_mainband_rx_controller_last_byte
+
+- id: LANEMAP-03
+  ref: {sec: 4.1.1, page: 98}
+  scope: in
+  owner: [mainband_tx_controller, mainband_rx_controller, mainband_rx_domain]
+  text: Bytes go out in the order the adapter sent them, none dropped or added.
+  props:
+    - assert_mainband_tx_controller_no_unrequested_group
+    - assert_mainband_tx_controller_offered_byte_sent
+    - assert_mainband_rx_controller_valid_when_complete
+    - assert_mainband_rx_controller_valid_only_with_data
+    - assert_mainband_rx_aligner_group_in_order
+    - assert_mainband_rx_aligner_no_extra_group
+    - assert_mainband_rx_aligner_bad_group_out_or_error
+    - assert_mainband_rx_domain_word_reaches_controller
+
+- id: LANEMAP-04
+  ref: {sec: 4.1.1, fig: [4-2, 4-3], page: 99}
+  scope: na
+  why: x64 and x32 need advanced package or multiple modules.
+  text: Byte maps for x64 and x32.
+
+- id: VALID-01
+  ref: {sec: 4.1.2, page: 100}
+  scope: in
+  owner: [mainband_tx_controller]
+  text: In each 8-UI group that carries data, valid is high 4 UI then low 4 UI.
+  props:
+    - assert_mainband_tx_controller_valid_framing_correct
+    - cover_mainband_tx_controller_full_words_back_to_back
+
+- id: VALID-02
+  ref: {sec: 4.1.2, note: true, page: 100}
+  scope: in
+  owner: [mainband_tx_controller]
+  text: >
+    In Active, every transfer starts a whole number of 8-UI blocks after the
+    rising edge of valid of the first transfer.
+  props:
+    - assert_mainband_tx_controller_valid_framing_correct
+
+- id: VALID-03
+  ref: {sec: [4.1.2, 4.5.3.7.2, 10.3], page: [100, 189]}
+  scope: in
+  owner: [mainband_rx_aligner, mainband_rx_controller, mainband_rx_domain,
+          logical_phy]
+  text: >
+    The receiver tracks the 8-UI framing. On a framing error the PHY asserts
+    pl_error with that data on RDI, then starts a PHY retrain.
+  note: >
+    mainband_rx_aligner proves that a Valid group the Link corrupts, by up to
+    three UI, still shows as an error before its RDI word is whole, the first
+    transfer in Active included. mainband_rx_controller proves the detection,
+    mainband_rx_domain the pl_error and logical_phy the retrain request to the
+    RDI controller, which proves that RDI goes to Retrain for it
+    (assert_rdi_ctrl_retrain_req_prompt).
+  props:
+    - assert_mainband_rx_aligner_spoiled_word_flagged
+    - assert_mainband_rx_aligner_bad_group_out_or_error
+    - cover_mainband_rx_aligner_bad_first_group
+    - cover_mainband_rx_aligner_bad_later_group
+    - assert_mainband_rx_domain_word_reaches_controller
+    - assert_mainband_rx_domain_error_with_bad_word
+    - assert_logical_phy_framing_error_requests_retrain
+    - assert_logical_phy_retrain_only_on_framing_error
+    - assert_mainband_rx_controller_framing_error_reported
+    - assert_mainband_rx_controller_framing_error_has_cause
+    - cover_mainband_rx_controller_error_during_transfer
+    - assert_mainband_rx_aligner_no_false_framing_error
+
+- id: VALID-07
+  ref: {sec: [4.1.2, 4.5.3.7.2], note: true, page: [100, 170]}
+  scope: in
+  owner: [mainband_rx_aligner, mainband_rx_controller, mainband_rx_domain]
+  text: >
+    The receiver tracks the 8-UI grid from the first transfer in Active,
+    through clock gating too (5.11). A transfer that starts off the grid is
+    a framing error. Nothing reaches the controller as data in Active
+    before the remote's first transfer.
+  props:
+    - assert_mainband_rx_aligner_off_grid_flagged
+    - assert_mainband_rx_aligner_no_false_framing_error
+    - cover_mainband_rx_aligner_off_grid
+    - cover_mainband_rx_aligner_same_grid_after_idle
+    - assert_mainband_rx_domain_no_stale_word
+    - cover_mainband_rx_domain_first_word
+
+- id: RX-GAP-01
+  ref: {sec: 4.1.2, fig: 4-6, page: 100}
+  scope: in
+  owner: [mainband_rx_aligner, mainband_rx_controller]
+  text: >
+    The receiver takes data in any whole number of 8-UI groups, with any
+    whole number of idle groups between them, and still delivers every byte
+    in order.
+  props:
+    - assert_mainband_rx_controller_byte_from_its_lane
+    - assert_mainband_rx_controller_valid_when_complete
+    - cover_mainband_rx_controller_transfer_ends_in_word
+    - cover_mainband_rx_controller_short_burst
+    - assert_mainband_rx_aligner_group_in_order
+    - cover_mainband_rx_aligner_one_group_gap
+    - cover_mainband_rx_aligner_short_burst
+
+- id: RX-GATE-01
+  ref: {sec: [4.1.3, 5.11], page: 101}
+  scope: in
+  owner: [mainband_rx_aligner, mainband_rx_domain]
+  text: >
+    The remote gates its clock 16 UI after Valid goes low at half rate, 32 at
+    quarter rate. So every transfer reaches RDI on the edge of the word it ends
+    in, with no word needed after it.
+  note: >
+    The PHY has to hand that word over before the clock stops, see
+    docs/assumptions.md. Ours needs 127 UI.
+  props:
+    - assert_mainband_rx_aligner_group_out_at_once
+    - assert_mainband_rx_aligner_no_group_waits
+    - assert_mainband_rx_domain_nothing_waits_after_idle
+    - assert_mainband_rx_controller_valid_when_complete
+
+- id: VALID-04
+  ref: {sec: 4.1.2, page: 100}
+  scope: in
+  owner: [mainband_tx_controller, mainband_clock_waveform]
+  text: Valid stays low in any 8-UI group with no data.
+  props:
+    - assert_mainband_tx_controller_valid_framing_correct
+    - assert_mainband_tx_controller_no_unrequested_group
+    - cover_mainband_tx_controller_idle_word_between_data
+
+- id: VALID-05
+  ref: {sec: 4.1.2, page: 100}
+  scope: in
+  owner: [mainband_tx_controller]
+  text: >
+    Whether valid toggles depends only on whether data is sent, never on
+    the data value.
+  props:
+    - assert_mainband_tx_controller_no_unrequested_group
+    - cover_mainband_tx_controller_zero_byte
+
+- id: VALID-06
+  ref: {sec: 4.1.2.1, page: 100}
+  scope: na
+  why: Retimer valid framing, and there is no retimer support.
+  text: Valid framing encodings for retimer credits.
+
+- id: RDI-XFER-01
+  ref: {sec: 10.1.4, page: 532}
+  scope: in
+  owner: [mainband_tx_controller, logical_phy]
+  text: >
+    Data transfers on an lclk edge where lp_irdy, lp_valid and pl_trdy
+    are all high.
+  props:
+    - assert_mainband_tx_controller_byte_on_its_lane
+    - assert_mainband_tx_controller_offer_accepted
+
+- id: RDI-XFER-03
+  ref: {sec: 10.1.4, fig: 10-3, page: 532}
+  scope: in
+  owner: [d2d_adapter, d2d_adapter_sep]
+  text: >
+    While an offer waits on pl_trdy, the adapter keeps lp_irdy, lp_valid
+    and lp_data unchanged. The text only says a transfer stalls, so this
+    comes from the waveform in Figure 10-3.
+  note: >
+    mainband_tx_controller and logical_phy assume the same rule.
+  props:
+    - assert_rdi_tx_offer_held_until_accepted
+    - assert_rdi_tx_data_held_until_accepted
+
+- id: RDI-RX-01
+  ref: {sec: 10.1.4, page: 532}
+  scope: in
+  owner: [mainband_rx_controller]
+  text: >
+    There is no backpressure on received data. It goes to the adapter
+    whenever pl_valid is high, and bubbles mid-transfer are allowed.
+  props:
+    - assert_mainband_rx_controller_lanes_always_ready
+    - cover_mainband_rx_controller_gap_in_transfer
+
+- id: RDI-ERR-01
+  ref: {sec: 10.1, table: 10-1, page: 524}
+  scope: in
+  owner: [mainband_rx_domain, logical_phy]
+  text: >
+    pl_error reaches the adapter no later than the corrupt data. After it,
+    pl_valid stays low until a retrain completes, unless pl_error is high in
+    the same cycle.
+  note: >
+    The squash lasts to the retrain's LINKINIT, which comes before Active.
+    pl_error is only in Active (RDI-ERR-02).
+  props:
+    - assert_mainband_rx_domain_error_with_bad_word
+    - assert_mainband_rx_domain_error_only_on_bad_word
+    - assert_mainband_rx_domain_no_data_after_error
+    - assert_mainband_rx_domain_output_only_in_active
+    - cover_mainband_rx_domain_flit_after_error
+    - assert_logical_phy_rdi_rx_pins_match_rx_domain
+    - assert_logical_phy_pl_error_only_in_active
+
+- id: RDI-ERR-02
+  ref: {sec: 10.1, table: 10-1, page: 524}
+  scope: in
+  owner: [mainband_rx_domain, mainband_rx_gate, rdi_controller, logical_phy]
+  text: >
+    pl_error and pl_valid occur only when RDI is in Active. A retrain's
+    patterns, which restart a parked forwarded clock, never reach the adapter
+    as data or as an error. RDI's receive side is in rxDivClk, apart from
+    pl_state_sts, so an exit shuts it first and moves the status once it is
+    known to be shut.
+  props:
+    - assert_mainband_rx_domain_quiet_on_parked_clock
+    - assert_mainband_rx_domain_output_only_in_active
+    - assert_mainband_rx_domain_gate_follows_active
+    - assert_mainband_rx_gate_shut_closes_output
+    - assert_mainband_rx_gate_output_closed_on_rx_edges
+    - assert_mainband_rx_gate_shut_held_until_wanted
+    - assert_mainband_rx_gate_shut_within_bound
+    - assert_mainband_rx_gate_shut_soon_on_running_clock
+    - assert_mainband_rx_gate_opens_next_edge
+    - assert_mainband_rx_gate_stays_open_while_wanted
+    - assert_mainband_rx_gate_open_on_rx_edges_in_active
+    - assert_mainband_rx_gate_park_flag_low_in_active
+    - assert_mainband_rx_gate_park_flag_held_while_shut
+    - assert_mainband_rx_gate_park_flag_rises_on_cause
+    - assert_mainband_rx_gate_park_flag_low_in_pauses
+    - assert_rdi_rx_gate_closed_before_active_exit
+    - assert_rdi_rx_gate_hold_until_active_exit
+    - assert_rdi_rx_gate_open_at_active_entry
+    - assert_rdi_rx_gate_hold_low_after_reset
+    - assert_rdi_ctrl_rx_open_until_exit_msg
+    - assert_rdi_ctrl_rx_open_until_stall_ack
+    - assert_rdi_ctrl_rx_hold_prompt
+    - assert_rdi_ctrl_leaves_active_after_rx_shut
+    - assert_logical_phy_pl_error_only_in_active
+    - assert_logical_phy_pl_valid_only_in_active
+    - assert_logical_phy_rx_active_only_in_rdi_active
+    - assert_logical_phy_rx_gate_wanted_when_active
+    - assert_logical_phy_rx_opens_without_delay
+    - assert_logical_phy_rx_gate_closed_before_active
+    - cover_logical_phy_pl_error_during_rx_hold
+    - cover_logical_phy_pl_valid_during_rx_hold
+
+- id: RDI-XFER-02
+  ref: {sec: 10.1.4, impl_note: true, page: 532}
+  scope: in
+  owner: [mainband_tx_controller]
+  text: >
+    While the adapter holds lp_irdy and lp_valid high, the PHY puts no
+    bubbles in the valid frames on the link.
+  props:
+    - assert_mainband_tx_controller_no_gap_in_stream
+
+# Scrambling
+
+- id: SCRAMBLE-01
+  ref: {sec: 4.4.1, fig: 4-30, table: 4-4, page: 120}
+  scope: in
+  owner: [mainband_tx_controller, mainband_tx_domain]
+  text: >
+    In Active each data lane sends its data XORed with the LFSR for that
+    logical lane (4.5.3.6).
+  note: >
+    mainband_tx_domain checks the pins against the spec's own register, which
+    moves on a byte for each data group sent, as the remote descrambles.
+  props: [assert_mainband_tx_controller_byte_on_its_lane, cover_mainband_tx_controller_byte_scrambled,
+          assert_mainband_tx_domain_byte_on_its_lane, assert_mainband_tx_domain_lfsr_matches_spec,
+          cover_mainband_tx_domain_byte_behind_other_data]
+
+- id: SCRAMBLE-03
+  ref: {sec: [4.4.1, 4.5], page: [120, 126]}
+  scope: in
+  owner: [mainband_tx_domain_training]
+  text: >
+    An LFSR training pattern sends each logical lane's sequence from its seed,
+    advancing with every word sent.
+  props: [assert_mainband_tx_training_lfsr_burst_on_pins, cover_mainband_tx_training_lfsr_two_words,
+          cover_mainband_tx_training_lfsr_second_burst, cover_mainband_tx_training_lfsr_burst_gap_word,
+          cover_mainband_tx_training_lfsr_burst_reversed]
+
+- id: SCRAMBLE-02
+  ref: {sec: [4.4.1, 5.11, 4.1.2], page: [120, 251]}
+  scope: in
+  owner: [mainband_rx_descrambler, mainband_rx_domain]
+  text: >
+    The receiver descrambles each data group with the next 8 bits of that
+    lane's LFSR and steps it only on data groups, since the remote's
+    scrambler holds through idle and bursts may start on any 8-UI group.
+  note: >
+    mainband_rx_descrambler checks the descrambler against the spec's
+    register per lane, and mainband_rx_domain proves how its step, word
+    step and reseeds are driven.
+  props:
+    - assert_mainband_rx_descrambler_group_descrambled
+    - assert_mainband_rx_descrambler_stream_matches_spec
+    - assert_mainband_rx_descrambler_valid_unchanged
+    - cover_mainband_rx_descrambler_idle_group_before_data
+    - cover_mainband_rx_descrambler_consecutive_steps
+    - cover_mainband_rx_descrambler_word_step_then_data
+    - assert_mainband_rx_domain_lfsr_steps_with_controller
+    - assert_mainband_rx_domain_lfsr_whole_word_outside_active
+
+- id: LFSR-01
+  ref: {sec: 4.4.1, fig: 4-30, page: [120, 122]}
+  scope: in
+  owner: [lfsr]
+  text: >
+    The scrambler LFSR follows Figure 4-30 for G(X) = X23 + X21 + X16 + X8 +
+    X5 + X2 + 1, shifting out of D22 one bit per UI.
+  props:
+    - assert_lfsr_tx_output_bit
+    - assert_lfsr_rx_output_bit
+    - assert_lfsr_tx_state_after_step
+    - assert_lfsr_rx_state_after_step
+    - assert_lfsr_tx_state_held_without_step
+    - cover_lfsr_tx_consecutive_steps
+    - cover_lfsr_rx_step_size
+
+- id: LFSR-02
+  ref: {sec: 4.4.1, table: 4-4, page: 120}
+  scope: in
+  owner: [lfsr]
+  text: Each lane's seed comes from Table 4-4 by logical lane number mod 8.
+  props:
+    - assert_lfsr_tx_seed_after_reset
+    - cover_lfsr_tx_reseeded
+    - assert_lfsr_rx_seed_after_reset
+    - cover_lfsr_rx_reseeded
+
+- id: LFSR-03
+  ref: {sec: [4.5.3.5, 4.5.1.1, 4.5.1.2], page: [168, 125, 128]}
+  scope: in
+  owner: [link_training_sm, scrambler_reset_crossing, pattern_writer,
+          mainband_rx_domain, mainband_tx_domain_training]
+  text: >
+    The scrambler LFSR resets on entering LINKINIT, and at each LFSR clear
+    error handshake during training. On the transmit side the LTSM pulses
+    on LINKINIT entry, spaced for the crossing, and the writer resets the
+    scrambler as each LFSR pattern starts, which follows the handshake. On
+    the receive side LINKINIT and the reader's resets return the
+    descrambler to the seed, and the first data after LINKINIT meets it.
+  props:
+    - assert_link_training_scrambler_reset_on_linkinit_entry
+    - assert_scrambler_reset_pulses_spaced
+    - assert_mbtrain_to_ltsm_min_cycles_before_linkinit
+    - assert_scrambler_reset_delivery_has_pulse
+    - assert_scrambler_reset_delivered_once
+    - assert_scrambler_reset_delivered_in_time
+    - assert_pattern_writer_lfsr_reset_at_lfsr_start
+    - assert_mainband_tx_training_lfsr_waits_at_seed
+    - cover_mainband_tx_training_lfsr_reseed
+    - assert_mainband_rx_domain_lfsr_seed_on_linkinit
+    - assert_mainband_rx_domain_lfsr_seed_on_reader_reset
+    - assert_mainband_rx_domain_lfsr_seed_at_first_flit
+
+- id: LFSR-04
+  ref: {sec: 5.11, page: 251}
+  scope: in
+  owner: [mainband_tx_domain, mainband_rx_domain]
+  text: The scrambler does not advance while the mainband is idle.
+  props:
+    - assert_mainband_tx_domain_lfsr_held_on_stall
+    - assert_mainband_tx_domain_lfsr_steps_only_on_send
+    - assert_mainband_rx_domain_lfsr_steps_with_controller
+    - assert_mainband_rx_domain_lfsr_whole_word_outside_active
+    - assert_mainband_rx_domain_lfsr_held_while_idle
+
+- id: PATTERN-01
+  ref: {sec: [4.4.1, 4.5], page: [120, 124]}
+  scope: in
+  owner: [mainband_tx_controller, mainband_tx_domain_training, logical_phy]
+  text: >
+    During training the data lanes send the selected pattern in place of
+    RDI data, and are held low when no pattern is selected.
+  props:
+    - assert_mainband_tx_controller_pattern_on_its_lane
+    - assert_mainband_tx_controller_lanes_low_in_training
+    - assert_mainband_tx_training_data_low_outside_active
+    - cover_mainband_tx_controller_x8_pattern_reversed
+
+- id: CLK-01
+  ref: {sec: [4.1.3, 5.11], page: [101, 251]}
+  scope: in
+  owner: [mainband_clock_waveform, mainband_tx_domain_training]
+  text: >
+    Once valid goes low, the forwarded clock keeps toggling for a fixed
+    postamble of 16 UI at half rate or 32 UI at quarter rate before it is
+    gated. This holds in any LTSM state where the clock toggles with valid.
+  note: >
+    remote_rx_postamble_words resets to 0, which gives these lengths. Any other
+    value is a bring-up setting outside the spec, and the
+    clock then stops after exactly the words asked for. An Idle Count of a
+    debug test that is no multiple of 8 UI has no legal rest (5.11), so the
+    clock runs through it.
+  props:
+    - assert_clock_waveform_toggles_during_postamble
+    - assert_clock_waveform_gated_after_postamble
+    - assert_mainband_tx_training_postamble_on_pins
+    - assert_mainband_tx_training_sending_while_words_in_phy
+    - assert_mainband_tx_training_sending_ends_after_tail
+    - assert_link_training_burst_ends_before_state_change
+    - assert_link_training_no_burst_across_clock_mode_change
+    - cover_link_training_burst_with_programmed_postamble
+    - assert_mbtrain_to_ltsm_no_test_open_at_state_change
+    - assert_link_training_clock_repair_before_valid_pattern
+    - cover_mainband_tx_training_postamble_half_rate
+    - cover_mainband_tx_training_postamble_quarter_rate
+    - cover_mainband_tx_training_long_postamble
+    - cover_mainband_tx_training_long_postamble_ends
+    - assert_mainband_tx_training_clock_held_after_postamble
+    - assert_tx_clock_settings_postamble_setting
+    - assert_phy_timer_clock_settings_reset_to_0
+    - assert_phy_timer_clock_settings_hold_last_write
+    - assert_logical_phy_tx_domain_controls
+    - cover_clock_waveform_gap_of_one_postamble
+    - assert_mainband_tx_training_clock_rests_after_postamble
+    - assert_pattern_writer_burst_groups_match
+    - assert_pattern_writer_idle_is_whole_groups
+    - cover_clock_waveform_idle_within_word
+    - cover_clock_waveform_idle_between_pattern_bursts
+    - cover_mainband_tx_training_rest_inside_word
+    - cover_mainband_tx_training_rest_between_bursts
+
+- id: CLK-02
+  ref: {sec: 5.11, fig: [5-64, 5-65], page: 251}
+  scope: in
+  owner: [mainband_clock_waveform]
+  text: >
+    In Strobe mode the parked clock level alternates between differential
+    high and differential low on consecutive gating events. At quarter rate
+    both phases park together.
+  note: >
+    The low held outside Active counts as the last park, so the first park
+    of every Active is high and none moves without a burst (spec question
+    12). tx_clk_park_low resets to 0, which gives this. Set to 1 it parks low
+    every time, a fallback outside the spec.
+  props:
+    - assert_clock_waveform_park_level_alternates
+    - assert_tx_clock_settings_park_level_setting
+    - assert_tx_clock_settings_active_setting
+    - assert_phy_timer_clock_settings_reset_to_0
+    - assert_phy_timer_clock_settings_hold_last_write
+    - assert_logical_phy_tx_domain_controls
+    - assert_clock_waveform_parked_pair_levels
+    - assert_clock_waveform_gated_after_postamble
+    - cover_clock_waveform_park_high
+    - cover_clock_waveform_park_low
+    - cover_clock_waveform_restart_from_training_park
+    - cover_clock_waveform_park_high_after_active_reentry
+
+- id: CLK-03
+  ref: {sec: 5.11, fig: 5-64, page: 251}
+  scope: in
+  owner: [mainband_clock_waveform]
+  text: >
+    The clock drives differential low for 1 to 8 UI at the end of each gated
+    period, before it toggles again. A low park already meets this.
+  props:
+    - assert_clock_waveform_low_before_restart
+    - cover_clock_waveform_restart_from_high_park
+
+- id: CLK-04
+  ref: {sec: 5.11, fig: 5-64, page: 251}
+  scope: in
+  owner: [mainband_clock_waveform]
+  text: >
+    Each clock-gated period, from the end of the postamble to the first
+    toggle, is a whole number of 8 UI.
+  props:
+    - assert_clock_waveform_gap_is_whole_groups
+    - cover_clock_waveform_restart_after_recalibration_in_gap
+    - assert_clock_waveform_gated_after_postamble
+    - assert_clock_waveform_low_before_restart
+
+- id: CLK-05
+  ref: {sec: [4.1.4, 5.11], fig: 5-66, page: [101, 251]}
+  scope: in
+  owner: [mainband_clock_waveform]
+  text: >
+    In free running clock mode the clock never gates, and each idle period
+    is a whole number of 8 UI.
+  props:
+    - assert_clock_waveform_free_running_in_continuous_mode
+    - cover_clock_waveform_long_free_running_gap
+
+- id: CLK-06
+  ref: {sec: [4.1.3, 4.6, 5.11], page: [101, 173, 251]}
+  scope: in
+  owner: [runtime_recal, mainband_clock_waveform, logical_phy]
+  text: >
+    The clock does not gate while the remote has requested Runtime
+    Recalibration. runtime_recal raises its request over that window,
+    LogicalPhy ORs it into free running, and the clock block then never
+    gates and restarts a gated clock through the usual low on the 8 UI
+    grid.
+  props:
+    - assert_runtime_recal_track_on_after_init_resp
+    - assert_runtime_recal_track_only_during_flow
+    - assert_clock_waveform_free_running_in_continuous_mode
+    - assert_clock_waveform_recalibration_restarts_clock
+    - assert_clock_waveform_low_before_restart
+    - assert_logical_phy_recal_keeps_clock_free_running
+    - cover_logical_phy_recal_free_running
+
+- id: CLK-07
+  ref: {sec: [4.1.3, 4.5.3], page: [101, 124]}
+  scope: in
+  owner: [link_training_sm, mbinit, mbtrain, logical_phy]
+  text: >
+    Outside Active the clock parks as each LTSM state asks, and any pattern that
+    toggles valid still gets its postamble. mainband_clock_waveform parks low
+    when told to, so what is left is the LTSM driving it.
+  note: >
+    logical_phy proves the park reaches the TX domain, link_training_sm
+    the park in LINKINIT, ACTIVE and PHYRETRAIN, and mbinit and mbtrain in
+    their sub-states (MBTRAIN-15).
+  props:
+    - assert_mainband_tx_training_word_always_offered
+    - assert_mainband_tx_training_clock_held_after_postamble
+    - assert_mbinit_data_and_clock_driven_in_repairval
+    - assert_mbinit_lanes_driven_from_reversalmb
+    - assert_link_training_lanes_low_in_linkinit
+    - assert_link_training_training_outputs_off_in_active
+    - assert_link_training_lanes_low_in_phyretrain
+
+- id: TRACK-01
+  ref: {sec: 5.5.1, fig: 5-15, page: 202}
+  scope: in
+  owner: [mainband_tx_controller, logical_phy]
+  text: >
+    When asked, the track lane sends a clock-like pattern in phase with
+    clock phase 1. It is 1010 at half rate and 1100 at quarter rate.
+  props:
+    - assert_mainband_tx_controller_track_pattern
+    - assert_mainband_tx_controller_track_level_held
+    - assert_mainband_tx_domain_track_in_phase
+    - assert_mainband_tx_domain_track_runs_while_requested
+    - cover_mainband_tx_domain_track_free_running
+    - cover_mainband_tx_controller_quarter_rate_track
+
+- id: PARK-01
+  ref: {sec: 5.11, fig: [5-64, 5-65], page: 251}
+  scope: in
+  owner: [mainband_tx_controller, mainband_clock_waveform]
+  text: >
+    In clock-gated idle, valid stays low, the clock sits at its parked level,
+    and on an unterminated Link the data lanes hold the last bit sent.
+  note: >
+    Before the first word of an Active the last level sent is the low held
+    in LINKINIT (spec question 10).
+  props:
+    - assert_clock_waveform_idle_lanes_hold_last_bit
+    - assert_mainband_tx_controller_parked_lane_holds_level
+    - assert_idle_lane_holds_last_bit
+    - assert_idle_lane_ends_at_last_bit_level
+    - cover_idle_lane_holds_last_bit
+    - cover_clock_waveform_park_low_with_lane_high
+    - assert_mainband_tx_domain_park_only_idle
+    - cover_mainband_tx_controller_park_reversed
+    - cover_clock_waveform_idle_before_first_active_word
+
+- id: PARK-02
+  ref: {sec: 5.11, fig: [5-67, 5-69, 5-70], page: 253}
+  scope: in
+  owner: [mainband_tx_controller, mainband_tx_domain]
+  text: >
+    On a terminated Link an idle data Lane may keep toggling, no denser than
+    scrambled data and without stepping the scrambler, or else hold its last
+    bit for 16 UI (32 at quarter rate) and go to Hi-Z. It settles at a level
+    for 1 to 8 UI before data.
+  note: >
+    The spec lets some Lanes toggle and does not say how many. We toggle all
+    of them, so none needs Hi-Z.
+  props:
+    - assert_idle_lane_toggles_within_limit
+    - assert_idle_lane_toggle_density_within_limit
+    - assert_idle_lane_settles_before_data
+    - assert_mainband_tx_controller_parked_lane_toggles
+    - assert_tx_domain_to_controller_scrambler_held_in_stall
+    - cover_idle_lane_toggling
+    - cover_idle_lane_termination_on_then_off
+
+- id: TERM-01
+  ref: {sec: [5.4.3, 5.11, 9.5.3.23], page: [197, 253, 493]}
+  scope: in
+  owner: [link_termination, logical_phy]
+  text: >
+    Receiver termination depends on the data rate, ours and the remote's. The
+    PHY terminates at the running rate as our table says, unless Rx Terminated
+    Control turns it off, and Rx Termination Status reports it. Idle data and
+    Track follow the remote's at that rate.
+  note: >
+    Nothing on the sideband says how the remote terminates, so software may
+    write its table. It resets to this build's own map.
+  props:
+    - assert_link_termination_local_alone_terminated
+    - assert_link_termination_status_reports_enable
+    - assert_link_termination_remote_alone_terminated
+    - assert_link_termination_tables_read_back
+    - assert_link_termination_switch_read_back
+    - assert_link_termination_request_answered
+    - assert_link_termination_reset_restores_built_tables
+    - assert_logical_phy_tx_domain_controls
+    - cover_link_termination_local_alone_terminated
+    - cover_link_termination_remote_alone_terminated
+    - cover_link_termination_turned_off_by_phy_control
+    - cover_link_termination_rate_change_turns_remote_on
+    - cover_link_termination_tables_kept_over_link_reset
+
+- id: LANEREV-01
+  ref: {sec: 4.2, page: 104}
+  scope: in
+  owner: [mainband_tx_controller]
+  text: >
+    With lane reversal in effect, logical lanes map to physical lanes in
+    reverse order, including x8 and x4 inside a wider module.
+  props:
+    - assert_mainband_tx_controller_byte_on_its_lane
+    - assert_mainband_tx_controller_pattern_on_its_lane
+    - assert_mainband_tx_controller_parked_lane_holds_level
+    - cover_mainband_tx_controller_x16_reversed
+    - cover_mainband_tx_controller_x8_link_reversed
+    - cover_mainband_tx_controller_degraded_link_reversed
+
+- id: QRATE-01
+  ref: {sec: 5.5, table: 5-12, page: 201}
+  scope: in
+  owner: [mainband_tx_controller, mainband_clock_waveform]
+  text: >
+    At 24 and 32 GT/s the forwarded clock may run at quarter rate, which
+    changes the clock and track words.
+  props:
+    - assert_mainband_tx_controller_byte_on_its_lane
+    - assert_clock_waveform_toggles_with_data
+    - assert_mainband_tx_domain_sent_word_clocked
+    - cover_clock_waveform_restart_at_quarter_rate
+
+- id: STUCK-01
+  ref: {sec: 9.5.3.36, page: 501}
+  scope: in
+  owner: [mainband_tx_controller, link_training_sm]
+  text: >
+    When software asks to inject a stuck-at fault, the logical transmit Lane
+    its Lane repair id names is held stuck, in the module whose Apply bit is
+    set, during the next retrain.
+  note: >
+    The LTSM turns the logical Lane into the pin it leaves on.
+  props:
+    - assert_mainband_tx_controller_stuck_at_lane_low
+    - assert_link_training_stuck_at_applied_to_selected_lane
+    - cover_link_training_stuck_at_injected
+    - cover_link_training_stuck_at_with_lane_reversal
+
+- id: DEGRADE-01
+  ref: {sec: 4.3.7, page: 119}
+  scope: in
+  owner: [link_training_sm, logical_phy, phy_signal_translation]
+  text: >
+    At a degraded width the transmitters of the disabled lanes are tri-stated
+    and their receivers are disabled. That is the lane enables to the PHY, so
+    what mainband_tx_controller puts on those lanes reaches no pin.
+  note: >
+    link_training_sm proves the LTSM's enables follow the width and lane
+    reversal, logical_phy that they reach the PHY, and
+    phy_signal_translation that a disabled lane is tri-stated at its tile
+    (PST-03).
+  props:
+    - assert_link_training_tx_lanes_off_outside_width
+    - assert_link_training_tx_lanes_on_in_width
+    - assert_link_training_rx_lanes_off_outside_width
+    - assert_link_training_rx_lanes_on_in_width
+    - assert_link_training_mbinit_lane_enables_reach_pins
+    - assert_link_training_mbtrain_lane_enables_reach_pins
+    - cover_link_training_degraded_tx_link_up
+    - cover_link_training_degraded_rx_link_up
+    - cover_link_training_reversed_tx_link_up
+    - assert_logical_phy_tx_lane_enables_match
+    - assert_phy_signal_translation_disabled_lane_tristated
+
+# ---------------------------------------------------------------------------
+# The PHY boundary in UcieTL (PhySignalTranslation)
+# ---------------------------------------------------------------------------
+
+- id: PST-01
+  ref: {sec: 4.1, page: 98}
+  scope: in
+  owner: [phy_signal_translation]
+  text: >
+    The mainband words cross to and from the PHY unchanged.
+  props:
+    - assert_phy_signal_translation_tx_words_unchanged
+    - assert_phy_signal_translation_rx_words_unchanged
+
+- id: PST-02
+  ref: {sec: 4.5.3.3.3, page: 149}
+  scope: in
+  owner: [phy_signal_translation]
+  text: >
+    The clock and Track words the controller compares in REPAIRCLK come from
+    what the PHY received, so a quiet lane never passes.
+  note: >
+    This PHY judges both clock Lanes from the P Lane, a known limit of it.
+  props:
+    - assert_phy_signal_translation_quiet_clk_not_detected
+    - assert_phy_signal_translation_quiet_track_not_detected
+    - assert_phy_signal_translation_rx_clkn_equals_clkp
+    - assert_phy_signal_translation_track_phase_equals_clk
+    - assert_phy_signal_translation_rx_clk_req_unchanged
+    - assert_phy_signal_translation_rx_clk_ack_unchanged
+    - cover_phy_signal_translation_clk_detected
+    - cover_phy_signal_translation_track_detected
+
+- id: PST-03
+  ref: {sec: [4.3.7, 4.5.3.1], page: [119, 132]}
+  scope: in
+  owner: [phy_signal_translation]
+  text: >
+    A lane whose Transmitter the controller disables is tri-stated at its
+    tile, every driver and equalizer segment off.
+  props:
+    - assert_phy_signal_translation_disabled_lane_tristated
+
+- id: PST-04
+  ref: {sec: 5.12, page: 253}
+  scope: in
+  owner: [phy_signal_translation]
+  text: >
+    Electrical idle keeps the Transmitters enabled. The lanes are held low
+    by the words, so an enabled lane keeps its drive strength.
+  props:
+    - assert_phy_signal_translation_enabled_lane_driven
+    - cover_phy_signal_translation_idle_lane_driven
+
+- id: PST-05
+  ref: {sec: 9.5.3.23, page: 493}
+  scope: in
+  owner: [phy_signal_translation]
+  text: >
+    At 32 GT/s and below Tx equalization is on only when Tx Eq Enable is set.
+  props:
+    - assert_phy_signal_translation_tx_eq_as_phytest_set
+    - assert_phy_signal_translation_tx_eq_off
+
+- id: PST-06
+  scope: in
+  owner: [phy_signal_translation]
+  note: >
+    Not a spec rule. PhyTest owns the tiles when it is the controller, and
+    their timing settings always.
+  text: >
+    When the controller is not selected the tile settings are PhyTest's as
+    set, and the timing, delay and bit order settings always are.
+  props:
+    - assert_phy_signal_translation_phytest_owns_tx
+    - assert_phy_signal_translation_phytest_owns_rx_term
+    - assert_phy_signal_translation_other_tx_settings_kept
+    - assert_phy_signal_translation_other_rx_settings_kept
+
+- id: PST-08
+  ref: {sec: [9.5.3.23, 9.5.3.24], page: [493, 495]}
+  scope: in
+  owner: [phy_signal_translation]
+  text: >
+    The Receivers terminate as Rx Termination Status reports, software's Rx
+    Terminated Control gated by whether the operating rate is terminated.
+  note: >
+    The tiles' termination strength stays PhyTest's, which software sets
+    before training. link_termination proves the register bridge's half.
+  props:
+    - assert_phy_signal_translation_rx_term_from_controller
+    - cover_phy_signal_translation_rx_term_disabled
+
+- id: PST-07
+  scope: in
+  owner: [phy_signal_translation]
+  note: Not a spec rule. UcieTL makes the lock from its clock registers.
+  text: The controller sees the PLL lock it is given.
+  props:
+    - assert_phy_signal_translation_pll_lock_unchanged
+# ---------------------------------------------------------------------------
+# The chip's receive queue in UcieTL (UcieRxQueue)
+# ---------------------------------------------------------------------------
+
+- id: RXQ-01
+  ref: {contract: UcieRxQueue.scala}
+  scope: in
+  owner: [ucie_rx_queue]
+  text: >
+    Every received word reaches the chip once, unchanged and in order, while
+    the Link is up.
+  props:
+    - assert_no_word_invented
+    - assert_word_unchanged
+    - assert_word_comes
+    - cover_full
+
+- id: RXQ-02
+  ref: {contract: UcieRxQueue.scala}
+  scope: in
+  owner: [ucie_rx_queue, rdi_controller, logical_phy, register_resets]
+  text: >
+    No word reaches the chip from LinkError on until the next Link is Active.
+    The controller tells the queue with the clock edge that can shut the
+    receive path.
+  props:
+    - assert_stops_at_link_error
+    - assert_drains_while_dropped
+    - assert_rdi_rx_gate_drop_on_link_error
+    - assert_logical_phy_unrequested_rx_shutdown_reported
+    - assert_receive_queue_pins_drop_matches
+    - assert_receive_queue_pins_clear_in_linkerror
+    - cover_torn
+    - cover_word_after_link_error
+
+- id: RXQ-03
+  ref: {contract: UcieRxQueue.scala}
+  scope: in
+  owner: [ucie_rx_queue]
+  text: >
+    A word that finds the queue full is reported, and none behind it is taken.
+  props:
+    - assert_overflow_is_real
+    - assert_loss_reported
+    - assert_overflow_stays
+    - cover_overflow
+
+- id: RXQ-04
+  ref: {contract: UcieRxQueue.scala}
+  scope: in
+  owner: [ucie_rx_queue]
+  text: >
+    The queue is ready for the next Link after LinkError, however short that
+    was.
+  props:
+    - assert_queue_comes_up
+    - cover_controller_reset_alone
+

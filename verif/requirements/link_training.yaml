@@ -1,0 +1,1626 @@
+# Link training states and the sideband rules they rest on. Management
+# Transport is not supported, so every SB_MGMT_UP rule is na.
+
+# ---------------------------------------------------------------------------
+# The state machine around the sub-states (4.5)
+# ---------------------------------------------------------------------------
+
+- id: LTSM-01
+  ref: {sec: 4.5.3, fig: 4-33, table: 4-6, page: 131}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    The LTSM moves only along Figure 4-33. RESET to SBINIT to MBINIT to
+    MBTRAIN to LINKINIT to ACTIVE, ACTIVE and MBTRAIN to PHYRETRAIN,
+    PHYRETRAIN to MBTRAIN, ACTIVE to L1/L2, L1 to MBTRAIN, L2 to RESET, any
+    state but RESET to TRAINERROR, and TRAINERROR to RESET.
+  props: [assert_link_training_reset_state_after_reset, assert_link_training_only_legal_state_arcs, assert_link_training_sub_fsm_reset_only_in_reset]
+
+- id: LTSM-25
+  ref: {sec: 4.5.3, fig: 4-33, table: 4-6, page: 131}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    Each state is left as soon as what it waits for is there, unless an error
+    or a TRAINERROR handshake goes first. RESET ends on any trigger given in
+    it, ACTIVE goes to PHYRETRAIN once RDI is in Retrain, and TRAINERROR goes
+    to RESET once packets are out and RDI is not in LinkError.
+  props:
+    - assert_link_training_reset_to_sbinit
+    - assert_link_training_sbinit_done_to_mbinit
+    - assert_link_training_mbinit_done_to_mbtrain
+    - assert_link_training_mbtrain_done_to_linkinit
+    - assert_link_training_rdi_retrain_to_phyretrain
+    - assert_link_training_linkinit_to_active
+    - assert_link_training_active_to_phyretrain
+    - assert_link_training_phyretrain_to_mbtrain
+    - assert_link_training_train_error_stops_accepting
+    - assert_link_training_te_req_answered_before_reset
+    - assert_link_training_train_error_to_reset
+
+- id: LTSM-02
+  ref: {sec: 4.5, page: 124}
+  scope: in
+  owner: [link_training_sm, mbinit, mbtrain]
+  text: >
+    Every state but RESET, ACTIVE, L1/L2 and TRAINERROR, and each sub-state
+    on its own, times out after 8 ms and leads to TRAINERROR. So does a
+    failure of a step, and once either is seen no state is handed on to
+    the next.
+  note: >
+    The timer is the LTSM's, restarted by each sub-state change the
+    sub-state machines report, which mbinit and mbtrain prove they report
+    only as the sub-state moves. The target runs it at 24 cycles.
+  props:
+    - assert_link_training_timeout_leads_to_train_error
+    - assert_link_training_no_early_timeout
+    - assert_link_training_timeout_flag_held
+    - assert_link_training_no_progress_after_error
+    - assert_mbinit_to_ltsm_step_with_state_change
+    - assert_mbinit_to_ltsm_state_change_with_step
+    - assert_mbinit_to_ltsm_no_stall
+    - assert_mbtrain_to_ltsm_step_with_state_change
+    - assert_mbtrain_to_ltsm_state_change_with_step
+    - cover_link_training_error_held
+    - cover_link_training_timer_paused
+
+- id: LTSM-03
+  ref: {sec: 4.5, page: 124}
+  scope: in
+  owner: [link_training_sm, mbinit, mbtrain, rdi_controller]
+  text: >
+    A timeout counter restarts when a sideband message with the Stall
+    encoding is received.
+  note: >
+    The sub-state machines and RDI each know the answer they wait for, and
+    report a Stall in its place. It counts in every state with a timeout.
+  props:
+    - assert_link_training_no_early_timeout
+    - assert_link_training_residency_time_left_reported
+    - cover_link_training_stall_in_last_cycle_of_linkinit
+    - assert_rdi_ctrl_stall_told
+    - cover_rdi_ctrl_stall_resp_in_reset
+
+- id: LTSM-04
+  ref: {sec: 4.5, page: [124, 125]}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    Mainband training starts on a Start UCIe Link Training write, on the
+    Adapter's NOP to Active edge with RDI in Reset, or on seeing the SBINIT
+    pattern twice in a row on the sideband. Management Transport triggers
+    do not apply.
+  note: >
+    Each trigger given in RESET leads to a training, also when another is
+    already up or RDI went down first. The Adapter's NOP counts only if RDI
+    showed Reset with it (10.3.3.1 rule 1).
+  props: [assert_link_training_training_needs_trigger, assert_link_training_no_training_while_rdi_down,
+          assert_link_training_requested_training_failure_reported, cover_link_training_training_on_remote_pattern, cover_link_training_earlier_nop_ignored]
+
+- id: LTSM-05
+  ref: {sec: 4.5, page: 125}
+  scope: in
+  owner: [link_training_sm, link_training_sm_chip]
+  text: >
+    Training may be tried again an implementation specific number of times.
+    After that the LTSM goes to RESET and waits for a new trigger.
+  props:
+    - assert_link_training_training_needs_trigger
+    - cover_link_training_retry_second
+    - assert_link_training_retry_tries_bounded
+    - cover_link_training_retry_final
+    - assert_link_training_retry_after_failed_training
+    - assert_link_training_retry_stops_at_limit
+    - assert_link_training_retry_last_failure_reported
+    - assert_link_training_retry_earlier_failures_unreported
+    - cover_link_training_retry_none_programmed
+    - cover_link_training_retry_all_used
+
+- id: LTSM-06
+  ref: {sec: 4.5, page: 125}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    The PHY escalates a fatal error to the Adapter on RDI when software or
+    RDI triggered training fails, or when a PHY timeout takes the Link from
+    up to down.
+  note: >
+    Training counts as triggered by software if it asked in RESET, and as
+    triggered by RDI if the Adapter asked at any time before it ended, as RDI
+    shows Reset all through training. The remote may have asked first.
+  props:
+    - assert_link_training_requested_training_failure_reported
+    - cover_link_training_fatal_on_requested_training
+    - assert_link_training_retry_last_failure_reported
+    - cover_link_training_fatal_after_joined_training
+    - assert_link_training_error_on_up_link_is_fatal
+    - cover_link_training_fatal_episode
+    - cover_link_training_fatal_on_up_link
+
+- id: LTSM-07
+  ref: {sec: 4.5.3.1, page: 132}
+  scope: in
+  owner: [link_training_sm]
+  text: The LTSM stays in RESET at least 4 ms on every entry.
+  note: >
+    RESET_TIMING.reset_min_cycles, which resets to 4 ms of the 800 MHz
+    sideband clock. Software raises it if its clock is faster. Proven for any
+    24 bit value, changed at any time. A minimum raised after it was met
+    counts from the next RESET. phy_timer_regs shows the reset value and that
+    a write reaches the PHY.
+  props:
+    - assert_link_training_min_reset_time
+    - assert_phy_timer_holds_last_write
+    - assert_phy_timer_reset_to_spec_values
+    - cover_link_training_long_min_reset_time
+    - cover_link_training_min_reset_time_lowered
+
+- id: LTSM-08
+  ref: {sec: 4.5.3.1, page: 132}
+  scope: in
+  owner: [link_training_sm, logical_phy]
+  text: >
+    RESET is left only with power stable, the clocks up, the mainband at
+    the slowest rate, firmware not holding it, and a training trigger.
+  note: >
+    pwrGood and the PLL lock stand for the power and clock conditions.
+    Firmware holds the PHY in RESET by keeping its reset asserted. There is
+    no register for it, so once out of reset the remote's pattern alone can
+    start training.
+  props: [assert_link_training_reset_exit_conditions, assert_link_training_training_needs_trigger, assert_link_training_lowest_rate_until_mbtrain]
+
+- id: LTSM-09
+  ref: {sec: [4.5.3.1, 4.5.3.2, 4.5.3.8], page: [132, 133, 171]}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    In RESET, SBINIT and TRAINERROR the Data, Valid, Clock and Track
+    transmitters are tri-stated. In RESET the sideband transmitter sends
+    nothing and the sideband receiver stays on.
+  props: [assert_link_training_drivers_off_outside_training, assert_link_training_sideband_tx_idle_while_down, assert_link_training_sideband_rx_enabled]
+
+- id: LTSM-10
+  ref: {sec: 4.5.3.3, page: 136}
+  scope: in
+  owner: [link_training_sm]
+  text: MBINIT runs at the lowest data rate, 4 GT/s.
+  props: [assert_link_training_lowest_rate_until_mbtrain]
+
+- id: LTSM-11
+  ref: {sec: [4.5.3.3, 4.5.3.4], fig: [4-34, 4-41], page: [136, 155]}
+  scope: in
+  owner: [link_training_sm, mbinit, mbtrain]
+  text: >
+    MBINIT exits to MBTRAIN once its last sub-state is done, and MBTRAIN
+    exits to LINKINIT from LINKSPEED or to PHYRETRAIN.
+  note: >
+    The sub-state order is MBInitSM's and MBTrainSM's. The LTSM takes the
+    exit they report.
+  props:
+    - assert_link_training_mbtrain_after_mbinit_done
+    - assert_link_training_linkinit_only_from_mbtrain
+    - assert_link_training_phyretrain_entry_conditions
+    - assert_link_training_sub_fsm_runs_only_in_its_state
+
+- id: LTSM-12
+  ref: {sec: [4.5.3.5, 4.5.3.4.12], page: [168, 167]}
+  scope: in
+  owner: [link_training_sm, logical_phy]
+  text: >
+    In LINKINIT Track, Data and Valid are held low and the clock is held
+    low or free running by the clock mode, the Clock Receivers are enabled,
+    and the scrambler LFSR is reset on entry. LINKSPEED step 7 has all
+    Transmitters and Receivers enabled and idle before that, so the data,
+    Valid and Track Receivers are on here too.
+  props: [assert_link_training_scrambler_reset_on_linkinit_entry, assert_link_training_lanes_low_in_linkinit,
+    assert_link_training_rx_clock_enabled_on_up_link, assert_link_training_rx_lanes_on_in_width,
+    assert_logical_phy_tx_lane_enables_match, assert_logical_phy_track_enables_match,
+    assert_mainband_tx_training_clock_held_after_postamble, assert_mainband_tx_training_word_always_offered]
+
+- id: LTSM-13
+  ref: {sec: [4.5.3.5, 10.1.6], page: [168, 534]}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    LINKINIT lets the Adapter bring RDI to Active, and the LTSM goes to
+    ACTIVE once RDI is Active. ACTIVE is reached no other way.
+  props: [assert_link_training_rdi_bringup_only_in_linkinit, assert_link_training_active_only_from_linkinit, cover_link_training_active_reached]
+
+- id: LTSM-14
+  ref: {sec: 4.5.3.5, page: 168}
+  scope: in
+  owner: [d2d_adapter_regs]
+  text: >
+    Once RDI is Active the PHY clears its copy of Start UCIe Link Training.
+  note: >
+    RDI goes Active in LINKINIT and the bridge clears Start as the LTSM
+    enters the ACTIVE that follows. link_training_sm assumes that
+    (assume_link_training_start_cleared_in_active).
+  props: [assert_adapter_regs_start_cleared_in_active]
+
+- id: LTSM-15
+  ref: {sec: [4.5.3.6, 4.5.3.5], page: 168}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    The clock mode, rate, Lane map, Lane reversal and width the mainband
+    trained with hold through LINKINIT and ACTIVE.
+  note: >
+    Not a sentence of the spec. ACTIVE uses what MBTRAIN trained, and the
+    mainband targets assume it.
+  props: [assert_link_training_training_results_held_on_up_link, assert_link_training_no_width_write_on_up_link]
+
+- id: LTSM-16
+  ref: {sec: [4.5.3.8, 9.5.1.5], page: [171, 468]}
+  scope: in
+  owner: [link_training_sm, d2d_adapter_regs]
+  text: >
+    A Start UCIe Link Training write on an up Link takes it through full
+    training by way of Link Down. During training the write is ignored.
+  note: >
+    4.5.3.8 says TRAINERROR follows a Start outside RESET. 9.5.1.5 is the
+    narrower rule and ignores one during training, which this follows. The
+    register does not take the write while a down Link trains, which
+    d2d_adapter_regs proves. The LTSM shows that such a Start does not end the
+    training.
+  props:
+    - assert_link_training_start_on_up_link_forces_error
+    - cover_link_training_start_on_up_link
+    - assert_link_training_start_on_up_link_full_training
+    - cover_link_training_full_retraining_by_start
+    - assert_link_training_requested_training_failure_reported
+    - assert_link_training_te_req_has_cause
+    - assert_link_training_link_error_req_has_cause
+    - cover_link_training_start_written_in_training
+
+- id: LTSM-17
+  ref: {sec: [4.5.3.8, 10.3.3], page: 171}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    RDI LinkReset, Disabled or LinkError on a Link that was up takes the
+    LTSM to TRAINERROR, by way of the TRAINERROR handshake.
+  note: >
+    An RDI still up as the LTSM falls goes to LinkError the same way.
+  props:
+    - assert_link_training_rdi_down_ends_up_link
+    - cover_link_training_up_link_lost
+    - assert_link_training_train_error_takes_rdi_down
+    - cover_link_training_rdi_active_as_training_ends
+
+- id: LTSM-20
+  ref: {sec: 4.5.3.8, page: 171}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    The PHY is in TRAINERROR for as long as RDI is in LinkError. LinkError
+    during training stops it at once, by way of the TRAINERROR handshake,
+    whether or not the Link was ever up. LinkError in RESET goes there too,
+    with no handshake, as the sideband is not active.
+  note: >
+    The state figure has no arc from RESET to TRAINERROR. The text wins.
+    LinkReset and Disabled stop a training in the same way, but SBINIT is
+    finished first, as 4.5.3.2 has no exception for them.
+  props:
+    - assert_link_training_link_error_stops_training
+    - assert_link_training_rdi_down_stops_training
+    - assert_link_training_rdi_down_while_training_runs
+    - cover_link_training_rdi_down_during_sbinit
+    - assert_link_training_link_error_in_reset
+    - assert_link_training_train_error_from_reset_has_cause
+    - assert_link_training_no_failure_from_reset
+    - assert_link_training_sideband_down_reported
+    - assert_link_training_sideband_rx_drained_while_down
+    - cover_link_training_train_error_from_reset
+    - cover_link_training_start_before_rdi_down
+    - cover_link_training_start_after_rdi_down
+    - assert_link_training_train_error_exit_conditions
+    - cover_link_training_link_error_during_training
+    - cover_link_training_link_error_during_sbinit
+
+- id: LTSM-21
+  ref: {sec: [9.5.1.5, 4.5.3.3.1], page: [468, 146]}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    Link training runs with the Link Control bits and PHY settings
+    programmed when it starts. A register write during training does not
+    change what MBINIT.PARAM advertises.
+  note: >
+    The settings hold from the cycle after MBINIT starts until RESET. The
+    tuner's 4 GT/s cap is picked in RESET too (TRAIN-14).
+  props: [assert_ltsm_to_mbinit_settings_stable_during_run]
+
+- id: LTSM-22
+  ref: {sec: [4.5.3.4.3, 4.5.3.1, 4.5], page: [158, 132, 124]}
+  scope: in
+  owner: [link_training_sm, mbtrain]
+  text: >
+    The data rate changes only in MBTRAIN.SPEEDIDLE, and back to 4 GT/s in
+    RESET. A timeout or an error ends training by way of TRAINERROR, so a
+    stopped MBTRAIN changes the rate no more.
+  note: >
+    MBTrainSM runs on after the LTSM stops it, so the LTSM takes its rate
+    only while MBTRAIN goes on.
+  props:
+    - assert_link_training_rate_changes_only_in_mbtrain
+    - assert_link_training_training_results_held_on_up_link
+    - assert_mbtrain_to_ltsm_rate_req_only_in_speedidle
+    - cover_link_training_rate_change
+
+- id: LTSM-23
+  ref: {sec: 9.5.3.34, table: 9-59, page: 500}
+  scope: in
+  owner: [link_training_sm, logical_phy]
+  text: >
+    Error Log 0 reports the training state in its State N codes, Lane
+    Reversal within the module, and Width Degrade when the module runs on a
+    degraded width.
+  note: >
+    The LTSM's part, the values themselves. That they reach the register
+    when training fails is the register block's. A width that Link Control
+    asked for is not a degrade.
+  props:
+    - assert_link_training_error_log_state_code
+    - assert_logical_phy_width_degraded_below_requested
+    - cover_link_training_link_width_degraded
+    - cover_link_training_x8_link_width_degraded
+    - cover_link_training_x8_link_full_width
+
+- id: LTSM-24
+  ref: {sec: [4.5.3.4.3, 4.5], table: 4-6, page: [158, 124]}
+  scope: in
+  owner: [link_training_sm, mbtrain]
+  text: >
+    MBTRAIN trains the mainband at the highest data rate both sides support,
+    the one MBINIT.PARAM negotiated.
+  note: >
+    The LTSM hands MBTrainSM that rate, and MBTrainSM asks the PHY for it
+    when it comes from DATAVREF.
+  props: [assert_link_training_training_at_negotiated_rate, assert_mbtrain_next_rate_selected]
+
+- id: LTSM-18
+  ref: {sec: 4.5.3.9, page: 172}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    L1/L2 is entered only once RDI is in PM, and is left for
+    MBTRAIN.SPEEDIDLE from L1 or RESET from L2. The mainband is tri-stated
+    there.
+  note: >
+    RDI never reaches PM, as every PM request gets PMNAK, so L1/L2 is never
+    entered.
+  props: [assert_link_training_never_l1_l2]
+
+- id: LTSM-19
+  ref: {sec: 4.5.3.9.1, page: 172}
+  scope: in
+  owner: [mbinit, link_training_sm]
+  text: >
+    L2 Sideband Power Down is optional, negotiated in the SBFE messages, and
+    only takes effect in L2.
+  note: >
+    L2SPD is never advertised, as it goes only in the SBFE req and there is
+    no SBFE exchange. Our PARAM req carries SFES as set, 0 from
+    UcieRegBridge (assume_link_training_settings_within_scope, which the registers prove), and
+    MBInitSM sends only MBINIT messages it knows, never an SBFE req or resp.
+    Link Capability L2SPD is HWInit 0. L2 is never entered here either.
+  props: [assert_mbinit_only_mbinit_messages_sent, assert_mbinit_param_req_fields]
+
+# ---------------------------------------------------------------------------
+# SBINIT, Standard Package (4.5.3.2)
+# ---------------------------------------------------------------------------
+
+- id: SBINIT-01
+  ref: {sec: 4.5.3.2, page: 135}
+  scope: in
+  owner: [sb_init, sideband_link_serializer]
+  text: >
+    The module starts and keeps sending iterations of 64 UI of clock pattern,
+    1 first and toggling every UI, then 32 UI low, with the sideband clock
+    strobed only during the pattern.
+  note: >
+    sb_init checks each RAW word is the 64 UI pattern and that words go out
+    back to back. The 32 UI low and the clock gating are the RAW serializer's.
+  props:
+    - assert_sb_init_only_pattern_before_detection
+    - assert_sb_init_search_on_sends_pattern
+    - assert_sb_init_pattern_until_four_extra
+    - assert_serializer_low_between
+    - assert_serializer_no_gap_inside
+    - assert_serializer_clock_falls
+
+- id: SBINIT-02
+  ref: {sec: [4.5.3.2, 4.5], page: [135, 124]}
+  scope: in
+  owner: [sb_init]
+  text: >
+    Detection succeeds once 128 UI of clock pattern is seen, that is two
+    consecutive iterations of the pattern and 32 UI low.
+  note: >
+    Consecutive means no other word between the two. How long the line sat
+    low between them is the deserializer's to judge, and is not checked.
+  props:
+    - assert_sb_init_only_pattern_before_detection
+    - assert_sb_init_search_off_sends_nothing
+    - assert_sb_init_pattern_until_four_extra
+    - assert_sb_init_extra_patterns_offered
+    - cover_sb_init_detect_off_period
+
+- id: SBINIT-03
+  ref: {sec: 4.5.3.2, page: 135}
+  scope: in
+  owner: [sb_init]
+  text: >
+    After detecting the pattern the module stops sending it after four more
+    iterations, and its sideband then sends and receives messages.
+  props:
+    - assert_sb_init_at_most_four_extra_patterns
+    - assert_sb_init_no_other_word_before_four_extra
+    - assert_logical_phy_tx_word_start_reported
+    - assert_sb_init_pattern_until_four_extra
+    - assert_sb_init_extra_patterns_offered
+    - assert_sb_init_out_of_reset_after_patterns
+
+- id: SBINIT-04
+  ref: {sec: 4.5.3.2, page: 135}
+  scope: in
+  owner: [sb_init, sb_init_chip]
+  text: >
+    Until the pattern is detected the module alternates 1 ms of pattern with
+    1 ms low, with its receiver on throughout. A detection at any time moves
+    it to step 4.
+  note: >
+    sb_init has a millisecond of 5 clocks, and sb_init_chip proves the same
+    rules for the 800000 of the chip.
+  props:
+    - assert_sb_init_search_on_sends_pattern
+    - assert_sb_init_search_off_sends_nothing
+    - assert_sb_init_low_whole_off_period
+    - cover_sb_init_detect_off_period
+    - cover_sb_init_detect_late_after_full_period
+
+- id: SBINIT-05
+  ref: {sec: [4.5.3.2, 4.5], page: [135, 124]}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    SBINIT times out after 8 ms, and the module then exits to TRAINERROR
+    without a TRAINERROR handshake.
+  note: >
+    The timer is in LinkTrainingSM. sb_init treats it as a free event that
+    can end the state at any cycle.
+  props:
+    - cover_sb_init_timeout_in_out_of_reset
+    - assert_link_training_sbinit_timeout_without_handshake
+    - assert_link_training_te_req_states
+    - cover_link_training_sbinit_timeout
+
+- id: SBINIT-06
+  ref: {sec: 4.5.3.2, page: 135}
+  scope: in
+  owner: [sb_init]
+  text: >
+    Once detection succeeds the module starts and keeps sending {SBINIT Out
+    of Reset} until it detects the same message from the remote, or times
+    out.
+  props:
+    - assert_sb_init_out_of_reset_after_patterns
+    - assert_sb_init_out_of_reset_offered
+
+- id: SBINIT-07
+  ref: {sec: 4.5.3.2, page: 135}
+  scope: in
+  owner: [sb_init]
+  text: >
+    On detecting {SBINIT Out of Reset} the module stops sending it, and any
+    sideband message exchange may follow.
+  note: >
+    The module sends at least one before it stops, since the remote cannot
+    leave step 6 without one. One already handed to the sideband by then
+    still goes out.
+  props:
+    - assert_sb_init_out_of_reset_offered
+    - assert_sb_init_one_out_of_reset_queued
+    - assert_sb_init_at_most_four_words_queued
+    - assert_sb_init_one_done_req_after_out_of_reset
+    - cover_sb_init_remote_out_of_reset_first
+
+- id: SBINIT-08
+  ref: {sec: 4.5.3.2, page: 135}
+  scope: in
+  owner: [sb_init, link_training_sm]
+  text: >
+    The module sends {SBINIT done req}, and answers a done req it receives
+    with {SBINIT done resp}. Once it has sent and received a done resp it
+    exits to MBINIT.
+  note: >
+    sb_init proves the handshake and its done. Taking the exit is the LTSM's.
+  props:
+    - assert_sb_init_one_done_req_after_out_of_reset
+    - assert_sb_init_done_req_offered
+    - assert_sb_init_one_done_resp_to_done_req
+    - assert_sb_init_done_resp_offered
+    - assert_sb_init_done_only_after_both_exchanges
+    - assert_sb_init_done_after_both_exchanges
+    - cover_sb_init_done
+    - cover_sb_init_answers_before_answered
+    - assert_link_training_sbinit_runs_only_in_sbinit
+    - assert_link_training_mbinit_after_sbinit_done
+
+- id: SBINIT-09
+  ref: {sec: 4.5.3.2, page: [133, 136]}
+  scope: na
+  why: Management Transport is not supported.
+  text: >
+    With SB_MGMT_UP set, SBINIT is only the done handshake, a done req is
+    answered from RESET, and multiple done reqs collapse to one resp.
+
+- id: SBINIT-10
+  ref: {sec: 4.5.3.2, page: [133, 136]}
+  scope: in
+  owner: [link_training_sm, sideband_link_serializer]
+  text: >
+    Outside its actions in SBINIT and for the rest of training, mainband
+    transmitters stay tri-stated, the sideband transmitter is held low when
+    not sending a packet, and the sideband receiver stays on.
+  props: [assert_link_training_drivers_off_outside_training, assert_link_training_sideband_rx_enabled, assert_serializer_low_between,
+          assert_serializer_none_made_up, assert_serializer_data_low]
+
+- id: SBINIT-11
+  ref: {sec: 4.5.3.2, page: 133}
+  scope: in
+  owner: [sideband_interface_node, logical_phy]
+  text: >
+    The module may, after an implementation specific wait in SBINIT, answer
+    pending register access requests as UR and drop pending completions. A
+    request answered as UR gets its completion and both credits back.
+  note: >
+    Permitted, not required. The design does it, so the completion and the
+    credits are checked. SB-RST-02 has the same rule for RESET.
+  props: [assert_interface_node_tx_request_delivered, assert_interface_node_ur_only_when_permitted,
+          assert_interface_node_tx_completion_has_origin, cover_interface_node_ur_sent, assert_logical_phy_sideband_ur_until_up]
+
+- id: SBINIT-12
+  ref: {sec: 4.5.3.2, page: 133}
+  scope: na
+  why: The sideband clock comes from the PHY, which is out of scope.
+  text: SBINIT runs at 800 MT/s with an 800 MHz sideband clock.
+
+- id: SBINIT-13
+  ref:
+    {sec: [7.1.2.2, 7.1.2.1], fig: 7-3, table: [7-4, 7-9],
+     page: [275, 271, 278]}
+  scope: in
+  owner: [sb_init]
+  text: >
+    {SBINIT Out of Reset}, {SBINIT done req} and {SBINIT done resp} are
+    Messages without Data from the Physical Layer to the remote Physical
+    Layer, with MsgCode and MsgSubcode 91h 00h, 95h 01h and 9Ah 01h. The done
+    messages carry MsgInfo 0000h and Out of Reset keeps MsgInfo[15:4] 0.
+  note: CP and DP are set by the link node, which sb_init leaves out.
+  props:
+    - assert_sb_init_out_of_reset_after_patterns
+    - assert_sb_init_one_done_req_after_out_of_reset
+    - assert_sb_init_one_done_resp_to_done_req
+
+- id: SBINIT-14
+  ref: {sec: 4.5.3.2, table: 7-9, page: [134, 278]}
+  scope: in
+  owner: [sb_init]
+  text: >
+    {SBINIT Out of Reset} carries the detection Result in MsgInfo[3:0].
+  note: >
+    The Result pseudocode is given for Advanced Package only. A Standard
+    Package has one data and one clock lane, so a finished detection sends
+    0001b (spec question 4). The remote's Result is not acted on.
+  props:
+    - assert_sb_init_out_of_reset_result
+
+- id: SBINIT-15
+  ref: {sec: 4.5.3.2, page: 135}
+  scope: in
+  owner: [sideband_link_deserializer]
+  text: >
+    The Receiver samples the incoming pattern with the incoming clock, and
+    the four extra iterations allow for the two modules leaving RESET at
+    different times. So every RAW word the remote starts after our reset is
+    received whole, wherever in the remote's words and 32 UI gaps our reset
+    ends.
+  note: >
+    The remote is not reset with us, so the target starts it anywhere. The
+    data is free, which covers the clock pattern.
+  props:
+    - assert_link_deserializer_raw_word_received
+    - cover_link_deserializer_raw_word_received
+    - cover_link_deserializer_raw_word_received_after_reset_in_word
+
+# ---------------------------------------------------------------------------
+# Sideband rules the training states rely on
+# ---------------------------------------------------------------------------
+
+- id: SB-PKT-01
+  ref: {sec: 4.1.5, fig: [4-7, 4-8], page: 102}
+  scope: in
+  owner: [sideband_link_serializer]
+  text: >
+    A sideband message crosses as a 64-bit serial packet, header then data,
+    each followed by at least 32 UI low.
+  props: [assert_serializer_no_gap_inside, assert_serializer_low_between, assert_serializer_data_low,
+          assert_serializer_bit_in_turn, assert_serializer_none_made_up, assert_serializer_sent,
+          cover_serializer_least_low, cover_serializer_data_sent]
+
+- id: SB-PAR-01
+  ref: {sec: [7.1.3.2, 7.1.2.1], table: 7-5, page: [298, 272]}
+  scope: in
+  owner: [sb_init, sideband_link_deserializer_packet, sideband_interface_node]
+  text: >
+    A receiver checks every sideband packet for control and data parity
+    errors, and maps either to a fatal Uncorrectable Internal Error. CP is
+    even parity over the header without DP, and DP is 0 with no data.
+  note: >
+    In SBINIT the link node runs RAW and checks nothing, so SBInit checks
+    every word after detection except the pattern itself. Afterwards the
+    deserializer checks CP, as it can't trust a header without it, and the
+    interface node checks DP once the whole packet is there.
+  props:
+    - assert_link_deserializer_bad_header_reported_in_time
+    - assert_link_deserializer_bad_header_report_has_cause
+    - assert_interface_node_rx_data_parity_error_reported
+    - assert_interface_node_parity_error_flag_has_report
+    - assert_sb_init_parity_error_flagged
+    - cover_sb_init_bad_control_parity
+    - cover_sb_init_data_parity_without_data
+    - assert_sb_init_parity_error_only_for_bad_parity
+    - cover_sb_init_parity_error
+
+- id: SB-SINK-01
+  ref: {sec: 7.1.3.3, page: 299}
+  scope: in
+  owner: [logical_phy, sb_init, train_error]
+  text: >
+    Every message other than a vendor defined one must sink and never block
+    messages behind it.
+  note: >
+    LogicalPhy drops a word no client claims and logs it as unhandled. The
+    training targets prove they claim every message a compliant remote can
+    send them, so none is logged.
+  props:
+    - assert_sb_init_all_words_claimed_early
+    - assert_sb_init_legal_messages_claimed
+    - cover_sb_init_done_resp_claimed
+    - cover_sb_init_done_req_claimed
+    - cover_sb_init_out_of_reset_claimed
+    - assert_train_error_resp_claimed
+    - assert_train_error_remote_req_claimed
+
+# ---------------------------------------------------------------------------
+# TRAINERROR (4.5.3.8)
+# ---------------------------------------------------------------------------
+
+- id: TRAINERROR-01
+  ref: {sec: 4.5.3.8, page: 171}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    TRAINERROR leads back to RESET. Its exit is implementation specific and
+    should be quick without error escalation, the PHY stays while RDI is in
+    LinkError, and sideband packets in flight finish before RESET.
+  props: [assert_link_training_train_error_exit_conditions, cover_link_training_train_error_to_reset, cover_link_training_train_error_held]
+
+- id: TRAINERROR-02
+  ref: {sec: 4.5.3.8, page: 171}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    In TRAINERROR the Data, Valid, Clock and Track transmitters are
+    tri-stated and their receivers may be disabled.
+  props: [assert_link_training_drivers_off_outside_training]
+
+- id: TRAINERROR-03
+  ref: {sec: 4.5.3.8, page: 171}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    With the sideband up, entering TRAINERROR from any state but SBINIT
+    takes the TRAINERROR handshake.
+  props: [assert_link_training_train_error_entry_conditions, assert_link_training_te_req_states, cover_link_training_te_resp_sent]
+
+- id: TRAINERROR-04
+  ref: {sec: 4.5.3.8, page: 171}
+  scope: in
+  owner: [train_error, link_training_sm]
+  text: >
+    The module asking for TRAINERROR sends {TRAINERROR Entry req} and waits
+    for a response.
+  note: >
+    train_error proves one request goes out while the LTSM asks. When to ask
+    is the LTSM's.
+  props:
+    - assert_train_error_req_well_formed
+    - assert_train_error_req_sent_once
+    - assert_train_error_req_only_when_asked
+    - assert_train_error_req_offered_while_asked
+    - cover_train_error_ltsm_gives_up_before_send
+
+- id: TRAINERROR-05
+  ref: {sec: 4.5.3.8, page: [171, 172]}
+  scope: in
+  owner: [train_error, link_training_sm]
+  text: >
+    A module that receives {TRAINERROR Entry req} exits to TRAINERROR and
+    responds with {TRAINERROR Entry resp}.
+  note: >
+    train_error proves a request heard while armed is flagged and answered
+    once when the LTSM says. Arming outside RESET and TRAINERROR, taking the
+    exit and asking for the response are the LTSM's.
+  props:
+    - assert_train_error_remote_req_flag
+    - assert_train_error_remote_req_claimed
+    - assert_train_error_only_remote_req_claimed
+    - assert_train_error_resp_well_formed
+    - assert_train_error_resp_sent_once
+    - assert_train_error_resp_only_when_allowed
+    - assert_train_error_resp_offered_while_allowed
+    - assert_train_error_resp_done_flag
+    - cover_train_error_both_sides_cross
+    - assert_link_training_te_requests_heard
+    - assert_link_training_remote_te_req_honored
+    - assert_link_training_te_resp_from_train_error
+    - cover_link_training_train_error_by_remote
+
+- id: TRAINERROR-06
+  ref: {sec: 4.5.3.8, page: 172}
+  scope: in
+  owner: [train_error, link_training_sm]
+  text: >
+    Once {TRAINERROR Entry resp} is received the module exits to TRAINERROR.
+    With no response in 8 ms the LTSM goes to TRAINERROR anyway.
+  note: >
+    train_error proves done is exactly a response after the request. The
+    exit and the 8 ms timer are the LTSM's.
+  props:
+    - assert_train_error_done_after_resp_to_req
+    - assert_train_error_resp_claimed
+    - assert_train_error_only_resp_claimed
+    - cover_train_error_requester_done
+    - cover_train_error_early_resp_ignored
+    - assert_link_training_te_resp_leads_to_train_error
+    - assert_link_training_train_error_entry_conditions
+    - assert_link_training_no_early_timeout
+    - assert_link_training_te_req_leaves
+    - assert_link_training_te_timeout_leads_to_train_error
+    - cover_link_training_te_handshake_timeout
+
+- id: TRAINERROR-07
+  ref: {sec: 7.1.2.2, table: 7-9, page: 282}
+  scope: in
+  owner: [train_error]
+  text: >
+    {TRAINERROR Entry req} and {TRAINERROR Entry resp} are Messages without
+    Data between the Physical Layers, MsgCode E5h and EAh, MsgSubcode 00h,
+    MsgInfo 0000h.
+  props:
+    - assert_train_error_req_well_formed
+    - assert_train_error_resp_well_formed
+
+# ---------------------------------------------------------------------------
+# PHYRETRAIN (4.5.3.7)
+# ---------------------------------------------------------------------------
+
+- id: PHYRETRAIN-01
+  ref: {sec: 4.5.3.7, page: 168}
+  scope: in
+  owner: [link_training_sm, logical_phy]
+  text: >
+    In PHYRETRAIN the Track, Data and Valid transmitters are held low, and
+    the clock transmitters differential or simultaneous low.
+  props: [assert_link_training_lanes_low_in_phyretrain, assert_logical_phy_tx_lane_enables_match, assert_logical_phy_track_enables_match,
+    assert_mainband_tx_training_clock_held_after_postamble, assert_mainband_tx_training_word_always_offered]
+
+- id: PHYRETRAIN-02
+  ref: {sec: 4.5.3.7, page: [168, 169]}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    The PHY enters PHYRETRAIN when the Adapter directs it, on a Valid framing
+    error, on a request from the remote, or on a Runtime Link Test Control
+    change seen in MBTRAIN.LINKSPEED.
+  props:
+    - assert_link_training_phyretrain_entry_conditions
+    - cover_link_training_retrain_from_active
+    - cover_link_training_retrain_from_mbtrain
+    - cover_link_training_active_again
+
+- id: PHYRETRAIN-03
+  ref: {sec: 4.5.3.7, page: 169}
+  scope: in
+  owner: [link_training_sm]
+  text: PHY_IN_RETRAIN is set on entering PHYRETRAIN.
+  props: [assert_link_training_phy_in_retrain_set, assert_link_training_phy_in_retrain_cleared]
+
+- id: PHYRETRAIN-04
+  ref: {sec: 4.5.3.7, page: 169}
+  scope: na
+  why: The design is a single module Link.
+  text: >
+    Every module of a multi-module Link uses the same retrain encoding and
+    so the same resolution.
+
+- id: PHYRETRAIN-05
+  ref: {sec: 4.5.3.7, table: [4-10, 4-11], page: 169}
+  scope: in
+  owner: [phy_retrain_handshake, link_training_sm]
+  text: >
+    The local retrain encoding is TXSELFCAL 001b unless Busy is set and
+    repair is needed, then REPAIR 100b if repair resources are available and
+    SPEEDIDLE 010b if not.
+  note: >
+    A repair is needed if software's Apply bit is set and its Lane is one we
+    send on ("if possible and relevant", Table 9-61). There are resources while
+    the Link has its full width.
+  props:
+    - assert_phy_retrain_handshake_local_encoding_from_status
+    - assert_link_training_retrain_encoding_matches_table
+    - assert_link_training_software_repair_width
+    - cover_link_training_software_repair_waits_for_retrain
+    - cover_link_training_retrain_encoding_repair
+    - cover_link_training_retrain_encoding_speed_degrade
+    - cover_link_training_repair_request_for_unused_lane
+
+- id: PHYRETRAIN-06
+  ref: {sec: [4.5.3.7.1, 4.5.3.7.4], page: [170, 171]}
+  scope: in
+  owner: [phy_retrain_handshake, link_training_sm]
+  text: >
+    The module sends {PHYRETRAIN.retrain start req} carrying its local
+    retrain encoding.
+  note: >
+    Software may write Runtime Link Test Control at any time, so the LTSM
+    holds the encoding from PHYRETRAIN entry.
+  props:
+    - assert_link_training_retrain_encoding_held
+    - assert_phy_retrain_handshake_req_well_formed
+    - assert_phy_retrain_handshake_req_sent_once
+    - assert_phy_retrain_handshake_req_offered_until_sent
+    - cover_phy_retrain_handshake_req_seen_before_local_req
+
+- id: PHYRETRAIN-07
+  ref: {sec: [4.5.3.7.1, 4.5.3.7.4], table: 4-12, page: [169, 170, 171]}
+  scope: in
+  owner: [phy_retrain_handshake, link_training_sm]
+  text: >
+    On a {PHYRETRAIN.retrain start req} the module resolves the received
+    encoding against its own by Table 4-12, which picks SPEEDIDLE over
+    REPAIR over TXSELFCAL, and answers with {PHYRETRAIN.retrain start resp}
+    carrying the result.
+  note: >
+    A message with a reserved encoding is no message (SB-INFO-01), so it gets
+    no answer. link_training_sm proves the LTSM resolves against the encoding
+    it sent.
+  props:
+    - assert_link_training_retrain_encoding_resolved
+    - cover_link_training_retrain_resolution
+    - assert_link_training_early_retrain_req_taken
+    - assert_link_training_retrain_resp_only_in_phyretrain
+    - cover_link_training_retrain_req_in_active
+    - assert_phy_retrain_handshake_remote_req_recorded
+    - assert_phy_retrain_handshake_resp_only_in_retrain
+    - cover_phy_retrain_handshake_remote_req_in_active
+    - assert_phy_retrain_handshake_first_req_claimed
+    - assert_phy_retrain_handshake_encodings_resolved
+    - assert_phy_retrain_handshake_resp_well_formed
+    - assert_phy_retrain_handshake_resp_sent_once
+    - assert_phy_retrain_handshake_resp_offered_in_time
+    - cover_phy_retrain_handshake_exit_to_txselfcal
+    - cover_phy_retrain_handshake_exit_to_speedidle
+    - cover_phy_retrain_handshake_exit_to_repair
+
+- id: PHYRETRAIN-08
+  ref: {sec: [4.5.3.7.1, 4.5.3.7.4], page: [170, 171]}
+  scope: in
+  owner: [phy_retrain_handshake, link_training_sm]
+  text: >
+    Once the module has both sent and received {PHYRETRAIN.retrain start
+    resp} it exits to the training state the resolved encoding names.
+  note: >
+    phy_retrain_handshake proves done is exactly both resps, and that the
+    received one is passed on. Picking the next state is the LTSM's.
+  props:
+    - assert_phy_retrain_handshake_resp_claimed_after_req
+    - assert_phy_retrain_handshake_done_only_after_both_resps
+    - assert_phy_retrain_handshake_done_after_both_resps
+    - cover_phy_retrain_handshake_second_retrain
+    - assert_link_training_retrain_exit_to_resolved_substate
+    - assert_link_training_retrain_handshake_only_in_phyretrain
+    - assert_link_training_substate_target_only_at_exit
+    - cover_link_training_retrain_to_speedidle
+    - cover_link_training_retrain_to_txselfcal
+    - cover_link_training_retrain_to_repair
+
+- id: PHYRETRAIN-09
+  ref: {sec: [4.5.3.7.1, 4.5.3.7.2, 4.5.3.7.3], page: [170, 171]}
+  scope: in
+  owner: [link_training_sm, rdi_controller]
+  text: >
+    Before the start handshake both sides move RDI to Retrain through the
+    stall handshake and {LinkMgmt.RDI.Req.Retrain} and its response.
+  note: >
+    The messages are rdi_controller's.
+  props:
+    - assert_rdi_ctrl_retrain_req_prompt
+    - assert_rdi_ctrl_retrain_after_handshake
+    - assert_link_training_phyretrain_entry_conditions
+    - assert_link_training_retrain_handshake_messages_routed
+    - cover_link_training_retrain_req_routed
+    - cover_link_training_retrain_resp_routed
+
+- id: PHYRETRAIN-10
+  ref: {sec: 4.5, page: 124}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    A handshake with no response for 8 ms takes the LTSM to TRAINERROR.
+  note: >
+    phy_retrain_handshake leaves the timer free as `abort`, and checks a
+    retrain cut part way.
+  props: [cover_phy_retrain_handshake_abort_mid_retrain, assert_link_training_timeout_leads_to_train_error, assert_link_training_te_timeout_leads_to_train_error]
+
+- id: PHYRETRAIN-11
+  ref: {sec: 7.1.2.2, table: 7-9, page: 282}
+  scope: in
+  owner: [phy_retrain_handshake]
+  text: >
+    {PHYRETRAIN.retrain start req} and {PHYRETRAIN.retrain start resp} are
+    Messages without Data between the Physical Layers, MsgCode C5h and CAh,
+    MsgSubcode 01h, with the retrain encoding in MsgInfo[2:0] and the rest of
+    MsgInfo reserved.
+  props:
+    - assert_phy_retrain_handshake_req_well_formed
+    - assert_phy_retrain_handshake_resp_well_formed
+
+# ---------------------------------------------------------------------------
+# Runtime Recalibration (4.6)
+# ---------------------------------------------------------------------------
+
+- id: RECAL-01
+  ref: {sec: 4.6, page: 173}
+  scope: in
+  owner: [logical_phy, mainband_tx_domain]
+  text: >
+    Track may be used for runtime recalibration in ACTIVE, and mainband data
+    keeps being sampled and processed while it runs.
+  note: >
+    Recalibration leaves both domains Active. The RX domain has no
+    recalibration input, and the TX domain sends data words with Track
+    running.
+  props:
+    - assert_logical_phy_recal_keeps_data_active
+    - cover_logical_phy_data_during_recal
+    - assert_mainband_tx_domain_track_in_phase
+    - assert_mainband_tx_domain_track_runs_while_requested
+    - cover_mainband_tx_domain_track_free_running
+    - cover_mainband_tx_domain_track_from_parked_clock
+    - cover_mainband_tx_domain_track_at_quarter_rate
+
+- id: RECAL-02
+  ref: {sec: 4.6, page: 173}
+  scope: in
+  owner: [link_training_sm, mainband_tx_domain]
+  text: >
+    When not sending the pattern, Track alternates between held low and held
+    high across iterations on an unterminated Link, and goes Hi-Z on a
+    terminated one.
+  props:
+    - assert_link_training_recal_responder_only_in_active
+    - assert_link_training_track_pattern_while_requested
+    - assert_link_training_track_parked_otherwise
+    - cover_link_training_track_parked_after_pattern
+    - assert_mainband_tx_domain_track_rest_level_alternates
+    - assert_mainband_tx_domain_track_low_when_terminated
+    - cover_mainband_tx_domain_track_both_rest_levels
+    - cover_mainband_tx_domain_track_rest_across_retrain
+
+- id: RECAL-03
+  ref: {sec: 4.6, page: 174}
+  scope: in
+  owner: [runtime_recal_requester, link_training_sm, logical_phy]
+  text: >
+    The Receiver may start a flow by enabling its Track receiver and sending
+    {RECAL.track pattern init req}, then finish it with {RECAL.track pattern
+    done req}, optionally after {RECAL.track tx adjust req} exchanges, and
+    must finish on an adjust timeout, an adjust resp other than Stall, or
+    leaving ACTIVE.
+  note: >
+    RuntimeRecalRequester, started and steered by software through the PHY
+    vendor block's RECAL_CTRL, with recal_rx_enable clear by default. Our
+    Track receiver is on throughout ACTIVE. An adjust req goes only to a
+    remote that advertised TARR, and the 8 ms adjust timer finishes the
+    flow. link_training_sm proves it runs only in ACTIVE with the
+    negotiated TARR (assert_link_training_recal_requester_only_in_active) and that it claims no packet
+    another client takes (assert_link_training_one_packet_claim).
+  props:
+    - assert_runtime_recal_requester_init_req_when_started
+    - assert_runtime_recal_requester_init_req_offered
+    - assert_runtime_recal_requester_init_resp_claimed
+    - assert_runtime_recal_requester_adjust_req_legal
+    - assert_runtime_recal_requester_adjust_req_offered
+    - assert_runtime_recal_requester_adjust_resp_claimed
+    - assert_runtime_recal_requester_done_req_when_finishing
+    - assert_runtime_recal_requester_done_req_offered
+    - assert_runtime_recal_requester_done_resp_claimed
+    - assert_runtime_recal_requester_busy_status
+    - assert_runtime_recal_requester_tracking_status
+    - assert_runtime_recal_requester_adjust_pending_status
+    - assert_runtime_recal_requester_last_status
+    - assert_runtime_recal_requester_timeout_status
+    - assert_link_training_recal_requester_only_in_active
+    - assert_logical_phy_recal_control_pins_match
+    - cover_runtime_recal_requester_whole_flow
+    - cover_runtime_recal_requester_stall_then_final_resp
+    - cover_runtime_recal_requester_adjust_timeout
+    - cover_runtime_recal_requester_exit_from_active_mid_flow
+
+- id: RECAL-10
+  ref: {sec: [7.1, 4.6], page: [268, 174]}
+  scope: in
+  owner: [runtime_recal_requester, link_training_sm]
+  text: >
+    The remote has 8 ms to answer {RECAL.track pattern init req} and
+    {RECAL.track pattern done req}. With no answer by then RDI goes to
+    LinkError.
+  note: >
+    7.1 gives every request a timeout, and 4.6 step 5 makes only the adjust
+    handshake no error. Table 7-9 has no Stall for these two resps. The time
+    is HANDSHAKE_TIMING, 0 for none.
+  props:
+    - assert_runtime_recal_requester_timeout_on_unanswered_req
+    - assert_link_training_recal_timeout_is_fatal
+    - assert_link_training_error_on_up_link_is_fatal
+    - cover_runtime_recal_requester_init_req_timeout
+    - cover_runtime_recal_requester_done_req_timeout
+    - cover_runtime_recal_requester_resp_in_last_cycle
+    - cover_link_training_recal_init_timeout
+    - cover_link_training_recal_done_timeout
+    - cover_link_training_recal_timeout_in_retrain
+    - cover_link_training_recal_without_timeout
+
+- id: RECAL-04
+  ref: {sec: 4.6, page: 174}
+  scope: in
+  owner: [runtime_recal]
+  text: >
+    On {RECAL.track pattern init req} the module sends {RECAL.track pattern
+    init resp} and then sends the Track pattern.
+  note: >
+    Outside ACTIVE the resp still goes, as the remote may have been in ACTIVE
+    when it asked, but no pattern does.
+  props:
+    - assert_runtime_recal_init_resp_only_to_init_req
+    - assert_runtime_recal_init_resp_offered
+    - assert_runtime_recal_track_on_after_init_resp
+    - assert_runtime_recal_track_only_during_flow
+    - assert_link_training_track_starts_after_resp_sent
+    - assert_link_training_track_starts_without_delay
+    - assert_runtime_recal_track_reqs_claimed
+    - cover_runtime_recal_whole_flow
+    - cover_runtime_recal_two_flows_in_active
+    - cover_runtime_recal_init_resp_after_active
+
+- id: RECAL-05
+  ref: {sec: 4.6, page: 174}
+  scope: in
+  owner: [logical_phy, mainband_clock_waveform]
+  text: >
+    In clock gated mode the module enables the forwarded clock for the
+    pattern and decides whether to gate it again afterwards.
+  note: >
+    LogicalPhy keeps the clock running while the pattern is requested, and
+    the clock block restarts a gated clock for it and gates again only
+    once it ends.
+  props:
+    - assert_logical_phy_recal_keeps_clock_free_running
+    - assert_logical_phy_track_enables_match
+    - assert_clock_waveform_free_running_in_continuous_mode
+    - assert_clock_waveform_recalibration_restarts_clock
+
+- id: RECAL-06
+  ref: {sec: 4.6, page: 174}
+  scope: in
+  owner: [runtime_recal]
+  text: >
+    The module answers each {RECAL.track tx adjust req} with {RECAL.track tx
+    adjust resp}, whose status says Drift Compensated, Drift not Compensated
+    or Stall. It may use the request to adjust its Tx, only in ACTIVE.
+  note: >
+    The module never adjusts and always answers Drift not Compensated, at
+    once, so it never needs Stall. It answers after ACTIVE has ended here too,
+    as the remote may still have been in it when it asked.
+  props:
+    - assert_runtime_recal_adjust_resp_not_compensated
+    - assert_runtime_recal_adjust_resp_offered
+    - assert_runtime_recal_adjust_req_claimed
+    - cover_runtime_recal_two_adjusts
+    - cover_runtime_recal_adjust_resp_after_active
+
+- id: RECAL-07
+  ref: {sec: 4.6, page: 174}
+  scope: in
+  owner: [runtime_recal]
+  text: >
+    Once {RECAL.track pattern done req} is received, Tx adjustment stops and
+    no further {RECAL.track tx adjust resp} is sent.
+  note: >
+    An answer that is in the queue already still goes out, before the done
+    resp. The remote ignores it, as step 5 asks.
+  props:
+    - assert_runtime_recal_adjust_resp_not_compensated
+    - cover_runtime_recal_done_req_cancels_adjust
+
+- id: RECAL-08
+  ref: {sec: 4.6, page: 174}
+  scope: in
+  owner: [runtime_recal]
+  text: >
+    On {RECAL.track pattern done req} the module stops the Track pattern and
+    sends {RECAL.track pattern done resp}, in ACTIVE or after leaving it.
+  note: >
+    The remote may finish before it has the init resp, if its ACTIVE ends right
+    after its init req. Then both answers go, in that order.
+  props:
+    - assert_runtime_recal_done_resp_after_init_resp
+    - assert_runtime_recal_done_resp_offered
+    - assert_runtime_recal_track_only_during_flow
+    - assert_runtime_recal_track_reqs_claimed
+    - cover_runtime_recal_exit_from_active_mid_flow
+    - cover_runtime_recal_done_req_before_init_resp
+
+- id: RECAL-09
+  ref: {sec: 7.1.2.2, table: 7-9, page: 282}
+  scope: in
+  owner: [runtime_recal]
+  text: >
+    The RECAL messages are Messages without Data between the Physical
+    Layers. Track pattern init and done req are D5h with subcode 00h and 01h,
+    their resps DAh with the same subcodes, all with MsgInfo 0000h. Tx adjust
+    req and resp are B5h and BAh with subcode 22h, and the resp carries its
+    status in MsgInfo[1:0], 00b being reserved.
+  props:
+    - assert_runtime_recal_pattern_lane_sends_track_resps
+    - assert_runtime_recal_requester_only_track_reqs_sent
+    - assert_runtime_recal_requester_adjust_req_legal
+    - assert_runtime_recal_init_resp_only_to_init_req
+    - assert_runtime_recal_done_resp_after_init_resp
+    - assert_runtime_recal_adjust_resp_not_compensated
+
+# ---------------------------------------------------------------------------
+# The PHY side of training, through the Trainer (4.5)
+# ---------------------------------------------------------------------------
+
+- id: TRAIN-01
+  ref: {sec: 4.5.3.3.2, page: 146}
+  scope: in
+  owner: [trainer, mbinit]
+  text: >
+    The {MBINIT.CAL Done req} goes out only after the module's calibration
+    in MBINIT.CAL.
+  note: >
+    Software runs the calibration and says done. The trainer passes that on
+    as mbInitCalDone, which MBInitSM turns into the Done req.
+  props: [assert_trainer_init_cal_done_after_calibration]
+
+- id: TRAIN-02
+  ref: {sec: 4.5.3.4.4, page: 158}
+  scope: in
+  owner: [trainer, mbtrain]
+  text: >
+    The {MBTRAIN.TXSELFCAL Done req} goes out upon completion of the
+    Transmitter calibration.
+  props: [assert_trainer_finish_after_calibration]
+
+- id: TRAIN-03
+  ref: {sec: 4.5.3.4.5, page: 158}
+  scope: in
+  owner: [trainer, mbtrain]
+  text: >
+    RXCLKCAL calibrates on the forwarded clock, which the remote starts on
+    the start req, and the {MBTRAIN.RXCLKCAL done req} follows the
+    calibration.
+  note: >
+    The trainer asks for the calibration once MBTrainSM has the start resp.
+  props: [assert_trainer_rx_clock_cal_after_remote_clock, assert_trainer_finish_after_calibration]
+
+- id: TRAIN-04
+  ref: {sec: 4.5.3.4.5, page: 159}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    No circuit or PI phase parameter of the Transmitters changes within
+    MBTRAIN.RXCLKCAL.
+  note: >
+    The controller holds no codes, so `txHold` for the whole state is how
+    the tuner learns the rule, and keeping to it is the tuner's.
+  props: [assert_link_training_tx_settings_held_in_rxclkcal]
+
+- id: TRAIN-05
+  ref: {sec: 4.5.3.4.5, page: [158, 159]}
+  scope: na
+  why: The highest rate is 32 GT/s.
+  text: >
+    Above 32 GT/s, RXCLKCAL sets the TCKN_L offset, runs the TCKN_L shift
+    exchange for I/Q correction, and the Tx keeps the applied setting.
+
+- id: TRAIN-06
+  ref: {sec: 4.5.3.4, page: [155, 163]}
+  scope: in
+  owner: [trainer]
+  text: >
+    The D2C tests run in the MBTRAIN sub-states that name them, VALVREF to
+    DATATRAINCENTER2, and in no calibration state. A sub-state may be left
+    through its handshake without them when they are not needed.
+  note: >
+    LINKSPEED's point test is MBTrainSM's own. Since skipping is allowed,
+    nothing requires a test before FinishState, so the hardware side and a
+    software finish are spec compliant.
+  props: [assert_trainer_test_only_in_operation_state]
+
+- id: TRAIN-07
+  ref: {sec: 4.5.1.2, page: 127}
+  scope: in
+  owner: [trainer]
+  text: >
+    After each results exchange of its Tx eye sweep the module either sweeps
+    on or ends it with the End req, so the sweep waits on a decision.
+  note: >
+    The trainer decides Finish after one phase. Software sweeps by running a
+    job per phase.
+  props: [assert_trainer_tx_decision_valid_when_pending, assert_trainer_tx_decision_only_when_pending]
+
+- id: TRAIN-08
+  ref: {sec: 4.5.1.4, page: 129}
+  scope: in
+  owner: [trainer]
+  text: >
+    As the Tx side of the remote's Rx eye sweep, the module either sweeps on
+    after each results exchange or sends the sweep done with results.
+  note: >
+    The sweep range is ours to choose. In hardware mode the default tuner
+    finishes from the cycle after the result is taken. In software mode
+    each result goes to software, which moves the phase and answers finish
+    or repeat, or the trainer finishes at the residency watermark.
+  props: [assert_trainer_hardware_rx_decision_without_delay, assert_trainer_rx_decision_after_software_answer, assert_trainer_rx_decision_only_when_pending,
+          assert_trainer_one_remote_result_at_a_time]
+
+- id: TRAIN-09
+  ref: {sec: [4.5.1.3, 4.5.1.1], table: 4-5, page: [127, 128]}
+  scope: in
+  owner: [trainer]
+  text: >
+    For the remote's Rx point test the Transmitter sets its PI phase to the
+    requested left edge, right edge or center from the best known values at
+    this speed before the start resp.
+  note: >
+    The tuner owns the phase and its best known values. The controller
+    shows software the request and returns only software's answer, and the
+    start resp waits for it (D2C-06). Setting the phase is software's
+    obligation. The hardware default trains at 4 GT/s on the reset codes
+    and answers at once.
+  props: [assert_trainer_phase_done_only_when_pending, assert_trainer_hardware_phase_done_without_delay, assert_trainer_phase_req_visible_to_software,
+          assert_trainer_no_unrequested_phase_req, assert_trainer_phase_done_after_software_answer,
+          assert_trainer_software_answer_completes_phase_req, assert_trainer_invalid_phase_answer_refused,
+          assert_d2c_rxptr_start_resp_after_phase]
+
+- id: TRAIN-10
+  ref: {sec: 4.5, page: 124}
+  scope: in
+  owner: [trainer, mbtrain]
+  text: >
+    A finished test's result is taken, so the sub-state can end before its
+    8 ms timeout.
+  note: >
+    MBTrainSM takes no FinishState while a result waits. Only a software
+    job's result may wait, for room in the result FIFO.
+  props: [assert_trainer_result_accepted_unless_busy]
+
+- id: TRAIN-11
+  ref: {sec: [4.5.3.4], page: [154]}
+  scope: in
+  owner: [trainer]
+  text: >
+    The operations in each MBTRAIN sub-state are implementation specific,
+    so one tuner, software or the hardware default, makes every decision
+    from one RESET to the next.
+  note: >
+    Design rule, not a spec rule. TRAIN_MODE.train_sw_jobs_en picks the
+    side and is latched only in RESET, so a mid link write cannot split an
+    exchange between two tuners.
+  props: [assert_trainer_software_job_only_when_awaited, assert_trainer_hardware_rx_decision_without_delay, assert_trainer_rx_decision_after_software_answer,
+          assert_trainer_rx_decision_matches_software_answer]
+
+- id: TRAIN-12
+  ref: {sec: [4.5.3.3.1, 4.5.3.4, 4.5.3.8], page: [137, 154, 171]}
+  scope: in
+  owner: [link_training_sm, trainer]
+  text: >
+    A failure in MBINIT or MBTRAIN exits to TRAINERROR after the TRAINERROR
+    handshake, and either side may ask for it, so a tuner that cannot train
+    the Link must be able to end training.
+  note: >
+    The tuner's `fail` is a local error like a timeout. A pause holds it off,
+    as it does the sub-state errors.
+  props: [assert_link_training_tuner_fail_ends_training, assert_link_training_error_on_up_link_is_fatal, assert_trainer_software_fail_reported_to_ltsm,
+          assert_trainer_fail_held_during_training, assert_trainer_fail_only_from_software, assert_trainer_invalid_fail_refused]
+
+- id: TRAIN-13
+  ref: {sec: 4.5, page: 124}
+  scope: in
+  owner: [link_training_sm]
+  text: >
+    Each state's residency timeout is 8 ms, -0% and +50%, and it is
+    programmable so bring up can stretch or drop it.
+  note: >
+    Design rule. TRAIN_TIMING.train_timeout_cycles resets to 8 ms of the
+    800 MHz sideband clock and 0 means none. Only 8 to 12 ms is compliant,
+    which software owns. The TRAINERROR handshake and the runtime
+    recalibration request take HANDSHAKE_TIMING.handshake_timeout_cycles
+    instead, also 8 ms from reset, with 0 for none. RESET has its own
+    minimum (LTSM-07). Proven for any 24 bit setting. Of the recalibration
+    reqs only the adjust one may time out without an error (RECAL-10).
+  props: [assert_link_training_timeout_leads_to_train_error, assert_link_training_no_early_timeout,
+          assert_link_training_residency_time_left_reported, assert_link_training_sbinit_timeout_without_handshake,
+          assert_link_training_te_timeout_leads_to_train_error, assert_phy_timer_holds_last_write, assert_phy_timer_reads_value,
+          assert_phy_timer_reset_to_spec_values, cover_link_training_te_waits_without_timeout, cover_runtime_recal_requester_zero_timeout_waits]
+
+- id: TRAIN-14
+  ref: {sec: [4.5.3.3.1, 4.5.3.4], page: [137, 154]}
+  scope: in
+  owner: [link_training_sm, trainer]
+  text: >
+    The hardware default tuner trains on the PHY's reset codes at 4 GT/s,
+    so with the hardware side picked MBINIT.PARAM advertises a Max IO Link
+    Speed of at most 4 GT/s, encoding 0h.
+  note: >
+    Design rule from contracts/phy_boundary.md, Selection. The remote then
+    negotiates 4 GT/s, the lower of the two.
+  props: [assert_link_training_advertised_rate_capped, assert_trainer_rate_cap_on_hardware_side]
+
+- id: TRAIN-15
+  ref: {sec: 4.5.3.4, page: 154}
+  scope: in
+  owner: [trainer]
+  text: >
+    A sub-state of MBTRAIN may be left without its operations if they aren't
+    needed. The hardware default has nothing to set, as the PHY's codes are
+    fixed, so it runs none. It finishes each step and completes each calibration
+    at once.
+  note: >
+    Step 2 of VALTRAINCENTER, DATATRAINCENTER1 and DATATRAINCENTER2 says that a
+    module must run a test or a sweep. The introduction of 4.5.3.4 permits to
+    leave out what isn't needed there too. LINKSPEED tests the Lanes in any
+    case. With the 4 GT/s cap of TRAIN-14 the reset codes are expected to hold. The hardware default is
+    DefaultTuner on the Trainer's hardware port, checked as UcieTL builds
+    it. A finish there first answers a waiting remote sweep, as software's
+    does.
+  props: [assert_trainer_hardware_runs_no_test, assert_trainer_hardware_finishes_without_delay, assert_trainer_hardware_calibration_without_delay,
+          assert_trainer_unselected_software_end_refused]
+
+- id: TRAIN-16
+  ref: {sec: [4.5.1.4, 4.5.3.3.1], page: [129, 146]}
+  scope: in
+  owner: [trainer]
+  text: >
+    The tuner learns what the remote reports for it, the Left and Right
+    edges of its Rx eye sweep and its Tx voltage swing, which sets our
+    Receiver's Vref.
+  note: >
+    Design rule for the tuner port. Both sides see the same port, and only
+    the side picked in RESET is obeyed. The edges are held from the report
+    to the next RESET, the swing from MBINIT.PARAM on. The port also shows
+    whether a remote sweep waits for an answer, only the picked side reads
+    results, and the other side is refused every command.
+  props: [assert_trainer_remote_edges_held_until_reset_state, assert_trainer_remote_swing_held, assert_trainer_active_flags_match_selected_side,
+          assert_trainer_software_result_only_if_selected, assert_trainer_hardware_result_only_if_selected,
+          assert_trainer_unselected_hardware_finish_refused, assert_trainer_sweep_waiting_until_answer]
+
+- id: TRAIN-17
+  ref: {sec: [4.5.3.4, 4.5.1.4], page: [154, 129]}
+  scope: in
+  owner: [trainer]
+  text: >
+    The tuner decides from test results, so each result it keeps reaches the
+    picked side once and in order, as the Lane slots, Valid, and one bit for
+    Valid and the Lanes in use passing, marked when the remote sent it, with
+    a count of the results kept. That bit goes by each Lane, or by the
+    cumulative result if the test compared all Lanes together. Disabled Lanes
+    are left out when it goes by each, as the spec has both dies ignore what is
+    reported for them.
+  note: >
+    Design rule for the tuner port. Results queue eight deep. A job's result
+    waits for room, so only the remote's, which the sideband cannot hold, is
+    dropped, and the drop is flagged. Track and the clock Lanes are never
+    tested and read as passing.
+  props: [assert_trainer_fifo_results_in_order, assert_trainer_fifo_level_correct,
+          cover_trainer_cumulative_fail_while_lanes_pass, cover_mbtrain_remote_result_cumulative_failing,
+          assert_mbtrain_result_lane_mask, assert_mbtrain_remote_result_lane_mask,
+          assert_mbtrain_remote_rx_lanes_tracked, cover_mbtrain_result_of_degraded_width,
+          cover_mbtrain_remote_result_of_degraded_width, cover_trainer_half_width_passes,
+          cover_trainer_half_width_fails_on_one_lane,
+          assert_trainer_fifo_overflow_reported, assert_trainer_fifo_one_push_per_cycle,
+          cover_trainer_fifo_overflow, cover_trainer_sequence_number_wraps, cover_trainer_remote_then_local_result]
+
+- id: TRAIN-18
+  ref: {sec: [4.5.3.4, 4.5.1.2], table: 4-5, page: [154, 126]}
+  scope: in
+  owner: [trainer]
+  text: >
+    A software job runs the test it asks for, at the clock phase it asks
+    for, and only in the sub-state it names, so a job written as the LTSM
+    moves on is refused rather than run in the wrong sub-state.
+  note: >
+    Design rule for the tuner port. Only the Rx-initiated point test uses
+    the clock phase (Table 4-5).
+  props: [assert_trainer_job_for_other_state_refused, assert_trainer_test_matches_accepted_job, cover_trainer_test_with_shifted_clock_phase,
+          assert_trainer_software_job_only_when_awaited, assert_trainer_hardware_job_only_when_awaited, assert_trainer_awaited_job_accepted_without_delay,
+          assert_trainer_software_finish_only_on_request]
+
+# ---------------------------------------------------------------------------
+# LogicalPhy, the RDI pins it drives and the glue between its blocks
+# ---------------------------------------------------------------------------
+
+- id: LP-01
+  ref: {sec: 10.1, table: 10-1, page: [523, 525]}
+  scope: in
+  owner: [logical_phy]
+  text: >
+    pl_lnk_cfg is the module's width, x16, x8 or x4 by its Lane map,
+    pl_speedmode the rate it runs at, pl_max_speedmode whether the
+    negotiated maximum is above 32 GT/s, changing only in Reset, and
+    pl_phyinrecenter is up while the PHY trains or retrains, and until
+    pl_inband_pres shows the trained Link.
+  note: >
+    The width follows Table 4-9 and UCIe-S x8, where 011b is eight Lanes. It
+    moves once REPAIRMB or REPAIR is over and stays if the training is given up
+    there. It is that of the narrower direction while a training
+    has changed only one, and 000b changes none.
+    In scope the negotiated maximum is at most 32 GT/s, so
+    pl_max_speedmode stays 0. pl_speedmode has Table 10-1's three bits, and
+    no code is cut off, since the rate's codes stop at 7.
+  props: [assert_logical_phy_lnk_cfg_is_narrower_width, assert_logical_phy_lnk_cfg_held_until_settled, assert_logical_phy_no_degrade_at_training_start,
+          assert_link_training_widths_full_after_start, assert_link_training_settled_lane_codes_stable, assert_link_training_settled_lane_codes_legal,
+          assert_link_training_width_source_held, assert_link_training_full_width_at_training_start, assert_link_training_mbinit_substate_code,
+          cover_link_training_no_degrade_after_software_width, cover_logical_phy_lnk_cfg_one_direction_narrower,
+          cover_logical_phy_lnk_cfg_held_x8, cover_link_training_one_direction_degraded, cover_link_training_no_degrade_possible,
+          assert_logical_phy_init_link_width, assert_logical_phy_speedmode, assert_logical_phy_max_speedmode,
+          assert_logical_phy_max_speedmode_changes_in_reset, assert_logical_phy_phy_in_recenter,
+          assert_logical_phy_recenter_ends_trained_or_down, assert_logical_phy_inband_pres_follows_recenter,
+          cover_logical_phy_recenter_hands_over_to_pres, cover_logical_phy_lnk_cfg_x8]
+
+- id: LP-02
+  ref: {sec: 10.1, table: 10-1, page: 524}
+  scope: in
+  owner: [logical_phy, link_training_sm]
+  text: >
+    pl_trainerror rises on a fatal error and remains asserted until RDI
+    exits LinkError to Reset, and while it is up the Physical Layer takes
+    RDI to LinkError.
+  note: >
+    The fatal errors are the LTSM's escalation, a sideband parity error and
+    the RDI controller's live Link timeout. The LTSM keeps asking for
+    LinkError until RDI gets there, and rdi_controller proves the move.
+  props: [assert_logical_phy_trainerror_raised_on_fatal, assert_logical_phy_trainerror_only_on_fatal,
+          assert_logical_phy_trainerror_held_until_reset, assert_link_training_fatal_error_held,
+          assert_link_training_link_error_requested_until_entered, cover_logical_phy_trainerror_cleared,
+          cover_link_training_fatal_error_cleared]
+
+- id: LP-03
+  ref: {sec: [9.5.3.35, 7.1.3.1, 10.1.3.2, 10.3.3.7], table: [9-60, 7-8],
+        page: [501, 296]}
+  scope: in
+  owner: [logical_phy, rdi_controller]
+  text: >
+    The sideband errors the PHY logs, parity, a full priority queue, a
+    deserializer timeout, an RDI handshake timeout, an invalid route and a
+    message no block takes, are each kept from the event until reset. A
+    discarded Vendor Defined message is no error. An Adapter that never answers
+    pl_clk_req or pl_stallreq is an internal error too.
+  note: >
+    Error Log 1 bits 9 and 11 read these through the register block.
+  props: [assert_logical_phy_sideband_error_flags, assert_logical_phy_sideband_error_event, assert_rdi_ctrl_late_handshake_reported,
+          assert_rdi_ctrl_timeout_report_only_when_late, assert_rdi_ctrl_late_stall_trainerror, assert_rdi_ctrl_late_clk_only_when_down,
+          cover_rdi_ctrl_late_clk_ack,
+          cover_rdi_ctrl_late_stall_ack, cover_logical_phy_vendor_message_dropped]
+
+- id: LP-04
+  ref: {sec: [7.1.3.1, 7.1.3.3, 4.5.3.2], page: [296, 299, 135]}
+  scope: in
+  owner: [logical_phy]
+  text: >
+    Each sideband packet received is offered once and as it came, RAW words
+    to the LTSM in RESET, nothing to the RDI in SBINIT, and dropped if no
+    block takes it. Each packet the LTSM or the RDI sends reaches the
+    channel once and in order, none while the LTSM freezes the sideband,
+    and neither sender is starved. A parity error takes RDI to LinkError.
+    The PHY answers the Adapter's register accesses itself only while the
+    LTSM is in RESET or SBINIT.
+  note: >
+    Design rules for the glue, with 7.1.3.1's parity rule. The channel's
+    own rules are in sideband.yaml. That RDI gets nothing in SBINIT is no
+    rule of the spec. Step 7 of 4.5.3.2 allows any message once {SBINIT Out
+    of Reset} is exchanged.
+  props: [assert_logical_phy_rx_queue_delivers_once, assert_logical_phy_rx_message_offer, assert_logical_phy_tx_message_path,
+          assert_logical_phy_tx_senders_take_turns, assert_logical_phy_sideband_rx_mode_registered, assert_logical_phy_sideband_ur_until_up,
+          assert_logical_phy_cfg_held_until_clock_ready, assert_logical_phy_link_error_request_causes,
+          assert_logical_phy_rdi_internal_reset_request, assert_logical_phy_stall_handshake_latency, cover_logical_phy_both_senders_offer]
+
+- id: LP-05
+  ref: {sec: [4.5.3.3.1, 4.5.3.4.5, 4.5.3.4.6, 4.5.3.5, 9.5.3.23], page: [137,
+        158, 159, 168]}
+  scope: in
+  owner: [logical_phy, link_training_sm, mainband_tx_domain_training]
+  text: >
+    With continuous clock mode the clock runs free from the remote's
+    RXCLKCAL start req through LINKSPEED, in LINKINIT and in ACTIVE, and
+    strobes before.
+    Quarter rate clocking runs only at 24 and 32 GT/s when the remote asked
+    for Clock Phase.
+  note: >
+    The Clock Mode text and RXCLKCAL's opening (4.5.3.4.5) both keep the
+    clock running past the done req, so step 3's stop is read as the Strobe
+    mode case. link_training_sm proves the states follow each other with the
+    mode held, and the TX domain that the calibration clock hands over with no
+    gap at the pins. mainband_clock_waveform proves the clock follows the
+    input.
+  props:
+    - assert_logical_phy_continuous_clock_mode
+    - assert_logical_phy_free_clock_starts_with_cal_clock
+    - assert_logical_phy_free_clock_stops_after_state
+    - assert_logical_phy_tx_domain_controls
+    - assert_link_training_free_clock_states_contiguous
+    - assert_link_training_clock_mode_held_while_free
+    - assert_mainband_tx_training_clock_runs_when_wanted
+    - assert_mainband_tx_training_clock_runs_on_without_gap
+    - cover_logical_phy_continuous_clock
+    - cover_logical_phy_continuous_after_cal_req
+    - cover_link_training_free_clock_into_active
+    - cover_mainband_tx_training_cal_hands_to_continuous
+
+- id: LP-06
+  ref: {sec: [4.5, 10.1], page: [124, 523]}
+  scope: in
+  owner: [logical_phy]
+  text: >
+    Every block sees what its neighbors drive, and each level into a
+    divided domain leaves one flop, so they keep their order.
+  note: >
+    Design rule. The wires between the LTSM, software's ports, the PHY
+    controls, the trainer, the pattern hosts, the mainband, the RDI
+    controller and the sideband channel, and the levels into both domains.
+  props: [assert_logical_phy_ltsm_wires_match, assert_logical_phy_phy_wires_match, assert_logical_phy_trainer_wires_match,
+          assert_logical_phy_pattern_wires_match, assert_logical_phy_mainband_wires_match,
+          assert_logical_phy_rdi_wires_match, assert_logical_phy_sideband_wires_match, assert_logical_phy_tx_domain_controls,
+          assert_logical_phy_rx_domain_controls, assert_logical_phy_rx_lane_map_commit_once]
+
+- id: SB-INFO-01
+  ref: {sec: [7.1.2.2, 7.1.2.3], table: [7-9, 7-11, 4-9, 4-11], page: [278,
+        291]}
+  scope: in
+  owner: [logical_phy, sb_init, mbinit, mbtrain]
+  text: >
+    MsgInfo of a training message has the values that Tables 7-9 and 7-11 list,
+    0000h for most of them. The Lane map codes are those of Table 4-9, 100b and
+    101b only on a Link of x8, and the retrain encodings those of Table 4-11.
+  note: >
+    An undefined value in a defined field is taken as an error, and
+    reserved bits are ignored. Such a message is offered to nobody and sets an
+    error bit, and the state runs into its timeout. A Lane map that is no width
+    of this Link leads to TRAINERROR at once. {TRAINERROR Entry req} counts with
+    any MsgInfo, since the Link goes down either way.
+  props: [assert_logical_phy_undefined_message_dropped, assert_logical_phy_training_message_offered_to_ltsm,
+          assert_logical_phy_raw_word_offered_to_ltsm, cover_logical_phy_undefined_message,
+          cover_logical_phy_trainerror_req_undefined_info, assert_mbinit_degrade_not_possible_is_error,
+          cover_mbinit_remote_sends_undefined_code, cover_mbinit_remote_sends_code_of_other_package,
+          assert_mbtrain_repair_degrade_not_possible_is_error, assert_mbtrain_repair_lanes_kept_without_degrade,
+          assert_mbtrain_repair_no_resp_without_degrade, assert_mbtrain_repair_error_only_without_degrade,
+          cover_mbtrain_repair_undefined_code,
+          cover_mbtrain_repair_code_of_other_package, assert_sb_init_one_done_resp_to_done_req,
+          cover_sb_init_done_req_with_undefined_msg_info, cover_sb_init_done_resp_with_undefined_msg_info]
