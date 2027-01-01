@@ -1,1 +1,1 @@
-logphy/linktraining/phy_retrain_handshake/PhyRetrainSidebandHandshake_checker.sv
+logphy/linktraining/phy_retrain_handshake/phy_retrain_sideband_handshake_fv.sv
