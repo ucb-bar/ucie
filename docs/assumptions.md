@@ -51,6 +51,15 @@ With a single clock, FDI, RDI and the sideband run on the control clock, which l
 | Sideband clock has no pause of 8 UI or more within a word, and at least 24 UI low between words | The gap marks the start of a word | Yes |
 | Bit *i* of all Data Lanes, Valid and Track in one cycle is the same UI | The start of a burst is found on Valid and applied to all Lanes | Yes |
 
+With flit formats and separate clocks, a flit may have gaps of any length. If the receive gate
+closes within a flit, the rest has to arrive within the timeout for sideband messages. Otherwise
+the Link goes to Retrain, or to LinkError without Retry. Two more needs apply:
+
+| Need | Reason | This PHY |
+|---|---|---|
+| `rxDivClk` is at most 4 edges ahead of `txDivClk`, with at most 8 edges in one control clock | Received Acks and Naks wait for `txDivClk` in a queue of 16 entries. A lost one is an Uncorrectable Internal Error | Yes, with one reference clock on both dies |
+| Within a flit, `rxDivClk` has an edge at least every 16, 6 or 2 control clocks with `serRatio` 32, 16 or 8 | The rest of the flit can count as lost, which leads to Retrain, or to LinkError without Retry. `serRatio` 8 at 4 GT/s limits the control clock to 1 GHz | Yes |
+
 ### Clocks and rates
 
 | Need | Reason | This PHY |
@@ -78,6 +87,7 @@ of this repository are proven to meet these needs.
 | Separate clocks: after a stall, `pl_trdy` rises without waiting for `lp_irdy` if RDI stays in Active. 10.1.4 permits a PHY to wait | FDI stays stalled, without a timeout |
 | Separate clocks: `txDivClk` runs while `lp_wake_req` and `pl_wake_ack` are high, as 10.1.3.1 requires of `lclk`. A stop for a new rate or clock phase ends | FDI stays in Active until the clock runs again, without a timeout |
 | `ncWidth` 8 or 16: a Retrain that returns to Active lasts at least 64 / `ncWidth` + 3 clocks, which is 11 at 8 bits and 7 at 16 | An answer from before the Retrain counts for the next entry to Active, so FDI can reach Active without a new one |
+| Flit formats: a Retrain that returns to Active lasts at least 6 clocks | The first words are lost. In Formats 5 and 6 a wrong flit can reach FDI |
 
 | FDI | If it isn't met |
 |---|---|

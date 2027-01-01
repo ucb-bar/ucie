@@ -335,7 +335,8 @@ UCIE_SETTINGS="serRatio=64 bytes=128" make regress
 >   both options. Blocks that differ have two targets, such as `protocol_layer` and
 >   `protocol_layer_sep`.
 > - `make cdc` and `make rdc` check the controller as the chip builds it, with the preset of
->   `UcieTLParams.settings`, and ignore `UCIE_SETTINGS`.
+>   `UcieTLParams.settings`, and ignore `UCIE_SETTINGS`. A chip build with flit formats adds
+>   the constraints in `cdc/flits.sgdc`.
 > - The UVM testbenches use the same settings as the RTL, including `serRatio`, `lanes`, `bytes` and
 >   `ncWidth`. Only `two_die` with the PHY model always has a `serRatio` of 32, as that PHY supports
 >   no other.
