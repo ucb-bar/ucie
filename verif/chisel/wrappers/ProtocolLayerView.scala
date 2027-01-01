@@ -36,4 +36,6 @@ class ProtocolLayerView(
   mainbandTx <> dut.io.mainbandTx
   val mainbandRx = IO(chiselTypeOf(dut.io.mainbandRx))
   mainbandRx <> dut.io.mainbandRx
+  val mainbandRxFlit = dut.io.mainbandRxFlit.map(p => IO(chiselTypeOf(p)))
+  mainbandRxFlit.zip(dut.io.mainbandRxFlit).foreach { case (io, p) => io <> p }
 }

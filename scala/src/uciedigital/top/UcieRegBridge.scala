@@ -53,7 +53,7 @@ class UcieRegBridge(
     val phyStatus = Flipped(new LogicalPhyStatusIO())
     val protoCtrl = Flipped(new ProtocolLayerCtrlIO())
     val protoStatus = Flipped(new ProtocolLayerStatusIO())
-    val adapter = Flipped(new AdapterRegIO())
+    val adapter = Flipped(new AdapterRegIO(params.flits))
     val regs = Flipped(new UcieRegBlockIO(params))
   })
 
@@ -179,8 +179,11 @@ class UcieRegBridge(
     io.adapter.sideband.rdiRxQueuesFull
 
   // Chip's queue has no code in Header Log 2, so its overflow is a data
-  // path error.
+  // path error. So is a bad flit without Retry.
+  val lostFlit = io.adapter.flit.map(_.lostFlit).getOrElse(false.B)
+  val retryBroken = io.adapter.flit.map(_.retryBroken).getOrElse(false.B)
   uncorrSet(2) := io.adapter.sideband.invalidRoute ||
+    lostFlit || retryBroken ||
     io.chip.rxOverflow ||
     io.adapter.sideband.parityErrEvent ||
     rdiLinkErrorEntry ||
@@ -192,14 +195,16 @@ class UcieRegBridge(
     io.adapter.phyNonFatalError
   uncorrSet(5) := io.adapter.invalidParamExchange
 
-  // Always 0, as Raw Format has no CRC and no parity
-  corrSet(0) := false.B
+  // Always 0 in Raw Format, which has no CRC and no parity
+  corrSet(0) := io.adapter.flit.map(_.crcError).getOrElse(false.B)
   corrSet(1) := adapterRetrainEntry
 
   // Protocol Layer logs its pl_error elsewhere
-  corrSet(2) := io.adapter.phyCorrError
+  corrSet(2) := io.adapter.phyCorrError ||
+    io.adapter.flit.map(_.retryCorrected).getOrElse(false.B)
   corrSet(3) := io.adapter.sideband.errMsgCorrectable
-  corrSet(4) := false.B
+  corrSet(4) :=
+    io.adapter.flit.map(_.parityStatus.laneErrors.orR).getOrElse(false.B)
 
   adapterToRegs.uncorrErrSet := uncorrSet
   adapterToRegs.corrErrSet := corrSet
@@ -249,6 +254,22 @@ class UcieRegBridge(
   linkToRegs.uncorrFatal := (uncorrSet.asUInt & severity).orR
   linkToRegs.uncorrNonFatal := (uncorrSet.asUInt & (~severity).asUInt).orR
   io.adapter.rawFormatEnable := regsToLink.rawFormatEnable
+  io.adapter.flit.zip(regsToLink.flitFormatEnable).foreach {
+    case (adapter, enable) =>
+      adapter.formatEnable := enable
+      val retry = io.regs.vendorToPhy.flatMap(_.retry)
+      adapter.retry.drainCycles :=
+        retry.map(_.drainCycles).getOrElse(params.retryDrainCycles.U)
+      adapter.retry.ignoreNs :=
+        retry.map(_.ignoreNs).getOrElse(params.retryIgnoreNs.U)
+      adapter.retry.fillNops.foreach(
+        _ := retry.flatMap(_.fillNops).getOrElse(params.retryFillNops.U)
+      )
+      regsToAdapter.crcInjection.foreach(adapter.injection.regs := _)
+      adapterToRegs.crcInjectionBusy.foreach(_ := adapter.injection.busy)
+      regsToAdapter.linkParity.foreach(adapter.parity := _)
+      adapterToRegs.linkParity.foreach(_ := adapter.parityStatus)
+  }
 
   // Status is sticky but pl_cerror a pulse, so this takes the edge
   val corrActiveReg = RegNext(corrActive.orR, false.B)
@@ -556,9 +577,12 @@ class UcieRegBridge(
 
   // Spec leaves this log to the Protocol Layer, so it is in the vendor
   // registers
-  io.regs.d2dToVendor.foreach(
-    _.plErrorReceived := io.protoStatus.errUncorrectable
-  )
+  io.regs.d2dToVendor.foreach { vendor =>
+    vendor.plErrorReceived := io.protoStatus.errUncorrectable
+    val parity = io.adapter.flit.map(_.parityStatus)
+    vendor.parityTxRuns.zip(parity).foreach { case (v, p) => v := p.txRuns }
+    vendor.parityRxRuns.zip(parity).foreach { case (v, p) => v := p.rxRuns }
+  }
 
   io.adapter.mailboxSideband.req.valid := io.regs.mailboxSideband.req.valid
   io.adapter.mailboxSideband.req.bits := io.regs.mailboxSideband.req.bits

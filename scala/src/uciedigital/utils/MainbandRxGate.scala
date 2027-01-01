@@ -1,6 +1,7 @@
 package edu.berkeley.cs.uciedigital.utils
 
 import chisel3._
+import chisel3.util._
 
 /** Opens and shuts the receive path of a layer, which is RDI in the Physical
   * Layer and FDI in the Adapter.
@@ -11,11 +12,16 @@ import chisel3._
   *   - Gate opens without an edge of the receive clock, and also shuts without
   *     one if that clock is parked. So `want` may change only while no word is
   *     due, or that word can be corrupted.
+  *   - `tailQuietMax` adds the tail, for a path that finishes a unit behind the
+  *     shut gate. A unit counts as at rest after that many clocks.
   *
   * This module runs on the control clock and `device` on the receive clock.
   * With one clock the gate is only wires.
   */
-class MainbandRxGate(bypass: Boolean = false) extends Module {
+class MainbandRxGate(
+    bypass: Boolean = false,
+    tailQuietMax: Option[Int] = None
+) extends Module {
   val io = IO(new Bundle {
     val want = Input(Bool())
 
@@ -33,6 +39,9 @@ class MainbandRxGate(bypass: Boolean = false) extends Module {
     val active = Output(Bool())
     val parked = Output(Bool())
     val echo = Input(Bool())
+
+    val tail =
+      Option.when(tailQuietMax.isDefined && !bypass)(new MainbandRxTailIO)
   })
 
   if (bypass) {
@@ -74,8 +83,68 @@ class MainbandRxGate(bypass: Boolean = false) extends Module {
 
     io.active := active
     io.parked := parkedShut
-    io.shut := !active && (parked || !echo)
+    io.tail match {
+      case None       => io.shut := !active && (parked || !echo)
+      case Some(tail) =>
+        // Whatever has started shows in `busy` after three flops and one edge
+        // of uncertainty
+        val settled = 4
+        val busy = Sync3(tail.busy)
+        val off = !active && (parked || !echo)
+        val waited = RegInit(0.U(log2Ceil(settled + 1).W))
+        when(!off) {
+          waited := 0.U
+        }.elsewhen(waited =/= settled.U) {
+          waited := waited + 1.U
+        }
+
+        // Counts from when the unit was seen as open, as a restarted clock
+        // still looks parked for a few edges
+        val isOpen = Sync3(tail.isOpen)
+        val quietMax = tailQuietMax.get
+        val quiet = RegInit(0.U(log2Ceil(quietMax + 1).W))
+        when(!isOpen || io.clockAlive) {
+          quiet := 0.U
+        }.elsewhen(quiet =/= quietMax.U) {
+          quiet := quiet + 1.U
+        }
+        val rests = isOpen && quiet === quietMax.U
+
+        // Ends by itself, or waits for clock edges unless the unit may be cut.
+        // The reset clears the rest.
+        val over = !io.want && off && waited === settled.U
+        val cleared = RegInit(true.B)
+        cleared := !io.want && (cleared ||
+          over && (!busy || Mux(isOpen, rests && tail.mayCut, tail.still)))
+        tail.clear := cleared
+        tail.waits := over && !cleared && rests
+        tail.goesOn := over && !cleared && isOpen
+        io.shut := cleared && !io.want
+    }
   }
+}
+
+/** For a receive path that continues after the gate has shut. */
+class MainbandRxTailIO extends Bundle {
+  // From flops of the receive domain. `isOpen` means that a unit still has to
+  // end.
+  val busy = Input(Bool())
+  val isOpen = Input(Bool())
+
+  // Clock counts as parked
+  val still = Input(Bool())
+
+  // Nobody waits for the end of an open unit
+  val mayCut = Input(Bool())
+
+  // Open unit has no clock edges to end it
+  val waits = Output(Bool())
+
+  // Unit is open behind the shut gate
+  val goesOn = Output(Bool())
+
+  // Resets the path, so that a restarted clock brings out nothing old
+  val clear = Output(Bool())
 }
 
 /** Receive domain's part, called from its clock scope. */

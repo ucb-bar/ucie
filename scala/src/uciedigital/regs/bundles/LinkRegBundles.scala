@@ -1,6 +1,7 @@
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
+import edu.berkeley.cs.uciedigital.common._
 
 /** State of the Link and its events. */
 class LinkToRegs extends Bundle {
@@ -32,7 +33,7 @@ class LinkToRegs extends Bundle {
 }
 
 /** Software's requests to the Link, and its targets. */
-class RegsToLink extends Bundle {
+class RegsToLink(flits: FlitParams = FlitParams()) extends Bundle {
   val rawFormatEnable = Bool()
   val spmw = Bool()
   val targetWidth = UInt(4.W)
@@ -42,4 +43,8 @@ class RegsToLink extends Bundle {
   val corrProtoReport = Bool()
   val nonFatalProtoReport = Bool()
   val fatalProtoReport = Bool()
+
+  // Formats that may be advertised, with Format 2 in bit 0
+  val flitFormatEnable =
+    if (flits.built) Some(UInt(FlitFormatNumber.all.length.W)) else None
 }

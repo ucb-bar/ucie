@@ -1,7 +1,13 @@
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3.util.log2Ceil
-import edu.berkeley.cs.uciedigital.common.{PhySlots, SpeedMode}
+import edu.berkeley.cs.uciedigital.common.{
+  FlitFormatNumber,
+  FlitParams,
+  PhySlots,
+  RetryRegs,
+  SpeedMode
+}
 import edu.berkeley.cs.uciedigital.config.{AfeParams, UcieTiming}
 
 /** Device types of the spec. Only the Root Port is built. */
@@ -69,6 +75,13 @@ case class UcieRegParams(
     hasSbMailbox: Boolean = true,
     rawFormatCapable: Boolean = true,
 
+    // Reset value of Raw Format Enable. The spec requires 0 for a Root Port, so
+    // software has to set it for a remote that only supports Raw Format.
+    rawFormatEnableReset: Boolean = false,
+
+    // Flit formats of the Adapter
+    flits: FlitParams = FlitParams(),
+
     // Shown only by the two vendor blocks. Software can change it in the PHY's
     // block.
     vendorId: Int = 0xd2de,
@@ -86,8 +99,24 @@ case class UcieRegParams(
     linkErrorMinCycles: Int = UcieTiming.linkErrorMinResidencyCycles,
 
     // Reset value of ADAPTER_TIMING, 8 ms
-    adapterTimeoutCycles: Int = UcieTiming.trainingTimeoutCycles
+    adapterTimeoutCycles: Int = UcieTiming.trainingTimeoutCycles,
+
+    // Reset values for Retry. A replay timeout at 4 GT/s on x4 takes 48 us, so
+    // the drain has time for two.
+    retryDrainCycles: Int = UcieTiming.cyclesFor(128e-6),
+    retryIgnoreNs: Int = 1000,
+
+    // As long as the pause that it avoids, which costs up to five beats
+    retryFillNops: Int = 8
 ) {
+  require(
+    retryIgnoreNs >= 0 && retryIgnoreNs < (1 << RetryRegs.ignoreWidth),
+    s"retryIgnoreNs must fit ${RetryRegs.ignoreWidth} bits, got $retryIgnoreNs"
+  )
+  require(
+    retryFillNops >= 0 && retryFillNops < (1 << RetryRegs.fillWidth),
+    s"retryFillNops must fit ${RetryRegs.fillWidth} bits, got $retryFillNops"
+  )
   def packageType: UciePackageType.Value = phyCapability.packageType
   require(
     vendorId >= 0 && vendorId <= 0xffff,
@@ -101,7 +130,8 @@ case class UcieRegParams(
     handshakeTimeoutCycles,
     resetMinCycles,
     linkErrorMinCycles,
-    adapterTimeoutCycles
+    adapterTimeoutCycles,
+    retryDrainCycles
   ).foreach(c =>
     require(
       c > 0 && c < (1 << UcieTiming.timerWidth),
@@ -126,6 +156,11 @@ case class UcieRegParams(
       s"got $maxLinkSpeedGTs"
   )
   require(
+    !flits.has68B || maxLinkSpeedGTs <= FlitFormatNumber.HighestSpeed68BGTs,
+    s"68B flits run up to ${FlitFormatNumber.HighestSpeed68BGTs} GT/s, so " +
+      s"leave Format 2 out for $maxLinkSpeedGTs GT/s"
+  )
+  require(
     numModules >= 1 && numModules <= 4,
     s"numModules must be in 1..4, got $numModules"
   )
@@ -136,7 +171,8 @@ case class UcieRegParams(
     deviceType == UcieDeviceType.RP,
     s"Only the registers of a Root Port are built, got $deviceType"
   )
-  // Every host has the mailbox, and Raw is the only format built
+
+  // Every host has the mailbox, and every build supports Raw Format
   require(hasSbMailbox, "a Root Port needs the sideband mailbox")
   require(rawFormatCapable, "without Raw Format no format is left to agree on")
   if (packageType == UciePackageType.Standard) {

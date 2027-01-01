@@ -51,8 +51,11 @@ object Sync3 {
   * comes back, so at most one change is in flight. While `settled` is high, the
   * destination has the value of `cmd`. With `bypass` this is a single flop.
   */
-class SettledLevel(init: Boolean = false, bypass: Boolean = false)
-    extends Module {
+class SettledLevel(
+    init: Boolean = false,
+    bypass: Boolean = false,
+    hasEcho: Boolean = false
+) extends Module {
   val io = IO(new Bundle {
     val desired = Input(Bool())
     val cmd = Output(Bool())
@@ -60,13 +63,16 @@ class SettledLevel(init: Boolean = false, bypass: Boolean = false)
     val dstClock = Input(Clock())
     val dstReset = Input(Bool())
     val out = Output(Bool())
+
+    // From a destination that acts later than `out`
+    val echo = if (hasEcho) Some(Input(Bool())) else None
   })
 
   if (bypass) {
     // Register, so that a build with one clock also gates from a flop
     val cmd = RegNext(io.desired, init.B)
     io.cmd := cmd
-    io.settled := true.B
+    io.settled := io.echo.map(_ === cmd).getOrElse(true.B)
     io.out := cmd
   } else {
     val cmd = RegInit(init.B)
@@ -75,7 +81,7 @@ class SettledLevel(init: Boolean = false, bypass: Boolean = false)
     val out = withClockAndReset(io.dstClock, io.dstReset.asAsyncReset) {
       Sync3(cmd, init.B)
     }
-    val settled = Sync3(out, init.B) === cmd
+    val settled = Sync3(io.echo.getOrElse(out), init.B) === cmd
     when(settled) {
       cmd := io.desired
     }
@@ -141,13 +147,26 @@ class TogglePulseSink(bypass: Boolean = false) extends Module {
   * reported count as one, and reports have a gap between them. The source clock
   * may be up to eight times as fast as the destination clock.
   */
-class EventCrossing(bypass: Boolean = false) extends Module {
+class EventCrossing(bypass: Boolean = false, hasRearm: Boolean = false)
+    extends Module {
   val io = IO(new Bundle {
     val srcClock = Input(Clock())
     val srcReset = Input(Bool())
     val event = Input(Bool())
     val report = Output(Bool())
+
+    // Clears the edge detector if the clock stopped with the event high. Only
+    // while no event can come.
+    val rearm = if (hasRearm && !bypass) Some(Input(Bool())) else None
   })
+
+  private def lastEvent = io.rearm match {
+    case None => RegNext(io.event, false.B)
+    case Some(rearm) =>
+      withReset((io.srcReset || rearm).asAsyncReset) {
+        RegNext(io.event, false.B)
+      }
+  }
 
   if (bypass) {
     io.report := io.event
@@ -156,7 +175,7 @@ class EventCrossing(bypass: Boolean = false) extends Module {
     // edges, enough for the synchronizer
     val flips = withClockAndReset(io.srcClock, io.srcReset.asAsyncReset) {
       val ring = RegInit(0.U(8.W))
-      when(io.event && !RegNext(io.event, false.B)) {
+      when(io.event && !lastEvent) {
         ring := Cat(ring(6, 0), !ring(7))
       }
       ring

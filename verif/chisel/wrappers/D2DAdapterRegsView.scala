@@ -69,7 +69,9 @@ class D2DAdapterRegsView(
             case (_, base, size) => (base, size)
           },
           separateDivClocks = separate,
-          mbSerializerRatio = params.logPhy.afe.mbSerializerRatio
+          mbSerializerRatio = params.logPhy.afe.mbSerializerRatio,
+          flits = params.adapter.flits,
+          packageType = params.regs.packageType
         )
       )
     }

@@ -247,7 +247,7 @@
 
 /*
  * streaming_flit_caps, RO, resets to 0x0
- * Streaming flit-format caps (Raw only)
+ * Streaming flit-format caps
  */
 #define UCIEREG_LINK_CAP_STREAMING_FLIT_CAPS_SHIFT 11
 #define UCIEREG_LINK_CAP_STREAMING_FLIT_CAPS_WIDTH 5
@@ -1043,7 +1043,8 @@
 
 /*
  * runtime_link_test_tx_en, RW, resets to 0x0
- * Runtime Link Testing Tx Enable, only stored, not built in Raw Format
+ * Runtime Link Testing Tx Enable. The next Retrain asks the remote to take
+ * parity bytes and waits for its answer. Only stored in Raw Format
  */
 #define UCIEREG_LINK_TESTING_CTRL_RUNTIME_LINK_TEST_TX_EN_SHIFT 4
 #define UCIEREG_LINK_TESTING_CTRL_RUNTIME_LINK_TEST_TX_EN_WIDTH 1
@@ -1052,7 +1053,8 @@
 
 /*
  * runtime_link_test_rx_en, RW, resets to 0x0
- * Runtime Link Testing Rx Enable, only stored, not built in Raw Format
+ * Runtime Link Testing Rx Enable. A request of the remote gets an Ack in the
+ * next Retrain. Without it, and in Raw Format, it gets a Nak
  */
 #define UCIEREG_LINK_TESTING_CTRL_RUNTIME_LINK_TEST_RX_EN_SHIFT 5
 #define UCIEREG_LINK_TESTING_CTRL_RUNTIME_LINK_TEST_RX_EN_WIDTH 1
@@ -1061,7 +1063,10 @@
 
 /*
  * num_64b_inserts, RW, resets to 0x0
- * Number of 64 Byte Inserts, only stored, not built in Raw Format
+ * Number of 64 Byte Inserts, 0 for one, 1 for two and 2 for four. All else is
+ * reserved. Both ends of the Link need the same number, or the log shows errors
+ * that aren't there. Taken with the next Retrain. If they are less than one RDI
+ * word, no request goes out and the remote's gets a Nak
  */
 #define UCIEREG_LINK_TESTING_CTRL_NUM_64B_INSERTS_SHIFT 6
 #define UCIEREG_LINK_TESTING_CTRL_NUM_64B_INSERTS_WIDTH 3
@@ -1070,7 +1075,7 @@
 
 /*
  * parity_feature_nak_received, RW1C, resets to 0x0
- * Always 0, as Raw Format has no parity feature
+ * Remote refused parity bytes, so none are sent until a Retrain
  */
 #define UCIEREG_LINK_TESTING_CTRL_PARITY_FEATURE_NAK_RECEIVED_SHIFT 9
 #define UCIEREG_LINK_TESTING_CTRL_PARITY_FEATURE_NAK_RECEIVED_WIDTH 1
@@ -1079,7 +1084,10 @@
 
 /*
  * crc_injection_enable, RW, resets to 0x0
- * CRC Injection Enable, only stored, not built in Raw Format
+ * CRC Injection Enable, 1 to 3 inverted bits, and 0 is off. A new value of this
+ * or of the count starts anew, also after a single flit. The same value written
+ * again changes nothing. In a flit with a CRC for each half they are in the
+ * first one. Nothing is injected in Raw Format
  */
 #define UCIEREG_LINK_TESTING_CTRL_CRC_INJECTION_ENABLE_SHIFT 13
 #define UCIEREG_LINK_TESTING_CTRL_CRC_INJECTION_ENABLE_WIDTH 2
@@ -1088,7 +1096,9 @@
 
 /*
  * crc_injection_count, RW, resets to 0x0
- * CRC Injection Count, only stored, not built in Raw Format
+ * CRC Injection Count, 0 for a single flit, 1 to 3 for one in every 8, 16 or
+ * 64. Each flit with a CRC counts, replays and NOPs among them, so the replay
+ * of a flit can be hit again, and after several times Retry goes to Retrain
  */
 #define UCIEREG_LINK_TESTING_CTRL_CRC_INJECTION_COUNT_SHIFT 15
 #define UCIEREG_LINK_TESTING_CTRL_CRC_INJECTION_COUNT_WIDTH 2
@@ -1097,7 +1107,8 @@
 
 /*
  * crc_injection_busy, RO
- * CRC Injection Busy
+ * CRC Injection Busy, from the start until the single flit is out, or until CRC
+ * Injection Enable is 0
  */
 #define UCIEREG_LINK_TESTING_CTRL_CRC_INJECTION_BUSY_SHIFT 17
 #define UCIEREG_LINK_TESTING_CTRL_CRC_INJECTION_BUSY_WIDTH 1
@@ -1108,7 +1119,7 @@
 
 /*
  * parity_log0_lo, RW1C, resets to 0x0
- * Runtime Link Testing Parity Log (feature off), RW1C tied 0
+ * Runtime Link Testing Parity Log, a bit for each Lane with an error
  */
 #define UCIEREG_PARITY_LOG0_LO_VALUE_SHIFT 0
 #define UCIEREG_PARITY_LOG0_LO_VALUE_WIDTH 32
@@ -1120,7 +1131,7 @@
 
 /*
  * parity_log0_hi, RW1C, resets to 0x0
- * Runtime Link Testing Parity Log (feature off), RW1C tied 0
+ * Runtime Link Testing Parity Log, a bit for each Lane with an error
  */
 #define UCIEREG_PARITY_LOG0_HI_VALUE_SHIFT 0
 #define UCIEREG_PARITY_LOG0_HI_VALUE_WIDTH 32
@@ -1132,7 +1143,7 @@
 
 /*
  * parity_log1_lo, RW1C, resets to 0x0
- * Runtime Link Testing Parity Log (feature off), RW1C tied 0
+ * Runtime Link Testing Parity Log, a bit for each Lane with an error
  */
 #define UCIEREG_PARITY_LOG1_LO_VALUE_SHIFT 0
 #define UCIEREG_PARITY_LOG1_LO_VALUE_WIDTH 32
@@ -1144,7 +1155,7 @@
 
 /*
  * parity_log1_hi, RW1C, resets to 0x0
- * Runtime Link Testing Parity Log (feature off), RW1C tied 0
+ * Runtime Link Testing Parity Log, a bit for each Lane with an error
  */
 #define UCIEREG_PARITY_LOG1_HI_VALUE_SHIFT 0
 #define UCIEREG_PARITY_LOG1_HI_VALUE_WIDTH 32
@@ -1156,7 +1167,7 @@
 
 /*
  * parity_log2_lo, RW1C, resets to 0x0
- * Runtime Link Testing Parity Log (feature off), RW1C tied 0
+ * Runtime Link Testing Parity Log, a bit for each Lane with an error
  */
 #define UCIEREG_PARITY_LOG2_LO_VALUE_SHIFT 0
 #define UCIEREG_PARITY_LOG2_LO_VALUE_WIDTH 32
@@ -1168,7 +1179,7 @@
 
 /*
  * parity_log2_hi, RW1C, resets to 0x0
- * Runtime Link Testing Parity Log (feature off), RW1C tied 0
+ * Runtime Link Testing Parity Log, a bit for each Lane with an error
  */
 #define UCIEREG_PARITY_LOG2_HI_VALUE_SHIFT 0
 #define UCIEREG_PARITY_LOG2_HI_VALUE_WIDTH 32
@@ -1180,7 +1191,7 @@
 
 /*
  * parity_log3_lo, RW1C, resets to 0x0
- * Runtime Link Testing Parity Log (feature off), RW1C tied 0
+ * Runtime Link Testing Parity Log, a bit for each Lane with an error
  */
 #define UCIEREG_PARITY_LOG3_LO_VALUE_SHIFT 0
 #define UCIEREG_PARITY_LOG3_LO_VALUE_WIDTH 32
@@ -1192,7 +1203,7 @@
 
 /*
  * parity_log3_hi, RW1C, resets to 0x0
- * Runtime Link Testing Parity Log (feature off), RW1C tied 0
+ * Runtime Link Testing Parity Log, a bit for each Lane with an error
  */
 #define UCIEREG_PARITY_LOG3_HI_VALUE_SHIFT 0
 #define UCIEREG_PARITY_LOG3_HI_VALUE_WIDTH 32

@@ -16,18 +16,19 @@ class UcieRegBlockIO(params: UcieRegParams) extends Bundle {
   // Low while the controller is in reset. The registers keep their values then,
   // so a bit that waits for the controller has to be cleared.
   val controllerUp = Input(Bool())
-  val adapterToRegs = Input(new AdapterToRegs)
-  val regsToAdapter = Output(new RegsToAdapter)
+
+  val adapterToRegs = Input(new AdapterToRegs(params.flits))
+  val regsToAdapter = Output(new RegsToAdapter(params.flits))
   val phyToRegs = Input(new PhyToRegs(params.numModules))
   val regsToPhy = Output(new RegsToPhy(params.numModules))
   val linkToRegs = Input(new LinkToRegs)
-  val regsToLink = Output(new RegsToLink)
+  val regsToLink = Output(new RegsToLink(params.flits))
   val mailboxSideband = new MailboxToSideband
   val sidebandRegTarget = new SidebandRegTargetIO
 
   val vendorToPhy =
     if (params.hasVendorPhyBlock)
-      Some(Output(new VendorToPhy(params.slots)))
+      Some(Output(new VendorToPhy(params.slots, params.flits)))
     else None
   val phyToVendor =
     if (params.hasVendorPhyBlock)
@@ -36,7 +37,8 @@ class UcieRegBlockIO(params: UcieRegParams) extends Bundle {
   val vendorToD2d =
     if (params.hasVendorD2dBlock) Some(Output(new VendorToD2d)) else None
   val d2dToVendor =
-    if (params.hasVendorD2dBlock) Some(Input(new D2dToVendor)) else None
+    if (params.hasVendorD2dBlock) Some(Input(new D2dToVendor(params.flits)))
+    else None
 }
 
 /** The four interrupts, by name so that a new one doesn't change modules that
@@ -100,7 +102,7 @@ object UcieRegBlock {
       io.mailboxSideband,
       params
     )
-    val adapterMerged = Wire(new AdapterToRegs)
+    val adapterMerged = Wire(new AdapterToRegs(params.flits))
     adapterMerged := io.adapterToRegs
     when(dvsec.mailboxHeaderLog1.valid) {
       adapterMerged.headerLog1.valid := true.B

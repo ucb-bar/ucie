@@ -2,6 +2,7 @@ package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.common._
 import freechips.rocketchip.regmapper.RegField
 
 /** Offsets of the Link's registers in the DVSEC. */
@@ -144,6 +145,11 @@ class UcieLinkDvsecRegs(
     )
     .localOnly
 
+  // Bit 0 is Format 2, as in Link Control
+  val flitFormatCaps = FlitFormatNumber.all.zipWithIndex.collect {
+    case (format, i) if params.flits.has(format) => 1 << i
+  }.sum
+
   val linkCapFields = Seq(
     f.HWInit(
       1,
@@ -168,9 +174,9 @@ class UcieLinkDvsecRegs(
     ),
     f.HWInit(
       5,
-      0,
+      flitFormatCaps,
       "streaming_flit_caps",
-      "Link Capability Streaming flit-format caps (Raw only)"
+      "Link Capability Streaming flit-format caps"
     ),
     f.HWInit(
       1,
@@ -181,7 +187,7 @@ class UcieLinkDvsecRegs(
     f.HWInit(2, 0, "pcie_flit_caps", "Link Capability PCIe flit-format caps"),
     f.HWInit(
       1,
-      0,
+      b(params.flits.built),
       "runtime_link_test_parity_cap",
       "Link Capability Runtime Link Testing Parity"
     ),
@@ -200,8 +206,12 @@ class UcieLinkDvsecRegs(
   // ===========================================================================
   // Link Control
   // ===========================================================================
-  val rawFormatEnable =
-    f.RW(1, 0, "raw_format_enable", "Link Control Raw Format Enable")
+  val rawFormatEnable = f.RW(
+    1,
+    b(params.rawFormatEnableReset),
+    "raw_format_enable",
+    "Link Control Raw Format Enable"
+  )
   val multiProtoEn =
     f.RW(1, 0, "multi_protocol_enable", "Link Control Multi-protocol enable")
 
@@ -241,6 +251,15 @@ class UcieLinkDvsecRegs(
     "retrain_link",
     "Link Control Retrain UCIe Link (auto-clear)"
   )
+  val flitFormatEnables = f.RW(
+    5,
+    flitFormatCaps,
+    "flit_format_enables",
+    "Link Control Streaming flit-format enables"
+  )
+  linkOut.flitFormatEnable.foreach(
+    _ := flitFormatEnables.reg & flitFormatCaps.U
+  )
   val linkControlFields = Seq(
     rawFormatEnable.field,
     multiProtoEn.field,
@@ -254,12 +273,7 @@ class UcieLinkDvsecRegs(
       "link_ctrl_unused",
       "Link Control Unused (implemented RO 0)"
     ),
-    f.RW(
-      5,
-      0,
-      "flit_format_enables",
-      "Link Control Streaming flit-format enables"
-    ).field,
+    flitFormatEnables.field,
     f.RW(
       1,
       0,

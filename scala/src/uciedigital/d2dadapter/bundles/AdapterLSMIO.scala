@@ -2,6 +2,7 @@ package edu.berkeley.cs.uciedigital.d2dadapter
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.common.{FlitParams, LinkParityRegs}
 import edu.berkeley.cs.uciedigital.config.{
   FdiParams,
   RdiParams,
@@ -21,7 +22,8 @@ class AdapterTimeoutFields extends Bundle {
 class AdapterLSMIO(
     val fdiParams: FdiParams,
     val rdiParams: RdiParams,
-    val sbParams: SidebandParams
+    val sbParams: SidebandParams,
+    val flits: FlitParams = FlitParams()
 ) extends Bundle {
   val fdi_lp_state_req = Input(FDIStateReq())
   val fdi_lp_linkerror = Input(Bool())
@@ -83,4 +85,43 @@ class AdapterLSMIO(
   val adv_cap_sent = Valid(UInt(64.W))
   val timeout = Valid(new AdapterTimeoutFields)
   val invalid_param_exchange = Output(Bool())
+  val flit =
+    if (flits.built) Some(new AdapterFormatIO(flits.formats)) else None
+  val retry = if (flits.built) Some(new AdapterLSMRetryIO) else None
+  val parity = Option.when(flits.built)(new AdapterLSMParityIO)
+}
+
+/** Parity negotiation, which runs in Retrain. */
+class AdapterLSMParityIO extends Bundle {
+  val regs = Input(new LinkParityRegs)
+  val nakReceived = Output(Bool())
+
+  // Receive gate opens, some clocks after FDI's state. The remote may send
+  // once it has our Rsp.Active.
+  val rxOpens = Input(Bool())
+
+  // Receive side still has to shut in this Retrain
+  val rxFlushes = Input(Bool())
+
+  val mainband = Flipped(new LinkParityControlIO)
+}
+
+/** Connects Retry with the state machine, so that no state change cuts off a
+  * flit or its Ack.
+  */
+class AdapterLSMRetryIO extends Bundle {
+  // Remote has our Rsp.Active, so its flits need Acks before FDI is Active
+  val answers = Output(Bool())
+
+  // Stall is only for LinkReset or Disabled
+  val stallForDown = Output(Bool())
+
+  // Remote asked for or agreed to the down state, so it needs no more Acks
+  val remoteDone = Output(Bool())
+
+  // All our flits are acknowledged, or the time for that is over
+  val drained = Input(Bool())
+
+  // Retry needs a Retrain to recover
+  val retrain = Input(Bool())
 }

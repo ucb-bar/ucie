@@ -24,14 +24,18 @@ import edu.berkeley.cs.uciedigital.sideband._
 class AdapterLSM(
     val fdiParams: FdiParams,
     val rdiParams: RdiParams,
-    val sbParams: SidebandParams
+    val sbParams: SidebandParams,
+    val flits: FlitParams = FlitParams()
 ) extends Module {
-  val io = IO(new AdapterLSMIO(fdiParams, rdiParams, sbParams))
+  val io = IO(new AdapterLSMIO(fdiParams, rdiParams, sbParams, flits))
 
   val fsm = Module(new FdiStateMachine(sbParams))
-  val initSM = Module(new AdapterInitSM(sbParams))
+  val initSM = Module(new AdapterInitSM(sbParams, flits))
   val requester = Module(new AdapterLSMRequester(sbParams))
-  val responder = Module(new AdapterLSMResponder(sbParams))
+  val responder = Module(new AdapterLSMResponder(sbParams, flits.built))
+  val parity = Option.when(flits.built)(
+    Module(new ParityNegotiation(sbParams, rdiParams.nBytes))
+  )
   val rdiRequest = Module(new RdiStateRequestSM())
   val rxActive = Module(new FdiRxActiveRequester())
 
@@ -276,6 +280,7 @@ class AdapterLSM(
   initSM.io.peerReqActive := responder.io.peerReqActive
   initSM.io.fdiActive := state === FDIState.active
   initSM.io.advCapPayload := io.adv_cap_payload
+  initSM.io.flit.zip(io.flit).foreach { case (sm, lsm) => sm <> lsm }
 
   // Every new Link comes after a down state and needs a new exchange. A Retrain
   // keeps the old one.
@@ -362,10 +367,20 @@ class AdapterLSM(
   requester.io.reqDisable := askDisable &&
     (!lsmDown || state === FDIState.linkReset) && !fsm.io.disabledAgreed
 
+  // Our flits are finished first, as the remote may stop its Acks after the
+  // request
+  io.retry.foreach { retry =>
+    when(inActiveColumn && !retry.drained) {
+      requester.io.reqLinkReset := false.B
+      requester.io.reqDisable := false.B
+    }
+  }
+
   // Register, to break the path from the stall logic to the sideband
   val stallAcked = RegNext(stallDone, false.B)
 
-  responder.io.rxActiveReady := rxActive.io.rxActive
+  responder.io.rxActiveReady :=
+    io.parity.foldLeft(rxActive.io.rxActive)(_ && _.rxOpens)
 
   initSM.io.timeoutCycles := io.timeoutCycles
   requester.io.timeoutCycles := io.timeoutCycles
@@ -376,23 +391,33 @@ class AdapterLSM(
 
   // Responses go first, as each completes a request of the remote
   io.sb_snd.valid := responder.io.tx.valid || requester.io.tx.valid ||
-    initSM.io.tx.valid
+    initSM.io.tx.valid || parity.map(_.io.tx.valid).getOrElse(false.B)
   io.sb_snd.bits := Mux(
     responder.io.tx.valid,
     responder.io.tx.bits,
-    Mux(requester.io.tx.valid, requester.io.tx.bits, initSM.io.tx.bits)
+    Mux(
+      requester.io.tx.valid,
+      requester.io.tx.bits,
+      parity.foldLeft(initSM.io.tx.bits)((rest, p) =>
+        Mux(p.io.tx.valid, p.io.tx.bits, rest)
+      )
+    )
   )
   responder.io.tx.rdy := io.sb_rdy
   requester.io.tx.rdy := io.sb_rdy && !responder.io.tx.valid
-  initSM.io.tx.rdy := io.sb_rdy && !responder.io.tx.valid &&
-    !requester.io.tx.valid
-  for (tx <- Seq(responder.io.tx, requester.io.tx, initSM.io.tx)) {
+  def turn = io.sb_rdy && !responder.io.tx.valid && !requester.io.tx.valid
+  initSM.io.tx.rdy := parity.foldLeft(turn)(_ && !_.io.tx.valid)
+  parity.foreach(_.io.tx.rdy := turn)
+  for (
+    tx <- Seq(responder.io.tx, requester.io.tx, initSM.io.tx) ++
+      parity.map(_.io.tx)
+  ) {
     tx.left := io.sb_left
     tx.dropped := !io.rdi_pl_inband_pres
     tx.next := io.sb_next
   }
   io.sb_drop := responder.io.tx.drop || requester.io.tx.drop ||
-    initSM.io.tx.drop
+    initSM.io.tx.drop || parity.map(_.io.tx.drop).getOrElse(false.B)
 
   // Remote can send words after our answer, so the receiver stays open
   // until RDI leaves Active, the remote answers or the timeout expires. A stall
@@ -445,6 +470,32 @@ class AdapterLSM(
     retrainHeld := true.B
   }
 
+  // pl_inband_pres means that the format is settled, which the gates rely on
+  io.retry.foreach { retry =>
+    retry.answers := initSM.io.fdiPlInbandPres &&
+      responder.io.sentRspActive && rdiActive && !rdiStalling &&
+      (state === FDIState.reset || state === FDIState.retrain)
+    retry.stallForDown := !rdiStalling && !retrainRequest && !retrainHeld
+    retry.remoteDone := fsm.io.linkResetAgreed || fsm.io.disabledAgreed ||
+      responder.io.peerReqLinkReset || responder.io.peerReqDisable
+  }
+
+  parity.zip(io.parity).foreach { case (sm, lsm) =>
+    sm.io.regs := lsm.regs
+    sm.io.timeoutCycles := io.timeoutCycles
+    sm.io.hasFlits := io.param_exch_success && io.flit.get.format.isFlit
+    sm.io.inRetrain := retrainStatus
+    sm.io.retrainStarts := rdiEntersRetrain
+    sm.io.linkOver := linkOver || lsmDown || io.rdi_pl_state_sts ===
+      RDIState.reset
+    sm.io.goesDown := activeTimesEnd
+    sm.io.rx.valid := io.sb_rcv.valid
+    sm.io.rx.bits := io.sb_rcv.bits
+    responder.io.parity.get <> sm.io.answer
+    lsm.mainband <> sm.io.mainband
+    lsm.nakReceived := sm.io.nakReceived
+  }
+
   val rdiDesired = WireDefault(RDIStateReq.nop)
   switch(state) {
     is(FDIState.reset) {
@@ -482,6 +533,16 @@ class AdapterLSM(
     }
   }
 
+  // Retry starts before FDI is Active, so it can also fail before that
+  io.retry.foreach { retry =>
+    when(
+      retry.retrain && rdiActive &&
+        (state === FDIState.reset || state === FDIState.retrain)
+    ) {
+      rdiDesired := RDIStateReq.retrain
+    }
+  }
+
   // Active would take RDI out of LinkReset or Disabled, so it waits until the
   // LSM has entered the down state that is due
   val owesDownState = linkEnding || takeLinkReset || takeDisable ||
@@ -490,7 +551,16 @@ class AdapterLSM(
   when(!rdiUp && !lsmDown && owesDownState) {
     rdiDesired := RDIStateReq.nop
   }
-  rdiRequest.io.desired := rdiDesired
+
+  // Active waits until parity is negotiated and the last flit has ended
+  rdiRequest.io.desired := parity.zip(io.parity).foldLeft(rdiDesired) {
+    case (desired, (sm, lsm)) =>
+      Mux(
+        (sm.io.holdsRetrain || lsm.rxFlushes) && desired === RDIStateReq.active,
+        RDIStateReq.nop,
+        desired
+      )
+  }
   rdiRequest.io.plStateSts := io.rdi_pl_state_sts
 
   // High until FDI enters Active or LinkError. It doesn't rise for a Link that
@@ -552,10 +622,12 @@ class AdapterLSM(
     PhyTimers.expired(peerActiveTimer, io.timeoutCycles)
 
   // Order only selects the logged reason
-  io.timeout.valid := initSM.io.paramExchTimeout || requester.io.timeout ||
+  val exchangeTimeout =
+    parity.foldLeft(initSM.io.paramExchTimeout)(_ || _.io.timeout)
+  io.timeout.valid := exchangeTimeout || requester.io.timeout ||
     activeEntryTimeout
   io.timeout.bits.enc := Mux(
-    initSM.io.paramExchTimeout,
+    exchangeTimeout,
     "b0001".U,
     Mux(requester.io.timeout, "b0010".U, "b0011".U)
   )

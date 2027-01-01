@@ -2,7 +2,7 @@ package edu.berkeley.cs.uciedigital.protocollayer
 
 import chisel3._
 import chisel3.util._
-import edu.berkeley.cs.uciedigital.common.MainbandClkRstIO
+import edu.berkeley.cs.uciedigital.common.{FlitVerdict, MainbandClkRstIO}
 import edu.berkeley.cs.uciedigital.config.FdiParams
 import edu.berkeley.cs.uciedigital.fdi._
 
@@ -21,4 +21,8 @@ class ProtocolLayerIO(val fdiParams: FdiParams) extends Bundle {
 
   val mainbandTx = Flipped(Decoupled(new ProtocolRawBeat(fdiParams.nBytes)))
   val mainbandRx = Valid(new ProtocolRawBeat(fdiParams.nBytes))
+
+  // Marks the last word of each flit, and whether it counts. A flit without a
+  // verdict at the end of the Link doesn't count.
+  val mainbandRxFlit = if (fdiParams.flits) Some(new FlitVerdict) else None
 }

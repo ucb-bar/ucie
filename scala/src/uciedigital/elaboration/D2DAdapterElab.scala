@@ -18,7 +18,9 @@ object MainD2DAdapter extends App {
       // PHY register block alone
       Seq(UcieRegMap.DvsecPageSize -> UcieRegMap.D2dPhySize),
       s.afe.separateDivClocks,
-      s.afe.serRatio
+      s.afe.serRatio,
+      s.flits,
+      s.regParams.packageType
     ),
     args = Array("-td", "./generatedVerilog/d2dadapter"),
     firtoolOpts = Settings.production

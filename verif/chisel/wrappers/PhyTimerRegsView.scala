@@ -56,7 +56,7 @@ class PhyTimerRegsView(params: UcieRegParams) extends RawModule {
   val vendor_id = IO(Output(UInt(16.W)))
 
   withClockAndReset(clk, rst) {
-    val toPhy = Wire(new VendorToPhy(params.slots))
+    val toPhy = Wire(new VendorToPhy(params.slots, params.flits))
     val block = new PhyVendorRegBlock(
       new RegFieldTypes(rst, rst || link_rst, controllerUp = true.B),
       params,

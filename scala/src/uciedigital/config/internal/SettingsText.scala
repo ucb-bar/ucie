@@ -1,5 +1,7 @@
 package edu.berkeley.cs.uciedigital.config
 
+import edu.berkeley.cs.uciedigital.common.FlitFormatNumber
+
 /** Reads settings from text such as UCIE_SETTINGS="serRatio=64 bytes=128".
   *
   * docs/configuration.md describes the format.
@@ -70,6 +72,9 @@ object SettingsText {
       txWordsInPhy = int("txWordsInPhy", r.txWordsInPhy),
       rxWordsInPhy = int("rxWordsInPhy", r.rxWordsInPhy)
     )
+    val formats =
+      value("formats").fold(d.formats)(formatsFrom(_, interfaces.bytes))
+    val retryBufferRows = int("retryBufferRows", d.retryBufferRows)
     val interrupts = bool("interrupts", d.interrupts)
 
     val unknown = values.keySet -- names
@@ -78,6 +83,37 @@ object SettingsText {
       s"${unknown.mkString(", ")} is no setting. The settings are " +
         names.mkString(", ")
     )
-    UcieSettings(afe, interfaces, sideband, resetValues, interrupts)
+    UcieSettings(
+      afe,
+      interfaces,
+      sideband,
+      resetValues,
+      formats,
+      retryBufferRows,
+      interrupts
+    )
+  }
+
+  private def formatsFrom(text: String, bytes: Int): Set[Int] = {
+    val formats: Set[Int] = text match {
+      case "raw" => Set.empty
+      case "all" =>
+        val fit = FlitFormatNumber.allFor(bytes)
+        require(fit.nonEmpty, s"No flit format fits words of $bytes bytes")
+        fit
+      case numbers if numbers.matches("[2-6](\\+[2-6])*") =>
+        numbers.split("\\+").map(_.toInt).toSet
+      case other =>
+        sys.error(
+          "formats must be all, raw or numbers from 2 to 6 as in 3+4, got " +
+            other
+        )
+    }
+    if (formats.nonEmpty)
+      println(
+        "Flit formats built beside Raw Format: " +
+          formats.toSeq.sorted.mkString(", ")
+      )
+    formats
   }
 }

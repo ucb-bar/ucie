@@ -1,6 +1,6 @@
 package edu.berkeley.cs.uciedigital.config
 
-import edu.berkeley.cs.uciedigital.common.PhySlots
+import edu.berkeley.cs.uciedigital.common.{FlitParams, PhySlots}
 import edu.berkeley.cs.uciedigital.regs.UcieRegParams
 
 /** Parameters of the analog front end. */
@@ -28,8 +28,10 @@ object AfeParams {
   val wordsInPhyWidth: Int = 4
 }
 
-/** Widths of FDI, with the data in bytes and the sideband in bits. */
-case class FdiParams(nBytes: Int, ncWidth: Int)
+/** Widths of FDI, with the data in bytes and the sideband in bits. `flits` adds
+  * the signals of the flit formats.
+  */
+case class FdiParams(nBytes: Int, ncWidth: Int, flits: Boolean = false)
 
 /** Widths of RDI, with the data in bytes and the sideband in bits. */
 case class RdiParams(nBytes: Int, ncWidth: Int)
@@ -82,7 +84,8 @@ case class ProtocolTopParams(fdi: FdiParams)
 case class AdapterTopParams(
     fdi: FdiParams,
     rdi: RdiParams,
-    sideband: SidebandParams
+    sideband: SidebandParams,
+    flits: FlitParams
 )
 
 /** Parameters of the Logical PHY. */
@@ -113,10 +116,25 @@ case class UcieDigitalTopParams(
     logPhy: LogicalPhyTopParams,
     regs: UcieRegParams
 ) {
+  // Same formats for FDI, the Adapter and the registers
+  def withFlits(flits: FlitParams): UcieDigitalTopParams = {
+    val fdi = adapter.fdi.copy(flits = flits.built)
+    copy(
+      protocol = protocol.copy(fdi = fdi),
+      adapter = adapter.copy(fdi = fdi, flits = flits),
+      regs = regs.copy(flits = flits)
+    ).validate()
+  }
+
   def validate(): UcieDigitalTopParams = {
     require(
       protocol.fdi == adapter.fdi,
       s"Protocol FDI params ${protocol.fdi} must match adapter FDI params ${adapter.fdi}"
+    )
+    require(
+      protocol.fdi.flits == adapter.flits.built &&
+        regs.flits.formats == adapter.flits.formats,
+      "FDI and the registers must be built for the Adapter's flit formats"
     )
     require(
       adapter.rdi == logPhy.rdi,

@@ -42,6 +42,8 @@ case class UcieSettings(
     interfaces: InterfaceSettings = InterfaceSettings(),
     sideband: SidebandSettings = SidebandSettings(),
     resetValues: RegisterResets = RegisterResets(),
+    formats: Set[Int] = Set.empty, // Flit formats beside Raw, from 2 to 6
+    retryBufferRows: Int = 64, // Words in the retry buffer of the formats
     interrupts: Boolean = true
 ) extends SettingsToParams {
   SettingsCheck(this)

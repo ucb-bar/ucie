@@ -8,6 +8,7 @@ object D2dVendorOffsets {
   val ProtoCtrl = 0x10
   val PlErrorStatus = 0x14
   val PlErrorMask = 0x18
+  val LinkParityStatus = 0x1c
 }
 
 /** Adapter's vendor registers. They request LinkReset, Disabled or LinkError,
@@ -81,7 +82,28 @@ class D2dVendorRegBlock(
       plErrorMask.field,
       f.RsvdP(31, "pl_error_mask_rsvd_31_1")
     )
-  )
+  ) ++ parityStatus
+
+  // Only with a flit format. Shows if parity runs in neither direction, as the
+  // Number of 64 Byte Inserts is less than one RDI word.
+  def parityStatus: Seq[(Int, Seq[RegField])] =
+    vIn.parityTxRuns.zip(vIn.parityRxRuns).toSeq.map { case (tx, rx) =>
+      LinkParityStatus -> Seq(
+        f.RO(
+          1,
+          tx.asUInt,
+          "link_parity_tx_runs",
+          "Remote takes our parity bytes, agreed in the last Retrain"
+        ),
+        f.RO(
+          1,
+          rx.asUInt,
+          "link_parity_rx_runs",
+          "Remote's parity bytes are checked, agreed in the last Retrain"
+        ),
+        f.RsvdZ(30, "link_parity_status_rsvd_31_2")
+      )
+    }
 
   val headerRows: Seq[(Int, Seq[RegField])] =
     VendorBlockHeader.rows(

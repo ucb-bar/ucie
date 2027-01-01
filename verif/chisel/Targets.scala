@@ -14,6 +14,7 @@ import edu.berkeley.cs.uciedigital.logphy.{
   MainbandClockWaveform,
   MainbandRxDescrambler
 }
+import edu.berkeley.cs.uciedigital.common.{FlitFormatNumber, FlitParams}
 import edu.berkeley.cs.uciedigital.phy.{RxLaneDigitalCtlIO, TxLaneDigitalCtlIO}
 import edu.berkeley.cs.uciedigital.regs.{
   DvsecOffsets,
@@ -63,6 +64,11 @@ class Targets(settings: UcieSettings) {
     "pattern_writer_cross" -> patternWriterCross,
     "mainband_rx_gate" -> mainbandRxGate(inAdapter = false),
     "scrambler_reset_crossing" -> scramblerResetCrossing,
+    "error_crossing" -> errorCrossing,
+    "crc_injection" -> crcInjection(separate = false),
+    "crc_injection_sep" -> crcInjection(separate = true),
+    "link_parity" -> linkParity,
+    "parity_negotiation" -> parityNegotiation,
     "lfsr" -> lfsr,
     "sb_init" -> sbInit(oneMs = 5),
     "sb_init_chip" -> sbInit(oneMs = sb.sbInitPhaseCycles),
@@ -118,18 +124,188 @@ class Targets(settings: UcieSettings) {
     "adapter_rx_gate" -> mainbandRxGate(inAdapter = true),
     "d2d_adapter" -> d2dAdapter(separate = false),
     "d2d_adapter_sep" -> d2dAdapter(separate = true),
-    "d2d_adapter_regs" -> d2dAdapterRegs,
+    "d2d_adapter_regs" ->
+      d2dAdapterRegs(settings.flits).copy(defines = flitDefines),
     "phy_timer_regs" -> phyTimerRegs(chip.regs),
     "phy_timer_regs_chip" -> phyTimerRegs(UcieTLParams().settings.regParams),
     "register_resets" -> registerResets,
 
     // Same controller, but with every layer in place
     "controller_reset" -> registerResets,
-    "link_termination" -> linkTermination
+    "link_termination" -> linkTermination,
+    "flit_256b_crc" -> flit256BCrc,
+    "flit_68b_crc" -> flit68BCrc,
+    "flit_tx" -> flitPath("FlitTxView")(new wrappers.FlitTxView(_, _)),
+    "flit_68b_tx" -> flit68Path("Flit68TxView")(new wrappers.Flit68TxView(_)),
+    "flit_68b_rx" -> flit68Path("Flit68RxView")(new wrappers.Flit68RxView(_)),
+
+    // Receive gate resets the path again and again, and the sequence
+    // numbers have to survive it
+    "flit_rx" -> flitPath("FlitRxView")(new wrappers.FlitRxView(_, _)),
+    "retry_tx" -> retryTx(on68B = false),
+    "retry_tx_68b" -> retryTx(on68B = true),
+    "retry_control" -> retryControl,
+    "flit_record_queue" -> flitRecordQueue,
+    "adapter_mainband" -> adapterMainband(separate = false),
+    "adapter_mainband_sep" -> adapterMainband(separate = true),
+    "adapter_mainband_68b" -> adapterMainband(separate = false),
+    "adapter_mainband_sep_68b" -> adapterMainband(separate = true),
+    "adapter_exchange" -> adapterExchange,
+    "adapter_flit_gates" -> adapterFlitGates(separate = false),
+    "adapter_flit_gates_sep" -> adapterFlitGates(separate = true),
+    "adapter_flit_regs" -> d2dAdapterRegs(settings.flits)
   )
 
   // Reason why a target has nothing to check in this build
-  def skipped(name: String): Option[String] = None
+  def skipped(name: String): Option[String] = {
+    val flits = settings.flits
+    val on256B = Set("flit_256b_crc", "flit_tx", "flit_rx", "retry_tx")
+    val on68B = Set(
+      "flit_68b_crc",
+      "flit_68b_tx",
+      "flit_68b_rx",
+      "retry_tx_68b",
+      "adapter_mainband_68b",
+      "adapter_mainband_sep_68b"
+    )
+    val without68B = Set("adapter_mainband", "adapter_mainband_sep")
+    val onAny = Set(
+      "error_crossing",
+      "crc_injection",
+      "crc_injection_sep",
+      "link_parity",
+      "parity_negotiation",
+      "retry_control",
+      "flit_record_queue",
+      "adapter_exchange",
+      "adapter_flit_gates",
+      "adapter_flit_gates_sep",
+      "adapter_flit_regs"
+    )
+    if (!flits.built && (on256B ++ on68B ++ without68B ++ onAny)(name))
+      Some("this build has Raw Format alone, set formats=all")
+    else if (!flits.has256B && on256B(name))
+      Some("this build has none of Formats 3 to 6")
+    else if (!flits.has68B && on68B(name))
+      Some("this build has no Format 2")
+    else if (flits.has68B && without68B(name))
+      Some(s"with Format 2 built ${name}_68b has all of it")
+    else None
+  }
+
+  private def flitFormats = Seq(
+    "FORMATS" -> settings.flits.formats.map(1 << _).sum
+  )
+
+  // 68B format has its own blocks
+  private def flitPath(top: String)(gen: (Int, Set[Int]) => RawModule) = {
+    val formats = settings.flits.formats - FlitFormatNumber.Flit68B
+    Target(
+      gen = () => gen(fdi.nBytes, formats),
+      top = top,
+      clocks = Seq("clk"),
+      resets = Seq("rst"),
+      params = Seq(
+        "N_BYTES" -> fdi.nBytes,
+        "FORMATS" -> formats.map(1 << _).sum
+      )
+    )
+  }
+
+  // 68B format has only transfers of 64B
+  private def flit68Path(top: String)(gen: Int => RawModule) = Target(
+    gen = () => gen(64),
+    top = top,
+    clocks = Seq("clk"),
+    resets = Seq("rst"),
+    params = Seq("N_BYTES" -> 64)
+  )
+
+  // `on68B` selects the flits of the 68B format in a build with all formats
+  private def retryTx(on68B: Boolean) = {
+    val flits = settings.flits
+    val rows = flits.retryBufferRows
+    val perFlit = rows * fdi.nBytes / 256
+    Target(
+      gen = () => new wrappers.RetryTxView(fdi.nBytes, flits, on68B),
+      top = "RetryTxView",
+      clocks = Seq("clk"),
+      resets = Seq("rst"),
+      params = Seq(
+        "N_BYTES" -> fdi.nBytes,
+        "IS_68B" -> (if (on68B) 1 else 0),
+        "BUFFER_ROWS" -> rows,
+        "BUFFER_FLITS" -> (if (on68B) rows else perFlit),
+        "SLOT_W" -> log2Ceil(if (flits.has68B) rows else perFlit),
+        "FORMATS" -> (if (on68B) 1 << FlitFormatNumber.Flit68B
+                      else
+                        (flits.formats - FlitFormatNumber.Flit68B)
+                          .map(1 << _)
+                          .sum)
+      )
+    )
+  }
+
+  private def retryControl = Target(
+    gen =
+      () => new wrappers.RetryControlView(fdi.nBytes, afe.mbSerializerRatio),
+    top = "RetryControlView",
+    clocks = Seq("clk"),
+    resets = Seq("rst"),
+    params = Seq("N_BYTES" -> fdi.nBytes, "RATIO" -> afe.mbSerializerRatio)
+  )
+
+  private def flitRecordQueue = Target(
+    gen = () => new wrappers.FlitRecordQueueView,
+    top = "FlitRecordQueueView",
+    clocks = Seq("clk", "rx_clk"),
+    resets = Seq("rst"),
+    params = Seq()
+  )
+
+  private def adapterMainband(separate: Boolean) = Target(
+    gen = () =>
+      new wrappers.AdapterMainbandView(
+        fdi.copy(flits = true),
+        rdi,
+        afe.mbSerializerRatio,
+        settings.flits,
+        separate
+      ),
+    top = "AdapterMainbandView",
+    clocks = dividedClocks(separate),
+    resets = Seq("rst"),
+    params = Seq(
+      "N_BYTES" -> fdi.nBytes,
+      "SER_RATIO" -> afe.mbSerializerRatio,
+      "SEPARATE" -> (if (separate) 1 else 0),
+      "FORMATS" -> settings.flits.formats.map(1 << _).sum
+    )
+  )
+
+  private def adapterExchange = Target(
+    gen = () => new wrappers.AdapterExchangeView(sb, settings.flits),
+    top = "AdapterExchangeView",
+    clocks = Seq("clk"),
+    resets = Seq("rst"),
+    params = flitFormats
+  )
+
+  private def flit256BCrc = Target(
+    gen = () => new wrappers.Flit256BCrcView(fdi.nBytes),
+    top = "Flit256BCrcView",
+    clocks = Seq("clk"),
+    resets = Seq("rst"),
+    params = Seq("N_BYTES" -> fdi.nBytes)
+  )
+
+  private def flit68BCrc = Target(
+    gen = () => new wrappers.Flit68BCrcView(fdi.nBytes),
+    top = "Flit68BCrcView",
+    clocks = Seq("clk"),
+    resets = Seq("rst"),
+    params = Seq("N_BYTES" -> fdi.nBytes)
+  )
 
   // Lane map code is an input, so this covers x16, x8 and x4
   private def mainbandTxController = {
@@ -331,6 +507,38 @@ class Targets(settings: UcieSettings) {
     clocks = Seq("clk", "tx_clk"),
     resets = Seq("rst"),
     params = Seq("SER_RATIO" -> afe.mbSerializerRatio)
+  )
+
+  private def errorCrossing = Target(
+    gen = () => new wrappers.ErrorCrossingView,
+    top = "ErrorCrossingView",
+    clocks = Seq("clk", "rx_clk"),
+    resets = Seq("rst"),
+    params = Seq()
+  )
+
+  private def crcInjection(separate: Boolean) = Target(
+    gen = () => new wrappers.CrcInjectionView(separate),
+    top = "CrcInjectionView",
+    clocks = if (separate) Seq("clk", "tx_clk") else Seq("clk"),
+    resets = Seq("rst"),
+    params = Seq()
+  )
+
+  private def linkParity = Target(
+    gen = () => new wrappers.LinkParityView(rdi),
+    top = "LinkParityView",
+    clocks = Seq("clk"),
+    resets = Seq("rst"),
+    params = Seq("N_BYTES" -> rdi.nBytes)
+  )
+
+  private def parityNegotiation = Target(
+    gen = () => new wrappers.ParityNegotiationView(sb, rdi),
+    top = "ParityNegotiationView",
+    clocks = Seq("clk"),
+    resets = Seq("rst"),
+    params = Seq("N_BYTES" -> rdi.nBytes)
   )
 
   // With 5 cycles for a millisecond, whole on and off periods are within proof
@@ -742,15 +950,20 @@ class Targets(settings: UcieSettings) {
     )
   }
 
+  private def flitDefines =
+    if (settings.flits.built) Seq("HAS_FLIT_FORMATS") else Nil
+
   // One clock, as the spec has for FDI and RDI, or the chip's three
   private def dividedClocks(separate: Boolean) =
     if (separate) Seq("clk", "tx_clk", "rx_clk") else Seq("clk")
 
   private def protocolLayer(separate: Boolean) = {
+    val withFlits =
+      if (settings.flits.built) fdi.copy(flits = true) else fdi
     Target(
       gen = () =>
         new wrappers.ProtocolLayerView(
-          fdi,
+          withFlits,
           sb,
           settings.queueDepths,
           separate
@@ -763,7 +976,8 @@ class Targets(settings: UcieSettings) {
         "NC" -> fdi.ncWidth,
         "CREDITS" -> sb.maxCrd,
         "SEPARATE" -> (if (separate) 1 else 0)
-      )
+      ),
+      defines = flitDefines
     )
   }
 
@@ -821,17 +1035,42 @@ class Targets(settings: UcieSettings) {
           sb,
           settings.queueDepths,
           afe.mbSerializerRatio,
-          separate
+          separate,
+          settings.flits
         ),
       top = "D2DAdapterView",
       clocks = dividedClocks(separate),
       resets = Seq("rst"),
-      params = adapterParams(fdi, sb, separate)
+      params = adapterParams(fdi, sb, separate),
+      defines = flitDefines
+    )
+  }
+
+  // Whole Adapter with flit formats
+  private def adapterFlitGates(separate: Boolean) = {
+    val sb = adapterSideband
+    val withFlits = fdi.copy(flits = true)
+    Target(
+      gen = () =>
+        new wrappers.D2DAdapterView(
+          withFlits,
+          rdi,
+          sb,
+          settings.queueDepths,
+          afe.mbSerializerRatio,
+          separate,
+          settings.flits
+        ),
+      top = "D2DAdapterView",
+      clocks = dividedClocks(separate),
+      resets = Seq("rst"),
+      params = adapterParams(withFlits, sb, separate) ++ flitFormats
     )
   }
 
   // Register map and the clocks of the chip
-  private def d2dAdapterRegs = {
+  private def d2dAdapterRegs(flits: FlitParams) = {
+    val chip = this.chip.withFlits(flits)
     val top = chip.copy(regs =
       chip.regs.copy(
         includeInterruptNode = false,
@@ -856,16 +1095,19 @@ class Targets(settings: UcieSettings) {
       (pc.txVswingCode << 5) + (pc.rxClockModeSupport << 11) +
       (pc.rxClockPhaseSupport << 13)
 
-    // Link Capability in the same way, without options
+    // Link Capability in the same way, without options. Bit 11 is Format 2.
+    val formats = flits.formats.map(1 << _).sum
     val linkWidth = top.regs.maxLinkWidth
     val linkCapability = Seq(
       top.regs.rawFormatCapable -> 0,
       !isStandard -> 10,
+      flits.built -> 19,
       (!isStandard && linkWidth == 32) -> 20,
       (isStandard && linkWidth == 8) -> 22
     ).collect { case (true, bit) => 1 << bit }.sum +
       (UcieRegParams.widthEncoding(linkWidth) << 1) +
-      (UcieRegParams.speedEncoding(top.regs.maxLinkSpeedGTs) << 4)
+      (UcieRegParams.speedEncoding(top.regs.maxLinkSpeedGTs) << 4) +
+      (formats << 9)
     Target(
       gen = () =>
         LazyModule(
@@ -898,7 +1140,7 @@ class Targets(settings: UcieSettings) {
         "MAILBOX_BASE" -> mailboxBase.toInt,
         "MAILBOX_IS_LAST" ->
           (if (top.regs.deviceType == UcieDeviceType.RP) 0 else 1)
-      )
+      ) ++ (if (flits.built) Seq("FORMATS" -> formats) else Nil)
     )
   }
 }
