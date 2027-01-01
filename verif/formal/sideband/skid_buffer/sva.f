@@ -1,0 +1,2 @@
+interfaces/ready_valid_hold_props.sv
+sideband/skid_buffer/skid_buffer_fv.sv
