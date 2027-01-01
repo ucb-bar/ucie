@@ -1,23 +1,23 @@
-/*
-  The clock crossings. RDI breaks the spec's one clock, so each is explicit.
- */
-
 package edu.berkeley.cs.uciedigital.utils
 
 import chisel3._
+import chisel3.util._
 
+/** Carries a level to another clock through three flops. It has to hold for
+  * three edges of that clock, or it can be missed. With `bypass`, for a build
+  * with one clock, this is a wire.
+  */
 object Sync3 {
-  // A level must hold for three destination edges. Events cross as toggles.
   def apply(in: Bool, init: Bool = false.B, bypass: Boolean = false): Bool =
     if (bypass) in else RegNext(RegNext(RegNext(in, init), init), init)
 
-  // Each bit settles on its own, so never use it for a value that steps
+  // Bits arrive separately, so not for a value that counts
   def word(in: UInt, bypass: Boolean = false): UInt =
     if (bypass) in
     else VecInit(in.asBools.map(b => apply(b))).asUInt
 
-  // A source decode can glitch, so one flop in the source domain removes it.
-  // Call this from the destination scope.
+  // Through a flop of the source clock first, as decoded logic can glitch.
+  // Called from the destination's clock scope.
   def from(srcClock: Clock, srcReset: Bool)(
       in: Bool,
       init: Bool = false.B,
@@ -26,32 +26,31 @@ object Sync3 {
     if (bypass) in
     else apply(withClockAndReset(srcClock, srcReset)(RegNext(in, init)), init)
 
-  // Rises with `in` at once and falls on the third edge after `in` falls. It
-  // reads 0 from reset with no edge, in an asynchronous reset domain.
-  // `in` must be a control-domain flop that feeds only this logic.
-  def setAsync(in: Bool, bypass: Boolean = false): Bool =
+  // While parked, `raw` passes straight through, so the first edge after a park
+  // reads the current value.
+  //
+  //   - `parked` comes from a flop of this clock, or the Mux could glitch. It
+  //     falls at least three edges after the clock restarts.
+  //   - `raw` is a copy of `in` that rests while the clock runs, for the same
+  //     reason.
+  def parkable(
+      in: Bool,
+      raw: Bool,
+      parked: Bool,
+      bypass: Boolean = false
+  ): Bool =
     if (bypass) in
     else {
-      // The arc through the OR has no destination flop, so give it a false path
-      // or a max delay, as for an asynchronous set. `in` rises only when no
-      // word is due.
-      in || apply(in)
-    }
-
-  // Raw while parked, so the first edge after a park reads the current value.
-  // `parked` must rise when no edge is due, and fall 3 or more edges after the
-  // edges start again.
-  def parkable(in: Bool, parked: Bool, bypass: Boolean = false): Bool =
-    if (bypass) in
-    else {
-      // The arcs through the Mux have no destination flop, so false-path them.
-      // `in` must hold before `parked` falls, so the two Mux inputs are equal.
-      Mux(parked, in, apply(in))
+      // These paths need a false path, as they have no destination flop. `in`
+      // must be stable as `parked` falls.
+      Mux(parked, raw, apply(in))
     }
 }
 
-// A level crossing with an echo, so one change at most is in flight.
-// `settled` with `cmd` equal to v means the destination holds v.
+/** Carries a level to another clock and reports when it has arrived. An echo
+  * comes back, so at most one change is in flight. While `settled` is high, the
+  * destination has the value of `cmd`. With `bypass` this is a single flop.
+  */
 class SettledLevel(init: Boolean = false, bypass: Boolean = false)
     extends Module {
   val io = IO(new Bundle {
@@ -64,7 +63,7 @@ class SettledLevel(init: Boolean = false, bypass: Boolean = false)
   })
 
   if (bypass) {
-    // Still a register, so the single-clock build gates from a flop
+    // Register, so that a build with one clock also gates from a flop
     val cmd = RegNext(io.desired, init.B)
     io.cmd := cmd
     io.settled := true.B
@@ -72,7 +71,7 @@ class SettledLevel(init: Boolean = false, bypass: Boolean = false)
   } else {
     val cmd = RegInit(init.B)
 
-    // The reset is asynchronous, so the destination holds init while parked
+    // Asynchronous, so the destination has `init` while its clock is parked
     val out = withClockAndReset(io.dstClock, io.dstReset.asAsyncReset) {
       Sync3(cmd, init.B)
     }
@@ -86,38 +85,36 @@ class SettledLevel(init: Boolean = false, bypass: Boolean = false)
   }
 }
 
-// In strobe mode the remote parks its forwarded clock and rxDivClk stops, so a
-// toggle with an acknowledge carries the event
+/** Sends an event to another clock as a toggle with an acknowledge, as rxDivClk
+  * can stop and lose a pulse. With `bypass` this is a wire.
+  */
 class TogglePulseSource(bypass: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val pulse = Input(Bool())
     val ackToggle = Input(Bool())
     val reqToggle = Output(Bool())
-    val outstanding = Output(Bool())
   })
 
   if (bypass) {
-    // A wire, because state machines need the same-cycle arrival on one clock
+    // State machines need the event in the same cycle
     io.reqToggle := io.pulse
-    io.outstanding := false.B
   } else {
     val req = RegInit(false.B)
     val ackSync = Sync3(io.ackToggle)
 
-    // Derived from the toggles, so no separate busy flag can fall out of step
+    // From the toggles, as a separate flag could get out of step
     val outstanding = req =/= ackSync
 
-    // A pulse while one is in flight is dropped, so callers see `outstanding`
+    // Pulse while another is in flight is dropped
     when(io.pulse && !outstanding) {
       req := !req
     }
 
     io.reqToggle := req
-    io.outstanding := outstanding
   }
 }
 
-// Acknowledges in the cycle it gives the event, so no ack is forgotten
+/** Outputs the event as a pulse and acknowledges it in the same cycle. */
 class TogglePulseSink(bypass: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val reqToggle = Input(Bool())
@@ -134,5 +131,42 @@ class TogglePulseSink(bypass: Boolean = false) extends Module {
 
     io.pulse := reqSync =/= acked
     io.ackToggle := acked
+  }
+}
+
+/** Carries error pulses to another clock without an acknowledge, even if the
+  * source clock stops right after them.
+  *
+  * Each rising edge is an event. Events that arrive before the last one is
+  * reported count as one, and reports have a gap between them. The source clock
+  * may be up to eight times as fast as the destination clock.
+  */
+class EventCrossing(bypass: Boolean = false) extends Module {
+  val io = IO(new Bundle {
+    val srcClock = Input(Clock())
+    val srcReset = Input(Bool())
+    val event = Input(Bool())
+    val report = Output(Bool())
+  })
+
+  if (bypass) {
+    io.report := io.event
+  } else {
+    // Each event flips the next of eight bits, so a bit holds for 16 source
+    // edges, enough for the synchronizer
+    val flips = withClockAndReset(io.srcClock, io.srcReset.asAsyncReset) {
+      val ring = RegInit(0.U(8.W))
+      when(io.event && !RegNext(io.event, false.B)) {
+        ring := Cat(ring(6, 0), !ring(7))
+      }
+      ring
+    }
+    val seen = Sync3.word(flips)
+    val reported = RegInit(0.U(8.W))
+    val report = seen =/= reported && !RegNext(io.report, false.B)
+    when(report) {
+      reported := seen
+    }
+    io.report := report
   }
 }
