@@ -1,18 +1,22 @@
-/*
-  Serializer and deserializer for the sideband link
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.common.PhyTimers
+import edu.berkeley.cs.uciedigital.logphy.PatternDefs
 import edu.berkeley.cs.uciedigital.utils.Sync3
 import freechips.rocketchip.util.{AsyncQueue, AsyncQueueParams}
 
+/** Sends a packet over the sideband link in words of 64 UI, each followed by 32
+  * UI without a clock. It takes the next packet once the last bit has left.
+  */
 class SidebandLinkSerializer(val sbLinkW: Int, val msgW: Int) extends Module {
   val io = IO(new Bundle {
     val ctrl = new Bundle {
       val txMode = Input(SBRxTxMode())
+
+      // Falls once the last bit has left, before the pause
+      val sending = Output(Bool())
     }
     val in = Flipped(Decoupled(UInt(msgW.W)))
 
@@ -25,12 +29,11 @@ class SidebandLinkSerializer(val sbLinkW: Int, val msgW: Int) extends Module {
 
   require(sbLinkW == 1, "Sideband link width must be 1 per spec")
 
-  // ===========================================================================
-  // Framing and outputs
-  // ===========================================================================
   val currentState = RegInit(SerializerState.sIdle)
-  val numBitsToSend = 64 // 64-bit chunks
-  val numBitsToWait = 32 // 32 bits between chunks
+
+  // Length of a word and the shortest pause behind it, in UI
+  val numBitsToSend = 64
+  val numBitsToWait = 32
 
   val packet = RegInit(0.U(msgW.W))
   val pktOpcode = RegInit(0.U(5.W))
@@ -45,6 +48,7 @@ class SidebandLinkSerializer(val sbLinkW: Int, val msgW: Int) extends Module {
   val newPacketValid = Wire(Bool())
 
   doneSending := beatCount === numBeats
+  io.ctrl.sending := (currentState =/= SerializerState.sIdle) && !doneSending
   newPacketValid := io.in.valid && (currentState =/= SerializerState.sIdle)
 
   val (outBitsCount, outBitsDone) = Counter(outBitsCntEn, numBitsToSend)
@@ -67,8 +71,8 @@ class SidebandLinkSerializer(val sbLinkW: Int, val msgW: Int) extends Module {
     numBeats := 2.U
   }
 
-  // One bit per cycle on d0 and d1. The forwarded clock is high in the first
-  // half of each enabled cycle and low in the second.
+  // d0 and d1 carry the same bit for the whole cycle. The forwarded clock is
+  // high in the first half of an enabled cycle and low in the second.
   val dataBit = Mux(outClkEn, packet(sbLinkW - 1, 0), 0.U)
 
   io.out.clk := clock
@@ -77,9 +81,6 @@ class SidebandLinkSerializer(val sbLinkW: Int, val msgW: Int) extends Module {
   io.out.fwClockD0 := outClkEn
   io.out.fwClockD1 := false.B
 
-  // ===========================================================================
-  // State machine
-  // ===========================================================================
   io.in.ready := false.B
   outClkEn := false.B
   outBitsCntEn := false.B
@@ -114,7 +115,7 @@ class SidebandLinkSerializer(val sbLinkW: Int, val msgW: Int) extends Module {
       outBitsCntEn := false.B
       waitBitsCntEn := true.B
 
-      // Accepting the next packet here saves a cycle between packets
+      // Saves a cycle between packets
       when(doneSending && newPacketValid) {
         beatCount := 0.U
         io.in.ready := true.B
@@ -148,49 +149,63 @@ class SidebandLinkSerializer(val sbLinkW: Int, val msgW: Int) extends Module {
   }
 }
 
+/** Receives the packets of the sideband link on the remote's clock, which stops
+  * between words. Only complete packets are passed on.
+  *
+  *   - If the clock stops within a word, that packet is dropped and the next
+  *     word starts a new one.
+  *   - After a header with wrong parity or an undefined opcode, which is
+  *     reported, only messages without data for the Physical Layer are passed
+  *     on, until the next RAW mode.
+  *   - Remote can't be stopped and there is room for only two packets, so one
+  *     that isn't taken in time is lost.
+  */
 class SidebandLinkDeserializer(
     val sbLinkW: Int,
     val msgW: Int,
-    val desTimeoutCycles: Int,
 
-    // Idle cycles that re-frame a RAW capture. The forwarded clock is the
-    // remote's local clock gated, so a cycle is a UI, and every RAW word ends
-    // in 32 UI of stopped clock. Re-framing in each of those gaps puts a
-    // receiver that leaves reset mid-word, as one does when the remote is
-    // already in SBINIT, back on the remote's words.
+    // Shortest time for which a remote that starts again is silent in RESET. A
+    // property of the remote, so our own register can't be used for it.
+    val remoteResetCycles: Int,
+
+    // Idle cycles, one UI each, after which the capture restarts at a word
+    // boundary. RAW words are 32 UI apart, so a receiver that left reset within
+    // a word is aligned in the next pause. In PACKET mode only a cut word
+    // restarts it.
     val sbGapCycles: Int = 16
 ) extends Module {
   val io = IO(new Bundle {
     val ctrl = new Bundle {
       val rxMode = Input(SBRxTxMode())
-      val desTimedout = Output(Bool())
+
+      // Pulse for each packet whose rest never arrived
+      val packetLost = Output(Bool())
     }
     val in = new SidebandRxPins(sbLinkW)
     val flushRegAccess = Input(Bool())
-    val clearParityContainment = Input(Bool())
     val out = Decoupled(UInt(msgW.W))
     val outInvalid = Output(Bool())
     val outPacketMode = Output(Bool())
+
+    // Header with a wrong CP, or an opcode that the remote may not send
     val headerCpErrEvent = Output(Bool())
   })
 
   require(sbLinkW == 1, "Sideband link width must be 1 per spec")
   require(
-    desTimeoutCycles > (msgW + 64),
-    "Need to atleast let largest message process"
-  )
-  // Inside a word the sampled activity bit changes every 2 UI. The re-frame
-  // lands about 6 cycles after the count starts and must clear before the
-  // next word's first edge, 32 UI after the last one.
-  require(
-    sbGapCycles >= 8 && sbGapCycles <= 24,
-    "sbGapCycles must sit between a word's activity changes and the 32 UI " +
-      "gap after it"
+    remoteResetCycles >= 1024,
+    "half of the remote's RESET must be far longer than the gap between words"
   )
 
-  // ===========================================================================
-  // Clock crossing state
-  // ===========================================================================
+  // Activity bit changes in every UI of a word. The restart acts about 6
+  // cycles after the count is reached, and has to end before the next word, 32
+  // UI after the last one.
+  require(
+    sbGapCycles >= 8 && sbGapCycles <= 20,
+    "sbGapCycles must outlast a late activity sample inside a word and end " +
+      "well inside the 32 UI between RAW words, past the synchronizer"
+  )
+
   val asyncQueueDepth = 2
 
   val negFwClock = (!io.in.fwClock.asBool).asClock
@@ -202,45 +217,82 @@ class SidebandLinkDeserializer(
 
   val flushObservedSync = Sync3(flushObserved)
   val headerCpErrToggle = WireDefault(false.B)
-  val headerCpErrAck = WireDefault(false.B)
-  val rxAssemblyReset =
-    (reset.asBool || io.clearParityContainment).asAsyncReset
+
+  // Few messages are accepted after a wrong header, until the sideband is back
+  // in RAW mode. Clears only this mark, as a packet may be arriving. The flop
+  // keeps glitches off the asynchronous reset.
+  val rxContainedReset =
+    (reset.asBool || RegNext(
+      io.ctrl.rxMode === SBRxTxMode.RAW,
+      true.B
+    )).asAsyncReset
 
   // ===========================================================================
   // Idle detection and re-framing
   // ===========================================================================
-  // A gap in the gated forwarded clock marks where a word starts
-  val rxActivity = Wire(Bool())
+  // A pause of the forwarded clock marks where a word starts
+  val rxActivity = Wire(UInt(3.W))
+  val insideWord = Wire(Bool())
+  val lostIfCut = Wire(Bool())
+  val restartToggle = Wire(Bool())
+  val packetOpen = Wire(Bool())
 
-  // Sample a capture counter bit, because the clock itself aliases
-  val activitySync = Sync3(rxActivity)
-  val activityPrev = RegNext(activitySync, false.B)
+  // Counts captured bits, as a sampled clock would alias. In Gray code, so each
+  // bit can cross separately. A value holds for three edges, enough even for a
+  // late synchronizer. So the end of a word that our reset cut short is always
+  // seen.
+  val activitySync = Sync3.word(rxActivity)
+  val activityPrev = RegNext(activitySync, 0.U)
 
-  // Starts spent, so only a gap after a strobe re-frames. Reset already arms
-  // framing, and the remote may start at any time after it.
+  // Starts at its end value, so only a pause after some activity restarts the
+  // capture. The remote may start at any time after a reset.
   val gapCounter = RegInit(sbGapCycles.U(log2Ceil(sbGapCycles + 1).W))
-  when(activitySync =/= activityPrev) {
+  val linkActive = activitySync =/= activityPrev
+  when(linkActive) {
     gapCounter := 0.U
   }.elsewhen(gapCounter =/= sbGapCycles.U) {
     gapCounter := gapCounter + 1.U
   }
 
-  // A one-cycle pulse from a flop, so no glitch reaches the async reset
-  val sbGapPulse = RegNext(
-    (gapCounter === (sbGapCycles - 1).U) &&
+  // Word has no pauses. If the clock stops within one, the remote lost power
+  // or was reset, and the rest never arrives.
+  val gapSeen = gapCounter === (sbGapCycles - 1).U
+  val inRaw = io.ctrl.rxMode === SBRxTxMode.RAW
+  val stoppedInside = Sync3(insideWord)
+  val wordCut = gapSeen && stoppedInside
 
-      // RAW only, because a mistimed arm in PACKET mode fails the CP check
-      (io.ctrl.rxMode === SBRxTxMode.RAW),
-    false.B
+  // Header's data may come any time later, unless the remote lost power. It
+  // is then silent for its time in RESET and sends the pattern of SBINIT, so
+  // after half of that time a word with this pattern isn't data. The header has
+  // to be complete when the silence begins.
+  val openInSilence = RegInit(false.B)
+  when(!packetOpen || linkActive) {
+    openInSilence := false.B
+  }.elsewhen(gapSeen && !stoppedInside) {
+    openInSilence := true.B
+  }
+  val silentCycles = PhyTimers.cyclesWaited(openInSilence)
+
+  // Updated in every pause and held for the next word, which is checked with
+  // its last bit
+  val mayRestart = RegEnable(
+    PhyTimers.expired(silentCycles, (remoteResetCycles / 2).U),
+    false.B,
+    openInSilence
   )
 
-  // Kept apart from rxAssemblyReset, so a gap never clears rxContained
-  val rxFramingArm =
-    (reset.asBool || io.clearParityContainment || sbGapPulse).asAsyncReset
+  // From a flop, so that no glitch reaches the asynchronous resets. RAW mode
+  // only starts with our reset, so no header waits for data then.
+  val framingPulse = RegNext((gapSeen && inRaw) || wordCut, false.B)
+  val rxFramingArm = (reset.asBool || framingPulse).asAsyncReset
 
-  // ===========================================================================
-  // Register access flush
-  // ===========================================================================
+  // Remote may pause before the data, so only a packet dropped here is
+  // lost. The pattern of SBINIT may stop anywhere.
+  val restartSeen = Sync3(restartToggle)
+  val restartEvent = restartSeen =/= RegNext(restartSeen, false.B)
+  io.ctrl.packetLost :=
+    RegNext((wordCut && Sync3(lostIfCut)) || restartEvent, false.B)
+
   when(flushRegAccessPulse) {
     regAccessEpoch := !regAccessEpoch
   }
@@ -264,23 +316,16 @@ class SidebandLinkDeserializer(
   rxQueue.io.deq_clock := clock
   rxQueue.io.deq_reset := reset.asBool
 
-  val (idleStatus, rxActivityOut) =
+  val (idleStatus, rxActivityOut, insideWordOut, lostIfCutOut, restartOut) =
     withClockAndReset(negFwClock, reset.asAsyncReset) {
-      val counter = withReset(rxAssemblyReset) {
-        RegInit(0.U(log2Ceil(msgW).W))
-      }
-      val maxBits = withReset(rxAssemblyReset) {
-        RegInit((msgW - 1).U(log2Ceil(msgW).W))
-      }
-      val dataReg = withReset(rxAssemblyReset) {
-        RegInit(0.U(msgW.W))
-      }
-      val packetEpoch = withReset(rxAssemblyReset) { RegInit(false.B) }
-      val packetInvalid = withReset(rxAssemblyReset) { RegInit(false.B) }
-      val packetMode = withReset(rxAssemblyReset) { RegInit(false.B) }
-      val rxContained = withReset(rxAssemblyReset) { RegInit(false.B) }
+      val counter = RegInit(0.U(log2Ceil(msgW).W))
+      val maxBits = RegInit((msgW - 1).U(log2Ceil(msgW).W))
+      val dataReg = RegInit(0.U(msgW.W))
+      val packetEpoch = RegInit(false.B)
+      val packetInvalid = RegInit(false.B)
+      val packetMode = RegInit(false.B)
+      val rxContained = withReset(rxContainedReset) { RegInit(false.B) }
       val headerCpErrToggleReg = RegInit(false.B)
-      val headerCpErrAckSync = Sync3(headerCpErrAck)
       val epochSync = Sync3(regAccessEpoch)
 
       // flushPending holds until this echo returns
@@ -291,7 +336,12 @@ class SidebandLinkDeserializer(
         .map(_.asUInt === dataReg(4, 0))
         .reduce(_ || _)
 
-      // Set asynchronously, because this domain has no clock in the gap
+      // Reserved opcode has no known length, so its word ends after 64 UI.
+      // This includes management and priority packets, which both sides have to
+      // negotiate and this design doesn't support.
+      val isUnknown = !SBM.isSupported(dataReg(4, 0))
+
+      // Set asynchronously, as this domain has no clock during the pause
       val framingArmed = withReset(rxFramingArm) { RegInit(true.B) }
       framingArmed := false.B
       val effCounter = Mux(framingArmed, 0.U, counter)
@@ -308,10 +358,10 @@ class SidebandLinkDeserializer(
         packetInvalid := true.B
       }
 
-      // The opcode sets the length once its 5 bits are in
-      when(effCounter === 5.U && !rxContained) {
+      // Opcode sets the length once its 5 bits have arrived
+      when(effCounter === 5.U) {
         maxBits := Mux(
-          isWoData || !packetMode,
+          isWoData || isUnknown || !packetMode || rxContained,
           63.U,
           127.U
         )
@@ -334,24 +384,47 @@ class SidebandLinkDeserializer(
         completeWord,
         completeWord & ((BigInt(1) << 64) - 1).U(msgW.W)
       )
+
+      // This word matches the pattern of SBINIT so far
+      val inData = effCounter(6)
+      val wordIndex = effCounter(5, 0)
+      val fitsPattern = RegInit(false.B)
+      val completeFits = (wordIndex === 0.U || fitsPattern) &&
+        io.in.bits.asBool === PatternDefs.sbInitClock.U(64.W)(wordIndex)
+      fitsPattern := completeFits
+      val remoteRestarted =
+        recvDone && inData && completeFits && Sync3(mayRestart)
+      val restartToggleReg = RegInit(false.B)
+      when(remoteRestarted) { restartToggleReg := !restartToggleReg }
+
+      // Packet is lost if the clock stops here, unless this was only the
+      // pattern
+      val lostIfCutReg = RegInit(false.B)
+      lostIfCutReg := completeMode && (inData || !completeFits)
+
       val headerDone = effCounter === 63.U
       val headerCpBad = completeWord(62) ^ completeWord(61, 0).xorR
-      val newHeaderError = headerDone && completeMode && headerCpBad
 
-      // Fatal, so stay contained until LinkError recovery
+      // Remote that trains again while this side is in TRAINERROR sends its
+      // SBINIT pattern, which reads as a header with a correct CP and a
+      // reserved opcode. It is dropped, and any other such header is an error.
+      val opcodeBad = isUnknown && !completeFits
+      val newHeaderError = headerDone && completeMode && !rxContained &&
+        (headerCpBad || opcodeBad)
+
+      // After this fatal error, the remote's messages that take the Link down
+      // still have to arrive. The next word may be the lost header's data, so
+      // only messages without data pass. Data that looks like one does no harm,
+      // unlike a register write.
+      val takenAfterError = !headerCpBad &&
+        completeWord(4, 0) === SBMsgOpcode.MessageWithoutData.asUInt &&
+        completeWord(58, 56) === Cat(1.U(1.W), LayerId.logPhy.U(2.W))
+
       when(newHeaderError) {
-        assert(
-          headerCpErrToggleReg === headerCpErrAckSync,
-          "Previous header CP event was not observed"
-        )
         headerCpErrToggleReg := !headerCpErrToggleReg
       }
 
-      when(rxContained) {
-        counter := 0.U
-        maxBits := (msgW - 1).U
-        dataReg := 0.U
-      }.elsewhen(newHeaderError) {
+      when(newHeaderError) {
         rxContained := true.B
         counter := 0.U
         maxBits := (msgW - 1).U
@@ -361,7 +434,8 @@ class SidebandLinkDeserializer(
         counter := Mux(recvDone, 0.U, effCounter + 1.U)
       }
 
-      rxQueue.io.enq.valid := recvDone && !newHeaderError && !rxContained
+      rxQueue.io.enq.valid := recvDone && !newHeaderError && !remoteRestarted &&
+        !(completeMode && isUnknown) && (!rxContained || takenAfterError)
       rxQueue.io.enq.bits := Cat(
         completeInvalid,
         completeEpoch,
@@ -369,35 +443,33 @@ class SidebandLinkDeserializer(
         completePacket
       )
 
-      // Bit 1 changes every second edge, for sampling margin. It starts at 1,
-      // so the first edge changes bit 1 too: a receiver that leaves reset
-      // with one edge of the remote's word left must still see activity, or
-      // the gap after that word does not re-frame. Bit 1 is still 0 at
-      // reset, so reset itself shows none.
-      val activityCounter = RegInit(1.U(2.W))
-      activityCounter := activityCounter + 1.U
+      // Johnson counter, 000 001 011 111 110 100. Gray code directly from the
+      // flops, so no glitch reaches the synchronizer.
+      val activityGray = RegInit(0.U(3.W))
+      activityGray := Cat(activityGray(1, 0), !activityGray(2))
 
-      // Counts a word ending on this edge, because the clock stops after it
-      val wordBoundary = recvDone || newHeaderError || rxContained
+      // Includes a word that ends on this edge, as the clock stops after it
+      val wordBoundary = recvDone || newHeaderError
 
-      // A flop before the CDC, because the compare can glitch
+      // Flops ahead of the crossing, as the comparisons can glitch
       val idleFlag = withReset(rxFramingArm) { RegInit(true.B) }
       idleFlag := wordBoundary
+      val insideWordFlag = RegInit(false.B)
+      insideWordFlag := !(wordBoundary || headerDone)
 
-      (idleFlag, activityCounter(1))
+      (idleFlag, activityGray, insideWordFlag, lostIfCutReg, restartToggleReg)
     }
   rxActivity := rxActivityOut
+  insideWord := insideWordOut
+  lostIfCut := lostIfCutOut
+  restartToggle := restartOut
 
-  // ===========================================================================
-  // Output
-  // ===========================================================================
   io.out.valid := rxQueue.io.deq.valid
   io.out.bits := rxQueue.io.deq.bits(msgW - 1, 0)
   rxQueue.io.deq.ready := io.out.ready
 
   val headerCpErrSync = Sync3(headerCpErrToggle)
   val headerCpErrSyncPrev = RegNext(headerCpErrSync, false.B)
-  headerCpErrAck := headerCpErrSync
   io.headerCpErrEvent := headerCpErrSync ^ headerCpErrSyncPrev
 
   val outputInvalidAtIngress = rxQueue.io.deq.bits(msgW + 2)
@@ -414,18 +486,8 @@ class SidebandLinkDeserializer(
     (outputInvalidAtIngress || outputEpoch =/= regAccessEpoch ||
       flushPending || io.flushRegAccess)
 
-  // ===========================================================================
-  // Timeout
-  // ===========================================================================
-  // Starts idle, so no timeout runs before the first forwarded clock edge
+  // Starts idle, so no packet is open before the first edge of the forwarded
+  // clock
   val idleStatusSync = Sync3(idleStatus, init = true.B)
-  val timeoutCounter = RegInit(0.U(log2Ceil(desTimeoutCycles + 1).W))
-
-  when(idleStatusSync) {
-    timeoutCounter := 0.U
-  }.elsewhen(timeoutCounter =/= desTimeoutCycles.U) {
-    timeoutCounter := timeoutCounter + 1.U
-  }
-
-  io.ctrl.desTimedout := timeoutCounter === desTimeoutCycles.U
+  packetOpen := !idleStatusSync
 }
