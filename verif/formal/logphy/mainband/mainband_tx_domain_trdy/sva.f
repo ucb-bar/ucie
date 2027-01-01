@@ -1,0 +1,2 @@
+interfaces/tx_domain_to_rdi_props.sv
+logphy/mainband/mainband_tx_domain_trdy/mainband_tx_domain_trdy_fv.sv
