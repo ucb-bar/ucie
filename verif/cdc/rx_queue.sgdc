@@ -1,0 +1,21 @@
+# SpyGlass CDC constraints for the chip's receive queue, which lies outside of
+# the controller
+current_design UcieRxQueue
+
+clock -name rxClock -domain rxdiv
+clock -name chipClock -domain chip
+clock -tag CTRL -domain ctrl
+
+# Each is released on the clock of its side
+reset -name rxReset -value 1 -async
+reset -name chipReset -value 1 -async
+input -name rxReset -clock rxClock
+input -name chipReset -clock chipClock
+
+input -name "in_*" -clock rxClock
+input -name out_ready -clock chipClock
+# Flops of the control clock. `clear` starts the write side over at once, and
+# each flop chain of the queue releases it on its own clock.
+reset -name clear -value 1 -async
+input -name drop -clock CTRL
+input -name clear -clock CTRL
