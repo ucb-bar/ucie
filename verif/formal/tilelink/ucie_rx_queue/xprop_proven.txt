@@ -1,0 +1,2 @@
+# Memory has no reset, and the assert compares any word with what went in
+out_bits assert_word_unchanged
