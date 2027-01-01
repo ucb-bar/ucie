@@ -1,19 +1,18 @@
-/*
-  PhySignalTranslation as UcieTL builds it, on the receive clock. Each tile
-  control field is packed across the lanes in the PHY's lane order, with lane
-  i at bit offset i times the field width. Data lanes come first, then Valid,
-  Track and the two clock lanes.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
-import chisel3.util._
 import chisel3.experimental.noPrefix
-import edu.berkeley.cs.uciedigital.logphy.AfeParams
+import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.AfeParams
 import edu.berkeley.cs.uciedigital.phy.{RxLaneDigitalCtlIO, TxLaneDigitalCtlIO}
 import edu.berkeley.cs.uciedigital.tilelink.PhySignalTranslation
 
+/** PhySignalTranslation as UcieTL builds it, on the receive clock.
+  *
+  * Each tile control field is packed over the Lanes in the PHY's order, which
+  * is Data, Valid, Track and the two clock Lanes. Lane i is at bit offset i
+  * times the width of the field.
+  */
 class PhySignalTranslationView(afe: AfeParams) extends RawModule {
   override def desiredName = "PhySignalTranslationView"
 
@@ -23,9 +22,11 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
 
   val dut = Module(new PhySignalTranslation(n, afe))
   dut.io.rxClock := clk
-  dut.io.rxReset := rst.asAsyncReset
 
-  // Ports named as given, not after what they connect to
+  // Bool from the PHY, in step with the clock
+  dut.io.rxReset := rst
+
+  // Port has the given name, not one from what it connects to
   def in[T <: Data](name: String, t: T): T =
     noPrefix(IO(Input(t)).suggestName(name))
   def out[T <: Data](name: String, t: T): T =
@@ -55,15 +56,18 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
   dut.io.analog.txEqEnable := in("eq_en", Bool())
   dut.io.analog.rxTermEnable := in("term_en", Bool())
   dut.io.analog.freqSel := 0.U.asTypeOf(dut.io.analog.freqSel)
+  dut.io.analog.freqReq := in("freq_req", Bool())
+  out("freq_ack", Bool()) := dut.io.analog.freqAck
   dut.io.pllLock := in("pll_lock_in", Bool())
   out("pll_lock_out", Bool()) := dut.io.analog.pllLock
-  // The REPAIRCLK clock-detect switch passes through unchanged
+
+  // Clock switch for REPAIRCLK passes unchanged
   dut.io.analog.rxClkFromTxQReq := in("rx_clk_from_txq_req_in", Bool())
   out("rx_clk_from_txq_req_out", Bool()) := dut.io.rxClkFromTxQReq
   dut.io.rxClkFromTxQAck := in("rx_clk_from_txq_ack_in", Bool())
   out("rx_clk_from_txq_ack_out", Bool()) := dut.io.analog.rxClkFromTxQAck
 
-  // Mainband words, each lane's word side by side
+  // Mainband words, with the Lanes side by side
   val w = afe.mbSerializerRatio
   dut.io.mbTx.data := in("mb_tx_data", UInt((n * w).W))
     .asTypeOf(dut.io.mbTx.data)
@@ -81,8 +85,9 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
     .asTypeOf(dut.io.phyRx.data)
   dut.io.phyRx.valid := in("phy_rx_valid", UInt(w.W))
   dut.io.phyRx.track := in("phy_rx_track", UInt(w.W))
-  // The P clock lane's and track's words reach the controller through the
-  // clock repair detectors, as RCKP, RCKN and RTRK
+
+  // Clock repair detectors turn the words of the P clock Lane and Track
+  // into RCKP, RCKN and RTRK
   dut.io.phyRx.clkp := in("phy_rx_clkp", UInt(w.W))
   out("mb_rx_data", UInt((n * w).W)) := dut.io.mbRx.data.asUInt
   out("mb_rx_valid", UInt(w.W)) := dut.io.mbRx.valid
@@ -90,15 +95,16 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
   out("mb_rx_clkp", UInt(w.W)) := dut.io.mbRx.clkP
   out("mb_rx_clkn", UInt(w.W)) := dut.io.mbRx.clkN
 
-  // Tile controls. The fields the controller may gate are split out, and
-  // the rest of each lane's control is one packed word.
+  // Tile controls. The fields that the controller may gate are separate, and
+  // the rest of each Lane is one word.
   val slots = n + 4
   val txIn = Wire(Vec(slots, new TxLaneDigitalCtlIO))
   val rxIn = Wire(Vec(slots, new RxLaneDigitalCtlIO))
   dut.io.txctlIn := txIn
   dut.io.rxctlIn := rxIn
 
-  // The fields left to PhyTest, packed MSB first. Unpacking shares the order.
+  // The other fields belong to PhyTest. They are packed with the first one in
+  // the high bits, and unpacked in the same order.
   private val txGated = Set("ENP", "ENN", "ENP_EQ", "ENN_EQ")
   def txFields(c: TxLaneDigitalCtlIO): Seq[Data] =
     c.tile.elements.toSeq.filterNot(e => txGated(e._1)).map(_._2) ++
@@ -134,8 +140,8 @@ class PhySignalTranslationView(afe: AfeParams) extends RawModule {
   packed("tx_enn_eq_out", eqW)(i => txOut(i).tile.ENN_EQ)
   packed("tx_rest_out", restW)(i => txRest(txOut(i)))
 
-  // The termination legs are split out, and the rest of each Rx lane is one
-  // word. Packing and unpacking share this field order.
+  // Termination legs are separate, and the rest of each Rx Lane is one
+  // word. Packing and unpacking use this order.
   def rxFields(c: RxLaneDigitalCtlIO): Seq[Data] =
     c.tile.elements.toSeq.filter(_._1 != "RES_ON").map(_._2) ++
       c.elements.toSeq.filter(_._1 != "tile").map(_._2)

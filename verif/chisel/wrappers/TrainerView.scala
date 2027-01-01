@@ -1,22 +1,19 @@
-/*
-  The Trainer with DefaultTuner on its hardware side, as UcieTL builds it,
-  with every port flattened. The LTSM and software are free inputs, and the
-  hardware tuner's port is only observed.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
+import edu.berkeley.cs.uciedigital.config.AfeParams
 import edu.berkeley.cs.uciedigital.logphy.{
-  AfeParams,
   DefaultTuner,
+  LogPhyTrainerParams,
   PhyTrainIO,
   Trainer,
   TrainerRemoteIO,
-  TunerIO,
-  LogPhyTrainerParams
+  TunerIO
 }
 
+/** Trainer with DefaultTuner as its hardware tuner, as in UcieTL. The LTSM and
+  * software are free inputs, and the tuner's port is only observed.
+  */
 class TrainerView(afe: AfeParams) extends RawModule {
   override def desiredName = "TrainerView"
 

@@ -1,0 +1,60 @@
+# SpyGlass CDC constraints for the controller with the PHY's divided clocks.
+# The register bus and the chip's end of the mainband come in on their own
+# clocks.
+current_design UcieController
+
+clock -name auto_clock_in_clock -domain ctrl
+clock -name io_phyFacingIo_clkRst_txDivClk -domain txdiv
+clock -name io_phyFacingIo_clkRst_rxDivClk -domain rxdiv
+clock -name io_phyFacingIo_sidebandLink_in_fwClock -domain sbrx
+clock -tag BUS -domain bus
+
+# reset is synchronous to clock. The registers outside the controller take it
+# with the clock.
+reset -name auto_clock_in_reset -value 1 -sync
+# Controller clears at once on it or on the flop that software writes. Both
+# move on clock, so the release does too and needs no synchronizer.
+reset -name UcieController.controllerInReset -value 1 -async
+input -name auto_clock_in_reset -clock auto_clock_in_clock
+# Sub state machines clear on the chip reset or the LTSM's reset flop.
+# Both move on clock, so this async reset releases on clock and needs no
+# synchronizer.
+reset -name UcieController.ucieDigital_logicalPhy.ltsm.subFsmModuleReset -value 1 -async
+# Sets the select of the pattern reader's raw paths while rxDivClk is parked,
+# and is released through the chain that it sets
+reset -name UcieController.ucieDigital_logicalPhy.patternReaderCross.readRaw -value 1 -async
+reset -name UcieController.ucieDigital_logicalPhy.logPhySidebandChannel.linkSideReset -value 1 -async
+reset -name UcieController.ucieDigital_logicalPhy.logPhySidebandChannel.linkNode.deserializer.rxContainedReset -value 1 -async
+reset -name UcieController.ucieDigital_logicalPhy.logPhySidebandChannel.linkNode.deserializer.rxFramingArm -value 1 -async
+
+input -name "auto_controller_regs_in_*" -clock BUS
+input -name "io_chipFacingIo_mainbandTx_*" -clock io_phyFacingIo_clkRst_txDivClk
+# Chip top synchronizes the PLL status to clock
+input -name io_phyFacingIo_phy_pllLock -clock auto_clock_in_clock
+input -name io_phyFacingIo_phy_rxClkFromTxQAck -clock auto_clock_in_clock
+input -name "io_phyFacingIo_tuner_*" -clock auto_clock_in_clock
+input -name io_phyFacingIo_mainbandLink_tx_ready -clock io_phyFacingIo_clkRst_txDivClk
+input -name "io_phyFacingIo_mainbandLink_rx_*" -clock io_phyFacingIo_clkRst_rxDivClk
+input -name io_phyFacingIo_sidebandLink_in_bits -clock io_phyFacingIo_sidebandLink_in_fwClock
+
+# Adapter's receive gate works as the Physical Layer's below. The remote
+# sends nothing until the handshake that opens it is over.
+cdc_false_path -from UcieController.ucieDigital_d2dAdapter.d2dMainband.rxGate.active -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+cdc_false_path -from UcieController.ucieDigital_d2dAdapter.d2dMainband.rxGate.parkedShut -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+
+# Pattern window requests hold from one arming to the next.
+quasi_static -name "UcieController.ucieDigital_logicalPhy.patternReaderCross.reqBits_*"
+quasi_static -name "UcieController.ucieDigital_logicalPhy.patternReaderCross.wordsInPhy"
+quasi_static -name "UcieController.ucieDigital_logicalPhy.patternWriterCross.reqBits_*"
+
+# Receive gate's raw arms. No Valid arrives while active rises, and its
+# fall is hidden behind the synchronized copy. parkedShut rises only with
+# rxDivClk at rest or as active falls, and falls only as active rises.
+cdc_false_path -from UcieController.ucieDigital_logicalPhy.rxGate.active -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+cdc_false_path -from UcieController.ucieDigital_logicalPhy.rxGate.parkedShut -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+# Raw arms of Sync3.parkable. They move only while the host takes rxDivClk
+# as parked, and no request comes near a restart.
+cdc_false_path -from UcieController.ucieDigital_logicalPhy.patternReaderCross.readRaw_rawArm -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+cdc_false_path -from "UcieController.ucieDigital_logicalPhy.patternReaderCross.readRaw_rawFuncLanes*" -from_type data -to io_phyFacingIo_clkRst_rxDivClk -to_type clock
+# Sampled into one flop at a packet's first bit and first read at bit 5.
+cdc_false_path -from UcieController.ucieDigital_logicalPhy.logPhySidebandChannel_io_link_ctrl_rxMode_REG -from_type data -to io_phyFacingIo_sidebandLink_in_fwClock -to_type clock

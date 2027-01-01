@@ -1,41 +1,41 @@
-/*
-  MBTrainSM with every port the LTSM drives left free. LtsmToMBTrain_props
-  limits what the LTSM drives, and link_training_sm proves it does.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
 import edu.berkeley.cs.uciedigital.common.SpeedMode
+import edu.berkeley.cs.uciedigital.config.UcieSettings
 import edu.berkeley.cs.uciedigital.logphy._
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
 
-class MBTrainView extends RawModule {
+/** MBTrainSM with every port that the LTSM drives left free.
+  * `ltsm_to_mbtrain_props` limits what the LTSM can drive, which
+  * link_training_sm proves.
+  */
+class MBTrainView(settings: UcieSettings) extends RawModule {
   override def desiredName = "MBTrainView"
 
-  val afe = AfeParams()
+  import settings.{afeParams => afe, sidebandParams => sb}
 
   val clk = IO(Input(Clock()))
-  // por starts the proof. The LTSM resets MBTrainSM again on every pass through
-  // RESET, so sub_rst may reset it at any time, and the checker sees both as
-  // rst.
+
+  // `por` starts the proof. The LTSM resets MBTrainSM with every pass through
+  // RESET, so `sub_rst` can come at any time. The checker sees both as `rst`.
   val por = IO(Input(Bool()))
   val sub_rst = IO(Input(Bool()))
   val rst = dontTouch(WireDefault(por || sub_rst))
 
-  // The LTSM in MBTRAIN, the only state that routes the sideband and the
-  // test engines here, its start, and PHYRETRAIN sending it back to
-  // `retrain_target`
+  // Only in MBTRAIN the LTSM connects the sideband and the test engines to this
+  // module
   val in_mbtrain = IO(Input(Bool()))
   val start = IO(Input(Bool()))
-  // Whether the LTSM still goes on with training. It may give up for a
-  // reason the module cannot see, after which the checker stops.
+
+  // Low once the LTSM has given up the training, for a reason that this module
+  // can't see. The checker stops then.
   val ltsm_live = IO(Input(Bool()))
+
+  // PHYRETRAIN sends the training back to `retrain_target`
   val goto_valid = IO(Input(Bool()))
   val retrain_target = IO(Input(UInt(2.W)))
 
-  // MBINIT results, the widths in MainbandWidth, and the registers the LTSM
-  // keeps
+  // Results of MBINIT, the widths from MainbandWidth, and registers of the LTSM
   val max_rate = IO(Input(UInt(4.W)))
   val by8 = IO(Input(Bool()))
   val local_lanes = IO(Input(UInt(3.W)))
@@ -45,10 +45,11 @@ class MBTrainView extends RawModule {
   val sw_degrade = IO(Input(UInt(3.W)))
   val phy_in_retrain = IO(Input(Bool()))
   val pll_lock = IO(Input(Bool()))
+
   // Initialization control 010b, which software may write at any time
   val pause = IO(Input(Bool()))
 
-  // One packet per cycle from the link node, sent to both lanes
+  // One packet per cycle from the link node, for both lanes
   val rx_valid = IO(Input(Bool()))
   val rx_data = IO(Input(UInt(128.W)))
   val req_rx_ready = IO(Output(Bool()))
@@ -63,7 +64,8 @@ class MBTrainView extends RawModule {
   val state = IO(Output(UInt(4.W)))
   val done = IO(Output(Bool()))
   val error = IO(Output(Bool()))
-  // A Retimer stall, which restarts the LTSM's state timer
+
+  // Stall from a Retimer, which restarts the LTSM's state timer
   val stall_rcvd = IO(Output(Bool()))
   val step = IO(Output(Bool()))
   val freq_valid = IO(Output(Bool()))
@@ -73,16 +75,22 @@ class MBTrainView extends RawModule {
   val clear_retrain = IO(Output(Bool()))
   val paused = IO(Output(Bool()))
   val pause_resume = IO(Output(Bool()))
+  val rx_clk_cal_start = IO(Output(Bool()))
   val clear_busy = IO(Output(Bool()))
   val tx_width_changed = IO(Output(Bool()))
   val new_local_lanes = IO(Output(UInt(3.W)))
+  val new_lanes_asked = IO(Output(Bool()))
   val rx_width_changed = IO(Output(Bool()))
+  val rx_follows_tx = IO(Output(Bool()))
   val new_remote_lanes = IO(Output(UInt(3.W)))
   val lane_ctrl = IO(new MainbandLaneCtrlIO(afe))
   val fwclk = IO(Output(Bool()))
   val trk = IO(Output(Bool()))
 
-  // The Data to Clock tests, each a module with its own target
+  // Last word that the PHY took has a running clock and Track
+  val clock_runs = IO(Input(Bool()))
+
+  // Data to Clock tests, each with its own target
   val tx_pt_req = IO(new TxInitPtTestRequesterInterfaceIO(afe))
   val tx_ew_req = IO(new TxInitEyeWidthSweepRequesterInterfaceIO(afe))
   val rx_pt_req = IO(new RxInitPtTestRequesterInterfaceIO(afe))
@@ -94,7 +102,7 @@ class MBTrainView extends RawModule {
   val training = IO(new MbTrainBridgeIO(afe))
 
   withClockAndReset(clk, rst.asAsyncReset) {
-    val dut = Module(new MBTrainSM(afe, SidebandParams()))
+    val dut = Module(new MBTrainSM(afe, sb))
 
     dut.io.fsmCtrl.start := start
     dut.io.pauseAfterValVrefStart := pause
@@ -141,14 +149,18 @@ class MBTrainView extends RawModule {
     clear_retrain := dut.io.clearPhyInRetrainFlag
     paused := dut.io.pausedAtValVrefStart
     pause_resume := dut.io.pauseSidebandResume
+    rx_clk_cal_start := dut.io.rxClkCalStart
     clear_busy := dut.io.clearRuntimeLinkCtrlBusyBit
     tx_width_changed := dut.io.txWidthChanged
     new_local_lanes := dut.io.newLocalFunctionalLanes
+    new_lanes_asked := dut.io.newLanesAreAsked
     rx_width_changed := dut.io.rxWidthChanged
+    rx_follows_tx := dut.io.rxFollowsTx
     new_remote_lanes := dut.io.newRemoteFunctionalLanes
     lane_ctrl := dut.io.mbLaneCtrlIo
     fwclk := dut.io.rxClkCalSendFwClkPattern
     trk := dut.io.rxClkCalSendTrkPattern
+    dut.io.clockAndTrackRun := clock_runs
 
     tx_pt_req <> dut.io.txPtTestReqIntfIo
     tx_ew_req <> dut.io.txEyeSweepReqIntfIo

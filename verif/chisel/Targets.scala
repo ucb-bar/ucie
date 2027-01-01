@@ -1,20 +1,44 @@
-/*
-  Every verification target by name. Names must match verif/targets.txt,
-  which Mill reads to make one target module per entry.
- */
-
 package edu.berkeley.cs.uciedigital.verif
 
+import chisel3.{RawModule, RequireAsyncReset}
+import chisel3.util.log2Ceil
+import edu.berkeley.cs.uciedigital.config.{
+  FdiParams,
+  LogicalPhyTopParams,
+  SidebandParams,
+  UcieSettings,
+  UcieTiming
+}
+import edu.berkeley.cs.uciedigital.d2dadapter.D2DSidebandModuleIO
 import edu.berkeley.cs.uciedigital.logphy.{
-  AfeParams,
   MainbandClockWaveform,
   MainbandRxDescrambler
 }
 import edu.berkeley.cs.uciedigital.phy.{RxLaneDigitalCtlIO, TxLaneDigitalCtlIO}
-import edu.berkeley.cs.uciedigital.rdi.RdiParams
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
+import edu.berkeley.cs.uciedigital.regs.{
+  DvsecOffsets,
+  PhyOffsets,
+  PhyVendorOffsets,
+  UcieDeviceType,
+  UciePackageType,
+  UcieRegParams
+}
+import edu.berkeley.cs.uciedigital.tilelink.{UcieController, UcieTLParams}
+import org.chipsalliance.cde.config.Parameters
+import org.chipsalliance.diplomacy.lazymodule.LazyModule
 
-object Targets {
+/** All verification targets by name. The names must match `verif/targets.txt`,
+  * from which Mill makes one target module per entry.
+  */
+class Targets(settings: UcieSettings) {
+  import settings.{
+    afeParams => afe,
+    fdiParams => fdi,
+    rdiParams => rdi,
+    sidebandParams => sb,
+    resetValues
+  }
+
   val all: Map[String, Target] = Map(
     "mainband_tx_controller" -> mainbandTxController,
     "mainband_rx_controller" -> mainbandRxController(asyncHistoryClear = false),
@@ -25,38 +49,90 @@ object Targets {
     "mainband_tx_domain" -> mainbandTxDomain(separate = false),
     "mainband_tx_domain_sep" -> mainbandTxDomain(separate = true),
     "mainband_tx_domain_training" -> mainbandTxDomain(separate = false),
+    "mainband_tx_domain_trdy" -> mainbandTxDomain(separate = true),
+    "mainband_tx_domain_training_sep" -> mainbandTxDomain(separate = true),
     "mainband_rx_domain" -> mainbandRxDomain(separate = false),
     "mainband_rx_domain_sep" -> mainbandRxDomain(separate = true),
+    "mainband_rx_training" -> mainbandRxDomain(separate = false),
+    "mainband_rx_training_sep" -> mainbandRxDomain(separate = true),
     "mainband_rx_descrambler" -> mainbandRxDescrambler,
     "pattern_writer" -> patternWriter,
     "pattern_reader" -> patternReader,
-    "pattern_reader_cross" -> patternReaderCross,
+    "pattern_reader_cross" -> patternReaderCross(8),
+    "pattern_reader_cross_sr32" -> patternReaderCross(32),
     "pattern_writer_cross" -> patternWriterCross,
+    "mainband_rx_gate" -> mainbandRxGate(inAdapter = false),
     "scrambler_reset_crossing" -> scramblerResetCrossing,
     "lfsr" -> lfsr,
-    "sb_init" -> sbInit,
+    "sb_init" -> sbInit(oneMs = 5),
+    "sb_init_chip" -> sbInit(oneMs = sb.sbInitPhaseCycles),
     "train_error" -> trainError,
     "phy_retrain_handshake" -> phyRetrainHandshake,
     "runtime_recal" -> runtimeRecal,
     "runtime_recal_requester" -> runtimeRecalRequester,
-    "link_training_sm" -> linkTrainingSm,
+    "link_training_sm" -> linkTrainingSm(retryW = 2),
+    "link_training_sm_chip" -> linkTrainingSm(retryW =
+      LogicalPhyTopParams.retryW
+    ),
     "trainer" -> trainer,
     "mbtrain" -> mbTrain,
     "d2c_start" -> d2cStart,
     "mbinit" -> mbInit,
     "tx_d2c_responder" -> txD2CResponder,
     "rdi_fdi_handshakes" -> rdiFdiHandshakes,
+    "rdi_controller" -> rdiController,
+    "sideband_interface_node" -> sidebandInterfaceNode,
+    "sideband_link_deserializer" -> sidebandLinkDeserializer,
+    "sideband_link_deserializer_packet" -> sidebandLinkDeserializer,
+    "sideband_link_deserializer_packet_slow" -> sidebandLinkDeserializer,
+    "sideband_link_serializer" -> sidebandLinkSerializer,
+    "sideband_link_serializer_time" -> sidebandLinkSerializer,
+    "sideband_link_node" ->
+      partOf(logPhySidebandChannel(credits = 4), "SidebandLinkNode"),
+    "sideband_message_exchanger" -> sidebandMessageExchanger,
+    "logphy_sideband_channel" -> logPhySidebandChannel(credits = 4),
+    "logphy_sideband_channel_full_credits" ->
+      logPhySidebandChannel(credits = sb.maxCrd),
+    "logphy_sideband_channel_reserved" -> logPhySidebandChannel(credits = 4),
+    "logphy_sideband_channel_phy_turns" ->
+      logPhySidebandChannel(credits = sb.maxCrd),
+    "sideband_switch_phy" ->
+      partOf(logPhySidebandChannel(credits = 4), "SidebandSwitch"),
+    "sideband_switch_adapter" ->
+      partOf(d2dAdapter(separate = false), "SidebandSwitch"),
+    "sideband_switch_protocol" ->
+      partOf(protocolLayer(separate = false), "SidebandSwitch"),
+    "skid_buffer" -> skidBuffer,
+    "adapter_timers" -> adapterTimers,
+
+    // Only for the counters of the Adapter
+    "timer_limits" -> d2dAdapter(separate = false),
     "mainband_resets" -> mainbandResets,
     "d2c_engines" -> d2cEngines,
     "phy_signal_translation" -> phySignalTranslation,
-    "logical_phy" -> logicalPhy
+    "ucie_rx_queue" -> ucieRxQueue,
+    "logical_phy" -> logicalPhy,
+    "rdi_reset_values" -> logicalPhy,
+    "protocol_layer" -> protocolLayer(separate = false),
+    "protocol_layer_sep" -> protocolLayer(separate = true),
+    "adapter_rx_gate" -> mainbandRxGate(inAdapter = true),
+    "d2d_adapter" -> d2dAdapter(separate = false),
+    "d2d_adapter_sep" -> d2dAdapter(separate = true),
+    "d2d_adapter_regs" -> d2dAdapterRegs,
+    "phy_timer_regs" -> phyTimerRegs(chip.regs),
+    "phy_timer_regs_chip" -> phyTimerRegs(UcieTLParams().settings.regParams),
+    "register_resets" -> registerResets,
+
+    // Same controller, but with every layer in place
+    "controller_reset" -> registerResets,
+    "link_termination" -> linkTermination
   )
 
-  // The default logphy build. The lane map code is an input, so this one
-  // build covers x16, x8 and x4.
+  // Reason why a target has nothing to check in this build
+  def skipped(name: String): Option[String] = None
+
+  // Lane map code is an input, so this covers x16, x8 and x4
   private def mainbandTxController = {
-    val afe = AfeParams()
-    val rdi = RdiParams(64, 32)
     Target(
       gen = () => new wrappers.MainbandTxView(afe, rdi),
       top = "MainbandTxView",
@@ -70,11 +146,9 @@ object Targets {
     )
   }
 
-  // The single-clock build keeps the framing history in a register. The
-  // divided-clock build clears it asynchronously, so each gets a target.
+  // With one clock the framing history is cleared synchronously, with divided
+  // clocks asynchronously, so each has a target
   private def mainbandRxController(asyncHistoryClear: Boolean) = {
-    val afe = AfeParams()
-    val rdi = RdiParams(64, 32)
     Target(
       gen = () => new wrappers.MainbandRxView(afe, rdi, asyncHistoryClear),
       top = "MainbandRxView",
@@ -89,36 +163,46 @@ object Targets {
     )
   }
 
-  // The TX domain as the chip builds it (separate) and as the tests do
+  // `separate` is the chip's build with divided clocks
   private def mainbandTxDomain(separate: Boolean) = {
-    val afe = AfeParams()
-    val rdi = RdiParams(64, 32)
     Target(
-      gen = () => new wrappers.MainbandTxDomainView(afe, rdi, separate),
+      gen = () =>
+        new wrappers.MainbandTxDomainView(
+          afe,
+          rdi,
+          separate,
+          resetValues.txWordsInPhy
+        ),
       top = "MainbandTxDomainView",
       clocks = Seq("clk"),
       resets = Seq("rst"),
       params = Seq(
         "N_LANES" -> afe.mbLanes,
         "SER_RATIO" -> afe.mbSerializerRatio,
+        "TX_WORDS_IN_PHY" -> resetValues.txWordsInPhy,
         "N_BYTES" -> rdi.nBytes,
         "POSTAMBLE_WORDS_W" -> MainbandClockWaveform.postambleWordsWidth
       )
     )
   }
 
-  // The RX domain as the chip builds it (separate) and as the tests do
+  // `separate` is the chip's build with divided clocks
   private def mainbandRxDomain(separate: Boolean) = {
-    val afe = AfeParams()
-    val rdi = RdiParams(64, 32)
     Target(
-      gen = () => new wrappers.MainbandRxDomainView(afe, rdi, separate),
+      gen = () =>
+        new wrappers.MainbandRxDomainView(
+          afe,
+          rdi,
+          separate,
+          resetValues.rxWordsInPhy
+        ),
       top = "MainbandRxDomainView",
       clocks = Seq("clk"),
       resets = Seq("rst"),
       params = Seq(
         "N_LANES" -> afe.mbLanes,
         "SER_RATIO" -> afe.mbSerializerRatio,
+        "RX_WORDS_IN_PHY" -> resetValues.rxWordsInPhy,
         "N_BYTES" -> rdi.nBytes,
         "SEPARATE" -> (if (separate) 1 else 0)
       )
@@ -126,7 +210,6 @@ object Targets {
   }
 
   private def mainbandClockWaveform = {
-    val afe = AfeParams()
     Target(
       gen = () => new wrappers.MainbandClockWaveformView(afe),
       top = "MainbandClockWaveformView",
@@ -141,7 +224,6 @@ object Targets {
   }
 
   private def patternWriter = {
-    val afe = AfeParams()
     Target(
       gen = () => new wrappers.PatternWriterView(afe),
       top = "PatternWriterView",
@@ -155,7 +237,6 @@ object Targets {
   }
 
   private def patternReader = {
-    val afe = AfeParams()
     Target(
       gen = () => new wrappers.PatternReaderView(afe),
       top = "PatternReaderView",
@@ -168,10 +249,11 @@ object Targets {
     )
   }
 
-  // A short park timeout keeps the parked case within proof depth. The
-  // timeout is the only place the host uses the ratio.
-  private def patternReaderCross = {
-    val afe = AfeParams(mbSerializerRatio = 8)
+  // Host uses the ratio only for the park timeout. A short one keeps a
+  // parked clock within proof depth, and serRatio 32 has the longest one, which
+  // the spec's spacing has to cover.
+  private def patternReaderCross(ratio: Int) = {
+    val afe = settings.afeParams.copy(mbSerializerRatio = ratio)
     Target(
       gen = () => new wrappers.PatternReaderCrossView(afe),
       top = "PatternReaderCrossView",
@@ -184,10 +266,19 @@ object Targets {
     )
   }
 
-  private def patternWriterCross = {
-    val afe = AfeParams()
+  private def mainbandRxGate(inAdapter: Boolean) = {
     Target(
-      gen = () => new wrappers.PatternWriterCrossView,
+      gen = () => new wrappers.MainbandRxGateView(afe, inAdapter),
+      top = "MainbandRxGateView",
+      clocks = Seq("clk", "rx_clk"),
+      resets = Seq("rst"),
+      params = Seq("SER_RATIO" -> afe.mbSerializerRatio)
+    )
+  }
+
+  private def patternWriterCross = {
+    Target(
+      gen = () => new wrappers.PatternWriterCrossView(afe),
       top = "PatternWriterCrossView",
       clocks = Seq("clk", "tx_clk"),
       resets = Seq("rst"),
@@ -200,10 +291,13 @@ object Targets {
 
   // The descrambler alone, with free inputs
   private def mainbandRxDescrambler = {
-    val afe = AfeParams()
     val groupUi = edu.berkeley.cs.uciedigital.logphy.ValidFraming.GroupUI
     Target(
-      gen = () => new MainbandRxDescrambler(afe),
+      // Receive path gives it an asynchronous reset
+      gen = () =>
+        new MainbandRxDescrambler(afe) with RequireAsyncReset {
+          override def desiredName = "MainbandRxDescrambler"
+        },
       top = "MainbandRxDescrambler",
       clocks = Seq("clock"),
       resets = Seq("reset"),
@@ -216,7 +310,6 @@ object Targets {
   }
 
   private def lfsr = {
-    val afe = AfeParams()
     val groupUi = edu.berkeley.cs.uciedigital.logphy.ValidFraming.GroupUI
     Target(
       gen = () => new wrappers.LfsrView(afe),
@@ -237,15 +330,15 @@ object Targets {
     top = "ScramblerResetCrossingView",
     clocks = Seq("clk", "tx_clk"),
     resets = Seq("rst"),
-    params = Seq()
+    params = Seq("SER_RATIO" -> afe.mbSerializerRatio)
   )
 
-  // A 3 cycle millisecond keeps whole on and off periods within proof depth,
-  // and is not a power of two, so the wrap is checked too.
-  private def sbInit = {
-    val oneMs = 3
+  // With 5 cycles for a millisecond, whole on and off periods are within proof
+  // depth. It is no power of two, so the wrap is checked too. The chip's value
+  // is proven from a start close to its end.
+  private def sbInit(oneMs: Int) = {
     Target(
-      gen = () => new wrappers.SBInitView(oneMs),
+      gen = () => new wrappers.SBInitView(sb, oneMs),
       top = "SBInitView",
       clocks = Seq("clk"),
       resets = Seq("rst"),
@@ -254,7 +347,7 @@ object Targets {
   }
 
   private def trainError = Target(
-    gen = () => new wrappers.TrainErrorView,
+    gen = () => new wrappers.TrainErrorView(sb),
     top = "TrainErrorView",
     clocks = Seq("clk"),
     resets = Seq("rst"),
@@ -262,7 +355,7 @@ object Targets {
   )
 
   private def phyRetrainHandshake = Target(
-    gen = () => new wrappers.PhyRetrainView,
+    gen = () => new wrappers.PhyRetrainView(sb),
     top = "PhyRetrainView",
     clocks = Seq("clk"),
     resets = Seq("rst"),
@@ -270,17 +363,29 @@ object Targets {
   )
 
   private def mbTrain = Target(
-    gen = () => new wrappers.MBTrainView,
+    gen = () => new wrappers.MBTrainView(settings),
     top = "MBTrainView",
     clocks = Seq("clk"),
     resets = Seq("por"),
     params = Seq()
   )
 
-  // The tile control widths come from the PHY, whatever is not gated as one
-  // word per lane
+  private def ucieRxQueue = {
+    Target(
+      gen = () => new wrappers.UcieRxQueueView,
+      top = "UcieRxQueueView",
+      clocks = Seq("clk", "rx_clk", "chip_clk"),
+      resets = Seq("chip_rst"),
+      params = Seq(
+        "WORD_BITS" -> wrappers.UcieRxQueueView.WordBits,
+        "DEPTH" -> wrappers.UcieRxQueueView.depth
+      )
+    )
+  }
+
+  // Widths of the tile controls come from the PHY. What isn't gated is one
+  // word per Lane.
   private def phySignalTranslation = {
-    val afe = AfeParams()
     val tx = new TxLaneDigitalCtlIO
     val rx = new RxLaneDigitalCtlIO
     val enpW = tx.tile.ENP.getWidth
@@ -304,7 +409,7 @@ object Targets {
   }
 
   private def d2cStart = Target(
-    gen = () => new wrappers.D2CStartView,
+    gen = () => new wrappers.D2CStartView(settings),
     top = "D2CStartView",
     clocks = Seq("clk"),
     resets = Seq("rst"),
@@ -312,15 +417,15 @@ object Targets {
   )
 
   private def d2cEngines = Target(
-    gen = () => new wrappers.D2CEnginesView,
+    gen = () => new wrappers.D2CEnginesView(settings),
     top = "D2CEnginesView",
     clocks = Seq("clk"),
     resets = Seq("por"),
-    params = Seq()
+    params = Seq("SER_RATIO" -> afe.mbSerializerRatio)
   )
 
   private def runtimeRecal = Target(
-    gen = () => new wrappers.RuntimeRecalView,
+    gen = () => new wrappers.RuntimeRecalView(sb),
     top = "RuntimeRecalView",
     clocks = Seq("clk"),
     resets = Seq("rst"),
@@ -328,40 +433,32 @@ object Targets {
   )
 
   private def runtimeRecalRequester = Target(
-    gen = () => new wrappers.RuntimeRecalRequesterView,
+    gen = () => new wrappers.RuntimeRecalRequesterView(sb),
     top = "RuntimeRecalRequesterView",
     clocks = Seq("clk"),
     resets = Seq("rst"),
     params = Seq()
   )
 
-  // A 24 cycle state timeout keeps SBINIT's 1 ms at 3 cycles, as in sb_init
-  private def linkTrainingSm = {
+  // With 24 cycles for the state timeout, SBINIT's 1 ms is 3 cycles, as in
+  // sb_init. Three retries are enough to use them all up, and the chip's number
+  // has its own target.
+  private def linkTrainingSm(retryW: Int) = {
     val timeout = 24
-    val sb = SidebandParams(
+    val sb = settings.sidebandParams.copy(
       trainingTimeoutCycles = timeout,
-      resetMinResidencyCycles = 4,
-      paramExchTimeoutCycles = timeout,
-      lsmRequestTimeoutCycles = timeout,
-      remoteRegAccessTimeoutCycles = timeout,
-      stallTimeoutCycles = timeout,
-      rdiHandshakeTimeoutCycles = timeout,
-      clockHandshakeTimeoutCycles = timeout
+      sbInitPhaseCycles = timeout / 8
     )
     Target(
-      gen = () => new wrappers.LinkTrainingSMView(sb, AfeParams(), 2),
+      gen = () => new wrappers.LinkTrainingSMView(sb, afe, retryW),
       top = "LinkTrainingSMView",
       clocks = Seq("clk"),
       resets = Seq("rst"),
-      params = Seq(
-        "STATE_TIMEOUT" -> sb.trainingTimeoutCycles,
-        "RESET_RESIDENCY" -> sb.resetMinResidencyCycles
-      )
+      params = Seq("STATE_TIMEOUT" -> sb.trainingTimeoutCycles)
     )
   }
 
   private def trainer = {
-    val afe = AfeParams()
     Target(
       gen = () => new wrappers.TrainerView(afe),
       top = "TrainerView",
@@ -372,10 +469,36 @@ object Targets {
   }
 
   private def mainbandRxAligner = {
-    val afe = AfeParams()
     Target(
       gen = () => new wrappers.MainbandRxAlignerView(afe),
       top = "MainbandRxAlignerView",
+      clocks = Seq("clk"),
+      resets = Seq("rst"),
+      params = Seq(
+        "N_LANES" -> afe.mbLanes,
+        "SER_RATIO" -> afe.mbSerializerRatio,
+        "N_BYTES" -> rdi.nBytes
+      )
+    )
+  }
+
+  // One target for all of MBINIT, as both halves share the sub-state, leave
+  // each one together and meet in the resolution of PARAM
+  private def mbInit = {
+    Target(
+      gen = () => new wrappers.MBInitView(afe, sb),
+      top = "MBInitView",
+      clocks = Seq("clk"),
+      resets = Seq("por"),
+      params = Seq("N_LANES" -> afe.mbLanes)
+    )
+  }
+
+  // Half with the results, which MBINIT and MBTRAIN share
+  private def txD2CResponder = {
+    Target(
+      gen = () => new wrappers.TxD2CResponderView(afe, sb),
+      top = "TxD2CResponderView",
       clocks = Seq("clk"),
       resets = Seq("rst"),
       params = Seq(
@@ -385,47 +508,209 @@ object Targets {
     )
   }
 
-  // One target for all of MBINIT. Both halves share the substate register,
-  // leave each substate together and meet in the PARAM resolution.
-  private def mbInit = {
-    val afe = AfeParams()
+  // Timeout is an input, as software sets it
+  private def rdiFdiHandshakes = Target(
+    gen = () => new wrappers.RdiFdiHandshakesView,
+    top = "RdiFdiHandshakesView",
+    clocks = Seq("clk"),
+    resets = Seq("rst"),
+    params = Seq()
+  )
+
+  // Chip's controller, with the settings of this build
+  private def chip = settings.topParams
+
+  // Chip selects the reset of the registers, so this is the chip's
+  // controller
+  private def registerResets = {
+    val chip = UcieTLParams(includeDefaultModels = false)
+    val top = chip.settings.withLanes(chip.numLanes).topParams
+
+    // Registers hang on the controller's own bus node, as in the chip
+    val regs =
+      top.regs.copy(includeRegNode = false, includeInterruptNode = false)
     Target(
-      gen = () => new wrappers.MBInitView(afe, SidebandParams()),
-      top = "MBInitView",
+      gen = () =>
+        LazyModule(
+          new wrappers.ChipControllerView(chip, top.copy(regs = regs))(
+            Parameters.empty
+          )
+        ).module,
+      top = "ChipControllerView",
+      clocks = Seq("clk"),
+      resets = Seq("rst"),
+      params = Seq(
+        "CONTROLS_BASE" -> UcieController.ctrlBase,
+        "CONTROLLER_RST" -> (UcieController.ctrlBase + 24)
+      )
+    )
+  }
+
+  // Some registers reset to what the build says about its PHY
+  private def phyTimerRegs(regs: UcieRegParams) = {
+    val part = regs.phyCapability
+    val termAtRate = UcieRegParams.rxTermAtRateBits(part).toInt
+    Target(
+      gen = () => new wrappers.PhyTimerRegsView(regs),
+      top = "PhyTimerRegsView",
       clocks = Seq("clk"),
       resets = Seq("por"),
-      params = Seq("N_LANES" -> afe.mbLanes)
+      params = Seq(
+        "RX_TERM_START" -> termAtRate,
+        "REMOTE_RX_TERM_START" -> termAtRate,
+        "PART_TERMINATED_START" -> (if (part.terminatedLink) 1 else 0),
+        "PART_RX_CLOCK_MODE_START" -> part.rxClockModeSupport,
+        "VENDOR_ID_START" -> regs.vendorId,
+        "TX_WORDS_START" -> regs.txWordsInPhy,
+        "RX_WORDS_START" -> regs.rxWordsInPhy
+      )
     )
   }
 
-  // The results half of the Transmitter-initiated point test, which MBINIT
-  // and MBTRAIN share
-  private def txD2CResponder = {
-    val afe = AfeParams()
+  // Some rates are terminated in an uneven pattern, so reading the table in the
+  // wrong order or at the wrong rate shows
+  private def linkTermination = {
+    val regs = chip.regs.copy(phyCapability =
+      chip.regs.phyCapability.copy(
+        terminatedAtRate = Map(12 -> true, 48 -> true, 64 -> true)
+      )
+    )
     Target(
-      gen = () => new wrappers.TxD2CResponderView(afe, SidebandParams()),
-      top = "TxD2CResponderView",
+      gen = () =>
+        new wrappers.LinkTerminationView(
+          regs,
+          chip.logPhy.afe,
+          chip.logPhy.retryW
+        ),
+      top = "LinkTerminationView",
+      clocks = Seq("clk"),
+      resets = Seq("por"),
+      params = Seq()
+    )
+  }
+
+  private def rdiController = Target(
+    gen = () => new wrappers.RdiControllerView(sb),
+    top = "RdiControllerView",
+    clocks = Seq("clk"),
+    resets = Seq("por"),
+    params = Seq(
+      "PM_NAK_FLOOR" -> sb.pmNakFloorCycles,
+      "PM_DEADLINE" -> UcieTiming.pmResponseDeadlineCycles,
+      "PM_RETRY_FLOOR" -> sb.pmRetryFloorCycles
+    )
+  )
+
+  // Cycles for which the remote stays in RESET, the least that the receiver
+  // accepts, so that a proof reaches the end
+  private final val remoteReset = 1024
+
+  private def sidebandLinkDeserializer = {
+    Target(
+      gen = () => new wrappers.SidebandLinkDeserializerView(remoteReset),
+      top = "SidebandLinkDeserializerView",
+      clocks = Seq("clk", "rx_clk"),
+      resets = Seq("rst"),
+      params = Seq("REMOTE_RESET" -> remoteReset)
+    )
+  }
+
+  private def skidBuffer = {
+    Target(
+      gen = () => new wrappers.SkidBufferView(sb.sbNodeMsgWidth),
+      top = "SkidBufferView",
       clocks = Seq("clk"),
       resets = Seq("rst"),
-      params = Seq("N_LANES" -> afe.mbLanes)
+      params = Seq("DATA_W" -> sb.sbNodeMsgWidth)
     )
   }
 
-  // A short timeout, so the timeout path is reachable. Its length is a
-  // parameter and the rules do not depend on it.
-  private def rdiFdiHandshakes = {
-    val timeout = 4
+  private def sidebandLinkSerializer = {
     Target(
-      gen = () => new wrappers.RdiFdiHandshakesView(timeout),
-      top = "RdiFdiHandshakesView",
+      gen = () => new wrappers.SidebandLinkSerializerView(sb),
+      top = "SidebandLinkSerializerView",
       clocks = Seq("clk"),
       resets = Seq("rst"),
-      params = Seq("HS_TIMEOUT" -> timeout)
+      params = Seq("MSG_W" -> sb.sbNodeMsgWidth)
     )
   }
 
-  // The divided clock build. Its clocks have no fixed ratio to the control
-  // clock, so all three run free.
+  private def sidebandMessageExchanger = {
+    Target(
+      gen = () => new wrappers.SidebandMessageExchangerView(sb),
+      top = "SidebandMessageExchangerView",
+      clocks = Seq("clk"),
+      resets = Seq("rst"),
+      params = Seq("MSG_W" -> sb.sbNodeMsgWidth)
+    )
+  }
+
+  // With few credits the queues are short enough for a proof to fill them. The
+  // chip's number is for rules that depend on it. The completion queue always
+  // has the least depth that the link node accepts.
+  private def logPhySidebandChannel(credits: Int) = {
+    val nc = 32
+    val depths = settings.queueDepths.copy(
+      messageRequestOrResponse = credits,
+      regAccessRequest = credits,
+      other = credits
+    )
+    Target(
+      gen = () =>
+        new wrappers.LogPhySidebandChannelView(
+          sb,
+          nc,
+          credits,
+          remoteReset,
+          depths
+        ),
+      top = "LogPhySidebandChannelView",
+      clocks = Seq("clk"),
+      resets = Seq("rst"),
+      params = Seq(
+        "MSG_W" -> sb.sbNodeMsgWidth,
+        "NC_W" -> nc,
+        "CREDITS" -> credits,
+        "REMOTE_RESET" -> remoteReset,
+        "CPL_DEPTH" -> depths.regAccessCompletion
+      )
+    )
+  }
+
+  // Module as its layer builds it, with unused ports tied. Its clock and
+  // reset keep their own names.
+  private def partOf(layer: Target, top: String) = layer.copy(
+    top = top,
+    clocks = Seq("clock"),
+    resets = Seq("reset"),
+    params = Seq()
+  )
+
+  // Four credits, so that a proof can fill the queues. The completion queue
+  // keeps the 32 entries that it needs to always accept a completion.
+  private def sidebandInterfaceNode = {
+    val nc = 32
+    val credits = 4
+    Target(
+      gen = () =>
+        new wrappers.SidebandInterfaceNodeView(
+          nc,
+          credits,
+          settings.queueDepths.copy(
+            messageRequestOrResponse = credits,
+            regAccessRequest = credits,
+            other = credits
+          )
+        ),
+      top = "SidebandInterfaceNodeView",
+      clocks = Seq("clk"),
+      resets = Seq("rst"),
+      params = Seq("NC" -> nc, "CREDITS" -> credits)
+    )
+  }
+
+  // Divided clocks have no fixed ratio to the control clock, so all three
+  // run free
   private def mainbandResets = Target(
     gen = () => new wrappers.MainbandResetsView,
     top = "MainbandResetsView",
@@ -434,15 +719,186 @@ object Targets {
     params = Seq()
   )
 
-  // LogicalPhy as the chip builds it, with the blocks it joins left out
+  // Blocks that LogicalPhy connects are left out
   private def logicalPhy = {
-    val afe = AfeParams()
     Target(
-      gen = () => new wrappers.LogicalPhyView(afe),
+      gen = () =>
+        new wrappers.LogicalPhyView(
+          afe,
+          rdi,
+          sb,
+          LogicalPhyTopParams.retryW,
+          settings.queueDepths
+        ),
       top = "LogicalPhyView",
       clocks = Seq("clk"),
       resets = Seq("rst"),
-      params = Seq("N_LANES" -> afe.mbLanes)
+      params = Seq(
+        "N_BYTES" -> rdi.nBytes,
+        "NC" -> rdi.ncWidth,
+        "N_LANES" -> afe.mbLanes,
+        "SER_RATIO" -> afe.mbSerializerRatio
+      )
+    )
+  }
+
+  // One clock, as the spec has for FDI and RDI, or the chip's three
+  private def dividedClocks(separate: Boolean) =
+    if (separate) Seq("clk", "tx_clk", "rx_clk") else Seq("clk")
+
+  private def protocolLayer(separate: Boolean) = {
+    Target(
+      gen = () =>
+        new wrappers.ProtocolLayerView(
+          fdi,
+          sb,
+          settings.queueDepths,
+          separate
+        ),
+      top = "ProtocolLayerView",
+      clocks = dividedClocks(separate),
+      resets = Seq("rst"),
+      params = Seq(
+        "N_BYTES" -> fdi.nBytes,
+        "NC" -> fdi.ncWidth,
+        "CREDITS" -> sb.maxCrd,
+        "SEPARATE" -> (if (separate) 1 else 0)
+      )
+    )
+  }
+
+  // Shorter times, so that a proof reaches their ends, in the same order as on
+  // the chip. A millisecond is 16 cycles.
+  private final val adapterMs = 16
+
+  // Value of the register for the Adapter's timeout
+  private final val adapterTimeout = 8 * adapterMs
+  private def adapterSideband =
+    settings.sidebandParams.copy(
+      linkErrorMinResidencyCycles = 16 * adapterMs,
+      pmNakFloorCycles = 16,
+      pmRetryFloorCycles = 32
+    )
+
+  private def adapterParams(
+      fdi: FdiParams,
+      sb: SidebandParams,
+      separate: Boolean
+  ) = Seq(
+    "N_BYTES" -> fdi.nBytes,
+    "NC" -> fdi.ncWidth,
+    "N_LANES" -> afe.mbLanes,
+    "SER_RATIO" -> afe.mbSerializerRatio,
+    "RX_QUIET_CLOCKS" -> UcieTiming.parkedAfterCycles(afe.mbSerializerRatio),
+    "CREDITS" -> sb.maxCrd,
+    "ADAPTER_TIMEOUT" -> adapterTimeout,
+    "LINK_ERROR_MIN" -> sb.linkErrorMinResidencyCycles,
+    "PM_NAK_FLOOR" -> sb.pmNakFloorCycles,
+    "PM_DEADLINE" -> 32,
+    "PM_RETRY_FLOOR" -> sb.pmRetryFloorCycles,
+    "PIN_DELAY" -> D2DSidebandModuleIO.pinDelay,
+    "SEPARATE" -> (if (separate) 1 else 0)
+  )
+
+  // Same times as long as on the chip
+  private def adapterTimers = {
+    Target(
+      gen = () => new wrappers.AdapterTimersView(sb),
+      top = "AdapterTimersView",
+      clocks = Seq("clk"),
+      resets = Seq("rst"),
+      params = Seq("CLOCKS_PER_US" -> UcieTiming.cyclesFor(0.000001))
+    )
+  }
+
+  private def d2dAdapter(separate: Boolean) = {
+    val sb = adapterSideband
+    Target(
+      gen = () =>
+        new wrappers.D2DAdapterView(
+          fdi,
+          rdi,
+          sb,
+          settings.queueDepths,
+          afe.mbSerializerRatio,
+          separate
+        ),
+      top = "D2DAdapterView",
+      clocks = dividedClocks(separate),
+      resets = Seq("rst"),
+      params = adapterParams(fdi, sb, separate)
+    )
+  }
+
+  // Register map and the clocks of the chip
+  private def d2dAdapterRegs = {
+    val top = chip.copy(regs =
+      chip.regs.copy(
+        includeInterruptNode = false,
+        adapterTimeoutCycles = adapterTimeout
+      )
+    )
+    val sb = adapterSideband
+    val regMap = top.regs.allocation
+    val mailboxBase =
+      regMap.dvsecBase + DvsecOffsets.mailboxBase(regMap.numLocators)
+
+    // PHY Capability of this build, by the bit positions of the spec
+    val pc = top.regs.phyCapability
+    val isStandard = top.regs.packageType == UciePackageType.Standard
+    val phyCapability = Seq(
+      pc.terminatedLink -> 3,
+      pc.txEqSupport -> 4,
+      isStandard -> 15,
+      pc.tcmSupport -> 16,
+      pc.tarrSupport -> 17
+    ).collect { case (true, bit) => 1 << bit }.sum +
+      (pc.txVswingCode << 5) + (pc.rxClockModeSupport << 11) +
+      (pc.rxClockPhaseSupport << 13)
+
+    // Link Capability in the same way, without options
+    val linkWidth = top.regs.maxLinkWidth
+    val linkCapability = Seq(
+      top.regs.rawFormatCapable -> 0,
+      !isStandard -> 10,
+      (!isStandard && linkWidth == 32) -> 20,
+      (isStandard && linkWidth == 8) -> 22
+    ).collect { case (true, bit) => 1 << bit }.sum +
+      (UcieRegParams.widthEncoding(linkWidth) << 1) +
+      (UcieRegParams.speedEncoding(top.regs.maxLinkSpeedGTs) << 4)
+    Target(
+      gen = () =>
+        LazyModule(
+          new wrappers.D2DAdapterRegsView(top, sb, separateClocks = true)(
+            Parameters.empty
+          )
+        ).module,
+      top = "D2DAdapterRegsView",
+      clocks = dividedClocks(true),
+      resets = Seq("rst"),
+      params = adapterParams(top.adapter.fdi, sb, separate = true) ++ Seq(
+        "LINK_TEST_BASE" ->
+          (regMap.d2dPhyBase + PhyOffsets.RuntimeLinkTestControl).toInt,
+        "LINK_CAPABILITY" -> linkCapability,
+        "LINK_CAPABILITY_BASE" ->
+          (regMap.dvsecBase + DvsecOffsets.LinkCapability).toInt,
+        "HIGHEST_SPEED" ->
+          UcieRegParams.speedEncoding(UcieRegParams.HighestSpeedGTs),
+        "PHY_CAPABILITY" -> phyCapability,
+        "PHY_CAPABILITY_BASE" ->
+          (regMap.d2dPhyBase + PhyOffsets.PhyCapability).toInt,
+        "PART_CAPABILITY_BASE" ->
+          (regMap.phyVendorBase.get + PhyVendorOffsets.PartCapability).toInt,
+        "VENDOR_ID_BASE" ->
+          (regMap.phyVendorBase.get + PhyVendorOffsets.VendorId).toInt,
+        "VENDOR_ID" -> top.regs.vendorId,
+        "D2D_PHY_BASE" -> regMap.d2dPhyBase.toInt,
+        "PHY_VENDOR_BASE" -> regMap.phyVendorBase.get.toInt,
+        "ADAPTER_VENDOR_BASE" -> regMap.d2dVendorBase.get.toInt,
+        "MAILBOX_BASE" -> mailboxBase.toInt,
+        "MAILBOX_IS_LAST" ->
+          (if (top.regs.deviceType == UcieDeviceType.RP) 0 else 1)
+      )
     )
   }
 }

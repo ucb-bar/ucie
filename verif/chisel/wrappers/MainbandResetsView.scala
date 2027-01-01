@@ -1,14 +1,12 @@
-/*
-  The mainband domain resets in the divided clock build, with the chip reset
-  and both divided clocks left free. rst only starts the proof, and chip_rst
-  lets the chip reset rise again at any time.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
 import edu.berkeley.cs.uciedigital.common.MainbandResets
 
+/** Mainband domain resets with divided clocks. The chip reset and both divided
+  * clocks are free. `rst` only starts the proof, and with `chip_rst` the chip
+  * reset can rise again at any time.
+  */
 class MainbandResetsView extends RawModule {
   override def desiredName = "MainbandResetsView"
 

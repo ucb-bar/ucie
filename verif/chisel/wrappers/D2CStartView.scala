@@ -1,20 +1,17 @@
-/*
-  The four Data to Clock requesters, with their params driven from patternType
-  the way MBTrainSM drives them. Each requester's whole IO is a port, so the
-  sideband and the pattern writer or reader stay free.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
+import edu.berkeley.cs.uciedigital.config.UcieSettings
 import edu.berkeley.cs.uciedigital.logphy._
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
 
-class D2CStartView extends RawModule {
+/** The four Data to Clock requesters, with their parameters driven from
+  * `patternType` as in MBTrainSM. The sideband and the pattern writer or reader
+  * stay free.
+  */
+class D2CStartView(settings: UcieSettings) extends RawModule {
   override def desiredName = "D2CStartView"
 
-  val afe = AfeParams()
-  val sb = SidebandParams()
+  import settings.{afeParams => afe, sidebandParams => sb}
 
   val clk = IO(Input(Clock()))
   val rst = IO(Input(Bool()))
@@ -35,7 +32,7 @@ class D2CStartView extends RawModule {
     expose("rxpt", rxptDut.io)
     expose("rxew", rxewDut.io)
 
-    // MBTrainSM's pattern params, which follow its live patternType
+    // MBTrainSM's pattern parameters, which follow its live `patternType`
     for (
       (pt, params) <- Seq(
         txptDut.io.patternType -> txptDut.io.linkTrainingParameters,

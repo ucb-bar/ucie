@@ -1,25 +1,28 @@
-/*
-  Builds one verification target, meaning its RTL, the config package the
-  checkers import and the Tcl the Jasper run sources
- */
-
 package edu.berkeley.cs.uciedigital.verif
 
 import chisel3._
 import circt.stage.ChiselStage
+import edu.berkeley.cs.uciedigital.config.SettingsText
 
-// Resets are active high. `params` is the configuration under test, never
-// a value derived from the RTL.
+/** One verification target. Resets are active high. `params` is the
+  * configuration under test, never a value derived from the RTL.
+  */
 case class Target(
     gen: () => RawModule,
     top: String,
     clocks: Seq[String],
     resets: Seq[String],
-    params: Seq[(String, Int)]
+    params: Seq[(String, Int)],
+
+    // For names that a checker has only in some builds
+    defines: Seq[String] = Nil
 )
 
+/** Builds one verification target with its RTL, the config package that the
+  * checkers import, and the Tcl for the Jasper run.
+  */
 object VerifElab {
-  // The Chisel asserts and covers are white-box, so they stay out
+  // Without the design's own assertions, as no proof may depend on them
   val firtoolOpts = Array(
     "-O=debug",
     "--disable-all-randomization",
@@ -29,11 +32,37 @@ object VerifElab {
   )
 
   def main(args: Array[String]): Unit = {
-    val Array(name, outDir) = args
-    val t = Targets.all.getOrElse(name, sys.error(s"no verif target $name"))
+    val Array(name, outDir, settings) = args
+    if (name == TwoDie.name) TwoDie.write(os.Path(outDir), settings)
+    else writeBlock(name, outDir, settings)
+  }
+
+  private def writeBlock(
+      name: String,
+      outDir: String,
+      settings: String
+  ): Unit = {
+    val targets = new Targets(SettingsText.parse(settings))
+    val t = targets.all
+      .getOrElse(name, sys.error(s"no verif target $name"))
     val out = os.Path(outDir)
     val rtl = out / "rtl"
     os.remove.all(rtl)
+    os.remove(out / "skipped.txt")
+    targets.skipped(name) match {
+      case Some(why) =>
+        println(s"$name is skipped, $why")
+        os.write(out / "skipped.txt", s"$why\n", createFolders = true)
+      case None => build(name, t, out, rtl)
+    }
+  }
+
+  private def build(
+      name: String,
+      t: Target,
+      out: os.Path,
+      rtl: os.Path
+  ): Unit = {
     ChiselStage.emitSystemVerilogFile(
       t.gen(),
       args = Array("--target-dir", rtl.toString),
@@ -56,5 +85,7 @@ object VerifElab {
     header(name, "#") +
       s"set TOP ${t.top}\n" +
       s"set CLOCKS {${t.clocks.mkString(" ")}}\n" +
-      s"set RESETS {${t.resets.mkString(" ")}}\n"
+      s"set RESETS {${t.resets.mkString(" ")}}\n" +
+      (if (t.defines.isEmpty) ""
+       else s"set DEFINES {${t.defines.mkString(" ")}}\n")
 }

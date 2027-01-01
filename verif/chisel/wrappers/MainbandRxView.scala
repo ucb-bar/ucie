@@ -1,15 +1,10 @@
-/*
-  Wraps MainbandRxController for the checker. The RDI ports use the spec's
-  signal names, and the lane and control ports keep their RTL names in snake
-  case.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
-import edu.berkeley.cs.uciedigital.logphy.{AfeParams, MainbandRxController}
-import edu.berkeley.cs.uciedigital.rdi.RdiParams
+import edu.berkeley.cs.uciedigital.config.{AfeParams, RdiParams}
+import edu.berkeley.cs.uciedigital.logphy.MainbandRxController
 
+/** MainbandRxController with its Data, Valid, RDI and control ports free. */
 class MainbandRxView(afe: AfeParams, rdi: RdiParams, asyncHistoryClear: Boolean)
     extends RawModule {
   override def desiredName = "MainbandRxView"
@@ -23,7 +18,7 @@ class MainbandRxView(afe: AfeParams, rdi: RdiParams, asyncHistoryClear: Boolean)
   val pl_valid = IO(Output(Bool()))
   val pl_data = IO(Output(UInt((rdi.nBytes * 8).W)))
 
-  // Lane words are packed with lane 0 in the low bits, SER_RATIO bits each
+  // Lane 0 is in the low bits, with SER_RATIO bits for each Lane
   val lanes_valid = IO(Input(Bool()))
   val lanes_ready = IO(Output(Bool()))
   val lane_data = IO(Input(UInt((nLanes * ser).W)))
@@ -35,7 +30,7 @@ class MainbandRxView(afe: AfeParams, rdi: RdiParams, asyncHistoryClear: Boolean)
   val valid_framing_error = IO(Output(Bool()))
   val framing_error_event = IO(Output(Bool()))
 
-  // The real design resets this block asynchronously
+  // Asynchronous, as in the design
   val dut = withClockAndReset(clk, rst.asAsyncReset) {
     Module(new MainbandRxController(afe, rdi, asyncHistoryClear))
   }
@@ -47,7 +42,8 @@ class MainbandRxView(afe: AfeParams, rdi: RdiParams, asyncHistoryClear: Boolean)
   lanes_ready := dut.io.lanes.ready
   dut.io.lanes.bits.data := lane_data.asTypeOf(dut.io.lanes.bits.data)
   dut.io.lanes.bits.valid := lane_vld
-  // The controller reads only data and valid
+
+  // Controller reads only Data and Valid
   dut.io.lanes.bits.clkP := 0.U
   dut.io.lanes.bits.clkN := 0.U
   dut.io.lanes.bits.trk := 0.U

@@ -1,16 +1,16 @@
-/*
-  Both scrambler LFSR builds, every lane, with each lane's state tapped out.
-  The TX scrambler steps a whole word, the RX descrambler a number of groups.
- */
-
 package edu.berkeley.cs.uciedigital.verif.wrappers
 
 import chisel3._
 import chisel3.util._
 import chisel3.util.experimental.BoringUtils
+import edu.berkeley.cs.uciedigital.config.AfeParams
 import edu.berkeley.cs.uciedigital.logphy._
 import edu.berkeley.cs.uciedigital.utils.GroupSteppedLFSR
 
+/** Both scrambler LFSRs for every Lane, with each Lane's state as an output.
+  * The TX scrambler advances by a whole word, the RX descrambler by a number of
+  * groups.
+  */
 class LfsrView(afe: AfeParams) extends RawModule {
   override def desiredName = "LfsrView"
 
@@ -23,6 +23,7 @@ class LfsrView(afe: AfeParams) extends RawModule {
   val clk = IO(Input(Clock()))
   val rst = IO(Input(Bool()))
   val tx_step = IO(Input(UInt(lanes.W)))
+  val tx_groups = IO(Input(UInt(log2Ceil(groups + 1).W)))
   val tx_reset = IO(Input(UInt(lanes.W)))
   val tx_out = IO(Output(UInt((lanes * ui).W)))
   val tx_state = IO(Output(UInt((lanes * width).W)))
@@ -34,13 +35,14 @@ class LfsrView(afe: AfeParams) extends RawModule {
   withClockAndReset(clk, rst.asAsyncReset) {
     val tx = Module(new UcieLFSR(afe))
     tx.io.increment := tx_step.asBools
+    tx.io.groups := tx_groups
     tx.io.resetLfsr := tx_reset.asBools
     tx_out := tx.io.lfsrOutput.asUInt
     tx_state := VecInit(
-      tx.lfsr.map(l => BoringUtils.tapAndRead(l.io.state))
+      tx.lfsr.map(l => BoringUtils.tapAndRead(l.stateReg))
     ).asUInt
 
-    // Built as MainbandRxDescrambler builds them, one per lane
+    // One for each Lane, as in MainbandRxDescrambler
     val rx = Seq.tabulate(lanes) { lane =>
       Module(
         new GroupSteppedLFSR(

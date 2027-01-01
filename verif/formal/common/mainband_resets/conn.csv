@@ -1,0 +1,5 @@
+# Chip takes the clock of each domain from this block. It is the clock of
+# the PHY, neither gated nor swapped.
+#,Name,Source Instance,Source Signal,Destination Instance,Destination Signal
+CONNECTION,tx_div_clk_passes,,tx_clk,resets,io_out_txDivClk
+CONNECTION,rx_div_clk_passes,,rx_clk,resets,io_out_rxDivClk
