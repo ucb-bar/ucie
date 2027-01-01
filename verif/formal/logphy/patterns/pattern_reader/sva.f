@@ -1,3 +1,5 @@
-interfaces/PatternReaderEngine_props.sv
-interfaces/PatternReaderRequest_props.sv
-logphy/patterns/pattern_reader/PatternReader_checker.sv
+interfaces/pattern_runs_model.sv
+interfaces/pattern_reader_engine_props.sv
+interfaces/pattern_reader_request_props.sv
+interfaces/rx_test_grid_props.sv
+logphy/patterns/pattern_reader/pattern_reader_fv.sv
