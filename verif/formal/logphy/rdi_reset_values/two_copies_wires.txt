@@ -1,0 +1,20 @@
+# Wrong bits of each Lane, of Valid and of all Lanes together, which the
+# pattern reader counts in the same cycle
+lp.mainbandRx.patternReader.xorResult_0
+lp.mainbandRx.patternReader.xorResult_1
+lp.mainbandRx.patternReader.xorResult_2
+lp.mainbandRx.patternReader.xorResult_3
+lp.mainbandRx.patternReader.xorResult_4
+lp.mainbandRx.patternReader.xorResult_5
+lp.mainbandRx.patternReader.xorResult_6
+lp.mainbandRx.patternReader.xorResult_7
+lp.mainbandRx.patternReader.xorResult_8
+lp.mainbandRx.patternReader.xorResult_9
+lp.mainbandRx.patternReader.xorResult_10
+lp.mainbandRx.patternReader.xorResult_11
+lp.mainbandRx.patternReader.xorResult_12
+lp.mainbandRx.patternReader.xorResult_13
+lp.mainbandRx.patternReader.xorResult_14
+lp.mainbandRx.patternReader.xorResult_15
+lp.mainbandRx.patternReader.validXor
+lp.mainbandRx.patternReader.aggregateOrResult

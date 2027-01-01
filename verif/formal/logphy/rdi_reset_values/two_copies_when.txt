@@ -1,0 +1,35 @@
+# Packet in flight to the Adapter, until all of it has been sent
+lp\.logPhySidebandChannel\.rdiIntfNode\.serializer\.dataReg a.lp.logPhySidebandChannel.rdiIntfNode.serializer.inProgress
+# Buffers hold data only while they aren't in bypass
+lp\.logPhySidebandChannel\.linkNode\.skidBuffer\.dataReg !a.lp.logPhySidebandChannel.linkNode.skidBuffer.bypassReg
+lp\.logPhySidebandChannel\.layerInBuffer\.dataReg !a.lp.logPhySidebandChannel.layerInBuffer.bypassReg
+lp\.logPhySidebandChannel\.linkNode\.rawData a.lp.logPhySidebandChannel.linkNode.rawValid
+# Queues with one entry, which holds data while the queue is full
+lp\.((?:ltsm\.mbTrainSM\.)?\w+Queue)\.ram a.lp.\1.maybe_full
+# Test that a software job requests, until the job has ended
+lp\.trainer\.(?:jobTestKind|jobClockPhase) a.lp.trainer.jobState != '0
+# Output data, qualified by its valid
+out\.plData a.plValid
+out\.(trainerStatus_result|result)_bits_\w+ a.\1_valid
+out\.sbq_in_bits a.sbq_in_valid
+# Taps for the checkers bundle wires of the PHY, data together with other
+# bits. A bundle is equal in both copies while the valid of all its data is
+# high. A difference outside the valid is still found at the end of the wire, as
+# every register and output that the wire reaches is compared separately.
+out\.cx_mb_[ab] a.lpValid && a.lpIrdy && a.plValid && a.mainband_rx_valid
+out\.cx_sb_[ab] a.lpCfgVld && a.plCfgVld
+out\.cx_lt_ctrl_[ab] a.localPhyParamSettings_valid
+out\.cx_trn_sw_in_[ab] a.trainerCtrl_job_valid
+out\.cx_trn_sw_out_[ab] a.trainerStatus_result_valid
+out\.cx_trn_hw_[ab] a.job_valid && a.result_valid
+out\.lt_rq_ctrl a.rxRecalCtrl_adjust_valid
+out\.plCfg a.plCfgVld
+out\.sbc_in_bits a.sbc_in_valid
+# Last word received on the sideband, and the readies that depend on its
+# kind. An empty queue with one entry accepts the next word whatever its ready
+# is.
+out\.(?:sbq_(?:ready|raw|data)|(?:lt|rc)_sb_rx_data|lp_sb_ready_ltsm) a.sbq_valid
+# This bundle has the results of both sides, each from a separate queue
+out\.cx_trn_lt_[ab] a.lp.ltsm.mbTrainSM.resultQueue.maybe_full && a.lp.ltsm.mbTrainSM.peerQueue.maybe_full
+# Loaded with each word of `sidebandRxQueue` and read together with it
+lp\.sidebandRxInfoDefined a.lp.sidebandRxQueue.maybe_full
