@@ -24,6 +24,7 @@ jobs:
           - serRatio=64 bytes=128
           - lanes=8
           - ncWidth=8
+          - formats=all
     defaults:
       run:
         working-directory: scala
