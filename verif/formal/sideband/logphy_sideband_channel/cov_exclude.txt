@@ -1,0 +1,20 @@
+# Blocks with their own targets. This target checks how they fit together, and
+# each block's own logic is measured in its target. The two blocks on the pins
+# are black boxes here. The buffers stay included, as only here a RESET occurs
+# while they are full.
+SidebandInterfaceNode sideband_interface_node
+SidebandInterfaceSerializer sideband_interface_node
+SidebandInterfaceDeserializer sideband_interface_node
+SidebandPriorityQueue sideband_interface_node
+EnqueueArbiter sideband_interface_node
+Arbiter4_UInt128 sideband_interface_node
+Queue32_UInt128 sideband_interface_node
+ram_32x128 sideband_interface_node
+# Same four with the link node's reset
+SidebandPriorityQueue_1 sideband_interface_node
+EnqueueArbiter_2 sideband_interface_node
+Arbiter4_UInt128_2 sideband_interface_node
+Queue32_UInt128_2 sideband_interface_node
+SidebandLinkNode sideband_link_node
+SidebandSwitch sideband_switch_phy
+ResetRRArbiter sideband_switch_phy
