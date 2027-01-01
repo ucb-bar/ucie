@@ -1,0 +1,2 @@
+# Verilog is that of this target, whose two-copies check leaves nothing open
+logphy_sideband_channel
