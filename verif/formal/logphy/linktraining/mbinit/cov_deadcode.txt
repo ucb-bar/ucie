@@ -1,0 +1,5 @@
+The responder's substate register is three bits wide, but only ever holds
+0 to 4. FSM extraction still guesses STATE_5 and the arcs STATE_2 to
+STATE_4 and STATE_2 to STATE_5 from the shape of the next state logic. The
+tool's own analysis proves all three dead, so no stimulus can reach them,
+and every run lists them in cov_deadcode.txt.
