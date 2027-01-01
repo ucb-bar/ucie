@@ -1,2 +1,2 @@
-interfaces/PatternWriterEngine_props.sv
-logphy/patterns/pattern_writer/PatternWriter_checker.sv
+interfaces/pattern_writer_engine_props.sv
+logphy/patterns/pattern_writer/pattern_writer_fv.sv
