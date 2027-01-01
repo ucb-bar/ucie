@@ -1,3 +1,3 @@
-interfaces/PatternReaderEngine_props.sv
-interfaces/PatternReaderHost_props.sv
-logphy/patterns/pattern_reader_cross/PatternReaderCross_checker.sv
+interfaces/pattern_reader_engine_props.sv
+interfaces/pattern_reader_host_props.sv
+logphy/patterns/pattern_reader_cross/pattern_reader_cross_fv.sv

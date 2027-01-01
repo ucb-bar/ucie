@@ -1,0 +1,5 @@
+# Logic after the reader's flops drives the verdict, so a sample can capture it
+# during a change. verdict_glitch marks those samples.
+PatternReaderCrossHost (lanes|aggregate|valid)_REG(_\d+)? PatternReaderCrossView.verdict_glitch
+# Delays the arming by a cycle on the control clock, so it crosses no clocks
+PatternReaderCrossHost armSoon local
