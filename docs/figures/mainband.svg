@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1760 960" width="1760" height="960" font-family="Arial, Helvetica, sans-serif">
+<title>UCIe mainband, both directions</title>
+<rect width="1760" height="960" fill="#ffffff"/>
+<rect x="130" y="20" width="1500" height="390" fill="#fff1e6" stroke="#c94f0c" stroke-width="5" stroke-dasharray="5 6"/>
+<rect x="130" y="445" width="1500" height="390" fill="#f4ecff" stroke="#5b13c9" stroke-width="5" stroke-dasharray="5 6"/>
+<rect x="15" y="20" width="85" height="815" fill="#f3f3f3" stroke="#000000" stroke-width="3"/>
+<rect x="1660" y="20" width="85" height="815" fill="#f3f3f3" stroke="#000000" stroke-width="3"/>
+<rect x="397" y="100" width="56" height="100" fill="#f3f3f3" stroke="#000000" stroke-width="2"/>
+<rect x="707" y="100" width="56" height="100" fill="#f3f3f3" stroke="#000000" stroke-width="2"/>
+<path d="M100 150 L170 150 M158 142 L168 150 L158 158" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M350 150 L397 150" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M453 150 L500 150 M488 142 L498 150 L488 158" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M660 150 L707 150" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M763 150 L810 150 M798 142 L808 150 L798 158" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1050 150 L1290 150 M1278 142 L1288 150 L1278 158" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1480 150 L1660 150 M1648 142 L1658 150 L1648 158" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M930 295 L930 195 M922 207 L930 197 L938 207" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1050 335 L1100 335 M1088 327 L1098 335 L1088 343 M1062 327 L1052 335 L1062 343" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1215 295 L1215 235 L1335 235 L1335 195 M1327 207 L1335 197 L1343 207" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1420 195 L1420 290 M1412 278 L1420 288 L1428 278" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1480 335 L1660 335 M1648 327 L1658 335 L1648 343" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<rect x="397" y="525" width="56" height="100" fill="#f3f3f3" stroke="#000000" stroke-width="2"/>
+<rect x="707" y="525" width="56" height="100" fill="#f3f3f3" stroke="#000000" stroke-width="2"/>
+<path d="M1660 575 L1480 575 M1492 567 L1482 575 L1492 583" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1290 575 L1250 575 M1262 567 L1252 575 L1262 583" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1100 575 L1050 575 M1062 567 L1052 575 L1062 583" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M810 575 L763 575 M775 567 L765 575 L775 583" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M707 575 L660 575 M672 567 L662 575 L672 583" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M500 575 L453 575 M465 567 L455 575 L465 583" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M397 575 L350 575 M362 567 L352 575 L362 583" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M170 575 L100 575 M112 567 L102 575 L112 583" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1175 730 L1175 620 M1167 632 L1175 622 L1183 632 M1167 718 L1175 728 L1183 718" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1385 620 L1385 770 L1270 770 M1282 762 L1272 770 L1282 778" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<rect x="170" y="105" width="180" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="500" y="105" width="160" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="810" y="105" width="240" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1290" y="105" width="190" height="90" fill="#ffffff" stroke="#000000" stroke-width="1.5" rx="9"/>
+<rect x="810" y="295" width="240" height="80" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1100" y="295" width="150" height="80" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1290" y="290" width="190" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1290" y="530" width="190" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1100" y="530" width="150" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="810" y="530" width="240" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="500" y="530" width="160" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="170" y="530" width="180" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1080" y="730" width="190" height="80" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<text x="148" y="54" font-size="24.65" text-anchor="start" fill="#c94f0c">TX clock</text>
+<text x="148" y="80" font-size="18.85" text-anchor="start" fill="#c94f0c">txDivClk</text>
+<text x="148" y="479" font-size="24.65" text-anchor="start" fill="#5b13c9">RX clock</text>
+<text x="148" y="505" font-size="18.85" text-anchor="start" fill="#5b13c9">rxDivClk</text>
+<text x="27" y="54.099999999999994" font-size="26.1" text-anchor="start" fill="#000000">Chip</text>
+<text x="1672" y="54.099999999999994" font-size="26.1" text-anchor="start" fill="#000000">PHY</text>
+<text x="260.0" y="144.6" font-size="21.75" text-anchor="middle" fill="#000000">ProtocolLayer</text>
+<text x="260.0" y="170.7" font-size="21.75" text-anchor="middle" fill="#000000">TX gate</text>
+<text x="580.0" y="144.6" font-size="21.75" text-anchor="middle" fill="#000000">D2DAdapter</text>
+<text x="580.0" y="170.7" font-size="21.75" text-anchor="middle" fill="#000000">TX gate</text>
+<text x="425" y="157" font-size="21.75" text-anchor="middle" fill="#000000">FDI</text>
+<text x="735" y="157" font-size="21.75" text-anchor="middle" fill="#000000">RDI</text>
+<text x="930.0" y="132.7" font-size="20.3" text-anchor="middle" fill="#000000">MainbandTxController</text>
+<text x="930.0" y="157.1" font-size="20.3" text-anchor="middle" fill="#000000">bytes to Lanes,</text>
+<text x="930.0" y="181.5" font-size="20.3" text-anchor="middle" fill="#000000">adds Valid</text>
+<text x="1385.0" y="132.7" font-size="20.3" text-anchor="middle" fill="#000000">Source select</text>
+<text x="1385.0" y="157.1" font-size="20.3" text-anchor="middle" fill="#000000">data, pattern</text>
+<text x="1385.0" y="181.5" font-size="20.3" text-anchor="middle" fill="#000000">or idle</text>
+<text x="1556" y="136" font-size="18.85" text-anchor="middle" fill="#000000">data, Valid</text>
+<text x="930.0" y="329.9" font-size="20.3" text-anchor="middle" fill="#000000">UcieLFSR</text>
+<text x="930.0" y="354.3" font-size="20.3" text-anchor="middle" fill="#000000">scrambler</text>
+<text x="942" y="252" font-size="18.85" text-anchor="start" fill="#000000">XOR with each Lane</text>
+<text x="1175.0" y="329.9" font-size="20.3" text-anchor="middle" fill="#000000">PatternWriter</text>
+<text x="1175.0" y="354.3" font-size="20.3" text-anchor="middle" fill="#000000">training only</text>
+<text x="1385.0" y="317.7" font-size="20.3" text-anchor="middle" fill="#000000">MainbandClock</text>
+<text x="1385.0" y="342.1" font-size="20.3" text-anchor="middle" fill="#000000">Waveform</text>
+<text x="1385.0" y="366.5" font-size="20.3" text-anchor="middle" fill="#000000">with postamble</text>
+<text x="1556" y="303" font-size="18.85" text-anchor="middle" fill="#000000">clkP, clkN,</text>
+<text x="1556" y="324" font-size="18.85" text-anchor="middle" fill="#000000">Track</text>
+<text x="1385.0" y="557.7" font-size="20.3" text-anchor="middle" fill="#000000">MainbandRx</text>
+<text x="1385.0" y="582.1" font-size="20.3" text-anchor="middle" fill="#000000">Aligner, finds</text>
+<text x="1385.0" y="606.5" font-size="20.3" text-anchor="middle" fill="#000000">the word start</text>
+<text x="1175.0" y="569.9" font-size="20.3" text-anchor="middle" fill="#000000">MainbandRx</text>
+<text x="1175.0" y="594.3" font-size="20.3" text-anchor="middle" fill="#000000">Descrambler</text>
+<text x="930.0" y="557.7" font-size="20.3" text-anchor="middle" fill="#000000">MainbandRxController</text>
+<text x="930.0" y="582.1" font-size="20.3" text-anchor="middle" fill="#000000">Lanes to bytes,</text>
+<text x="930.0" y="606.5" font-size="20.3" text-anchor="middle" fill="#000000">checks Valid</text>
+<text x="580.0" y="569.6" font-size="21.75" text-anchor="middle" fill="#000000">D2DAdapter</text>
+<text x="580.0" y="595.7" font-size="21.75" text-anchor="middle" fill="#000000">RX gate</text>
+<text x="260.0" y="569.6" font-size="21.75" text-anchor="middle" fill="#000000">ProtocolLayer</text>
+<text x="260.0" y="595.7" font-size="21.75" text-anchor="middle" fill="#000000">RX gate</text>
+<text x="425" y="582" font-size="21.75" text-anchor="middle" fill="#000000">FDI</text>
+<text x="735" y="582" font-size="21.75" text-anchor="middle" fill="#000000">RDI</text>
+<text x="1556" y="561" font-size="18.85" text-anchor="middle" fill="#000000">data, Valid</text>
+<text x="1556" y="605" font-size="18.85" text-anchor="middle" fill="#000000">clkP, clkN,</text>
+<text x="1556" y="626" font-size="18.85" text-anchor="middle" fill="#000000">Track</text>
+<text x="1175.0" y="764.9" font-size="20.3" text-anchor="middle" fill="#000000">PatternReader</text>
+<text x="1175.0" y="789.3" font-size="20.3" text-anchor="middle" fill="#000000">training only</text>
+<text x="1397" y="700" font-size="18.85" text-anchor="start" fill="#000000">all Lanes</text>
+<text x="1163" y="682" font-size="18.85" text-anchor="end" fill="#000000">expected pattern</text>
+<text x="15" y="875" font-size="20.3" text-anchor="start" fill="#000000">• In Active a word passes no register, except if it arrives in parts. RDI transfers complete words only.</text>
+<text x="15" y="907" font-size="20.3" text-anchor="start" fill="#000000">• pl_trdy returns the same way. Received words cannot be stalled.</text>
+<text x="15" y="939" font-size="20.3" text-anchor="start" fill="#000000">• The aligner stores the last UI of a word only if the first burst started in the middle of a word.</text>
+</svg>

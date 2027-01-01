@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1670 1430" width="1670" height="1430" font-family="Arial, Helvetica, sans-serif">
+<title>UCIe link training states</title>
+<rect width="1670" height="1430" fill="#ffffff"/>
+<path d="M385.0 90 L385.0 150 M377.0 138 L385.0 148 L393.0 138" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M385.0 210 L385.0 310 M377.0 298 L385.0 308 L393.0 298" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M385.0 370 L385.0 720 M377.0 708 L385.0 718 L393.0 708" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M385.0 780 L385.0 1070 M377.0 1058 L385.0 1068 L393.0 1058" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M385.0 1130 L385.0 1230 M377.0 1218 L385.0 1228 L393.0 1218" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M290 78 L245 78 L245 1310 L1205 1310 L1205 1290" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M290 180 L245 180" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M290 340 L245 340" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M290 750 L245 750" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M290 1100 L245 1100" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M290 1260 L245 1260" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M245 590 L195 590 M207 582 L197 590 L207 598" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M107 560 L107 46 L290 46 M278 38 L288 46 L278 54" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<rect x="560" y="215" width="1090" height="215" fill="none" stroke="#000000" stroke-width="3"/>
+<path d="M805 288 L835 288 M823 280 L833 288 L823 296" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1055 288 L1085 288 M1073 280 L1083 288 L1073 296" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1305 288 L1335 288 M1323 280 L1333 288 L1323 296" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1445 316 L1445 355 M1437 343 L1445 353 L1453 343" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1335 383 L1305 383 M1317 375 L1307 383 L1317 391" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M480 340 L560 340" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<rect x="560" y="460" width="1090" height="530" fill="none" stroke="#000000" stroke-width="3"/>
+<path d="M805 598 L835 598 M823 590 L833 598 L823 606" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M835 703 L805 703 M817 695 L807 703 L817 711" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M805 808 L835 808 M823 800 L833 808 L823 816" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1055 598 L1085 598 M1073 590 L1083 598 L1073 606" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1085 703 L1055 703 M1067 695 L1057 703 L1067 711" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1055 808 L1085 808 M1073 800 L1083 808 L1073 816" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1305 598 L1335 598 M1323 590 L1333 598 L1323 606" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1335 703 L1305 703 M1317 695 L1307 703 L1317 711" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1305 808 L1335 808 M1323 800 L1333 808 L1323 816" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1445 626 L1445 675 M1437 663 L1445 673 L1453 663" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M695 731 L695 780 M687 768 L695 778 L703 768" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1495 836 L1495 885 M1487 873 L1495 883 L1503 873" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1555 913 L1590 913 L1590 598 L1555 598 M1567 590 L1557 598 L1567 606" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1555 808 H1582 A8 8 0 0 1 1598 808 L1622 808 L1622 525 L1195 525 L1195 570 M1187 558 L1195 568 L1203 558" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M480 750 L560 750" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<path d="M1362 836 L1362 1100 L480 1100 M492 1092 L482 1100 L492 1108" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1395 836 L1395 1175 L1205 1175 L1205 1230 M1197 1218 L1205 1228 L1213 1218" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M480 1260 L1100 1260 M1088 1252 L1098 1260 L1088 1268" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1310 1260 L1418 1260 L1418 990 M1410 1002 L1418 992 L1426 1002" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<rect x="290" y="30" width="190" height="60" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="290" y="150" width="190" height="60" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="290" y="310" width="190" height="60" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="290" y="720" width="190" height="60" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="290" y="1070" width="190" height="60" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="290" y="1230" width="190" height="60" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="20" y="560" width="175" height="60" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<circle cx="245" cy="180" r="5" fill="#000000"/>
+<circle cx="245" cy="1260" r="5" fill="#000000"/>
+<circle cx="245" cy="590" r="5" fill="#000000"/>
+<rect x="585" y="260" width="220" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="835" y="260" width="220" height="56" fill="#e3f6f7" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1085" y="260" width="220" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1335" y="260" width="220" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1335" y="355" width="220" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1085" y="355" width="220" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="585" y="570" width="220" height="56" fill="#fff1e6" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="835" y="570" width="220" height="56" fill="#fff1e6" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1085" y="570" width="220" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1335" y="570" width="220" height="56" fill="#e3f6f7" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="585" y="675" width="220" height="56" fill="#fff1e6" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="835" y="675" width="220" height="56" fill="#fff1e6" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1085" y="675" width="220" height="56" fill="#fff1e6" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1335" y="675" width="220" height="56" fill="#e3f6f7" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="585" y="780" width="220" height="56" fill="#fff1e6" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="835" y="780" width="220" height="56" fill="#fff1e6" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1085" y="780" width="220" height="56" fill="#fff1e6" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1335" y="780" width="220" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1435" y="885" width="120" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1100" y="1230" width="210" height="60" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="20" y="1330" width="50" height="26" fill="#fff1e6" stroke="#000000" stroke-width="3"/>
+<rect x="400" y="1330" width="50" height="26" fill="#e3f6f7" stroke="#000000" stroke-width="3"/>
+<text x="385.0" y="67.8" font-size="22.4" text-anchor="middle" fill="#000000">RESET</text>
+<text x="385.0" y="187.8" font-size="22.4" text-anchor="middle" fill="#000000">SBINIT</text>
+<text x="385.0" y="347.8" font-size="22.4" text-anchor="middle" fill="#000000">MBINIT</text>
+<text x="385.0" y="757.8" font-size="22.4" text-anchor="middle" fill="#000000">MBTRAIN</text>
+<text x="385.0" y="1107.8" font-size="22.4" text-anchor="middle" fill="#000000">LINKINIT</text>
+<text x="385.0" y="1267.8" font-size="22.4" text-anchor="middle" fill="#000000">ACTIVE</text>
+<text x="107.5" y="597.8" font-size="22.4" text-anchor="middle" fill="#000000">TRAINERROR</text>
+<text x="20" y="650" font-size="19.6" text-anchor="start" fill="#000000">Timeout, failed step,</text>
+<text x="20" y="676" font-size="19.6" text-anchor="start" fill="#000000">request of the remote,</text>
+<text x="20" y="702" font-size="19.6" text-anchor="start" fill="#000000">or RDI goes to</text>
+<text x="20" y="728" font-size="19.6" text-anchor="start" fill="#000000">LinkError, LinkReset</text>
+<text x="20" y="754" font-size="19.6" text-anchor="start" fill="#000000">or Disabled</text>
+<text x="112" y="34" font-size="19.6" text-anchor="start" fill="#000000">RDI left LinkError</text>
+<text x="399.0" y="126" font-size="19.6" text-anchor="start" fill="#000000">Start, request of the Adapter or pattern of the remote, after 4 ms</text>
+<text x="572" y="248.2" font-size="25.2" text-anchor="start" fill="#000000">MBINIT, at 4 GT/s</text>
+<text x="695.0" y="294.9" font-size="19.6" text-anchor="middle" fill="#000000">PARAM</text>
+<text x="945.0" y="294.9" font-size="19.6" text-anchor="middle" fill="#000000">CAL</text>
+<text x="1195.0" y="294.9" font-size="19.6" text-anchor="middle" fill="#000000">REPAIRCLK</text>
+<text x="1445.0" y="294.9" font-size="19.6" text-anchor="middle" fill="#000000">REPAIRVAL</text>
+<text x="1445.0" y="389.9" font-size="19.6" text-anchor="middle" fill="#000000">REVERSALMB</text>
+<text x="1195.0" y="389.9" font-size="19.6" text-anchor="middle" fill="#000000">REPAIRMB</text>
+<text x="572" y="493.2" font-size="25.2" text-anchor="start" fill="#000000">MBTRAIN</text>
+<text x="695.0" y="604.9" font-size="19.6" text-anchor="middle" fill="#000000">VALVREF</text>
+<text x="945.0" y="604.9" font-size="19.6" text-anchor="middle" fill="#000000">DATAVREF</text>
+<text x="1195.0" y="604.9" font-size="19.6" text-anchor="middle" fill="#000000">SPEEDIDLE</text>
+<text x="1445.0" y="604.9" font-size="19.6" text-anchor="middle" fill="#000000">TXSELFCAL</text>
+<text x="695.0" y="709.9" font-size="19.6" text-anchor="middle" fill="#000000">DATATRAINCENTER1</text>
+<text x="945.0" y="709.9" font-size="19.6" text-anchor="middle" fill="#000000">VALTRAINVREF</text>
+<text x="1195.0" y="709.9" font-size="19.6" text-anchor="middle" fill="#000000">VALTRAINCENTER</text>
+<text x="1445.0" y="709.9" font-size="19.6" text-anchor="middle" fill="#000000">RXCLKCAL</text>
+<text x="695.0" y="814.9" font-size="19.6" text-anchor="middle" fill="#000000">DATATRAINVREF</text>
+<text x="945.0" y="814.9" font-size="19.6" text-anchor="middle" fill="#000000">RXDESKEW</text>
+<text x="1195.0" y="814.9" font-size="19.6" text-anchor="middle" fill="#000000">DATATRAINCENTER2</text>
+<text x="1445.0" y="814.9" font-size="19.6" text-anchor="middle" fill="#000000">LINKSPEED</text>
+<text x="1495.0" y="919.9" font-size="19.6" text-anchor="middle" fill="#000000">REPAIR</text>
+<text x="1580" y="768" font-size="19.6" text-anchor="end" fill="#000000">fewer Lanes</text>
+<text x="1300" y="513" font-size="19.6" text-anchor="start" fill="#000000">lower speed</text>
+<text x="640" y="1088" font-size="19.6" text-anchor="start" fill="#000000">all Lanes good at this speed</text>
+<text x="1205.0" y="1267.8" font-size="22.4" text-anchor="middle" fill="#000000">PHYRETRAIN</text>
+<text x="1193" y="1182" font-size="19.6" text-anchor="end" fill="#000000">Runtime Link Test changed since the last training</text>
+<text x="500" y="1248" font-size="19.6" text-anchor="start" fill="#000000">Retrain by RDI or the remote, or a framing error</text>
+<text x="1430" y="1080" font-size="19.6" text-anchor="start" fill="#000000">resumes at TXSELFCAL,</text>
+<text x="1430" y="1107" font-size="19.6" text-anchor="start" fill="#000000">SPEEDIDLE or REPAIR,</text>
+<text x="1430" y="1134" font-size="19.6" text-anchor="start" fill="#000000">as agreed by both dies</text>
+<text x="82" y="1350" font-size="19.6" text-anchor="start" fill="#000000">tests of the tuner</text>
+<text x="462" y="1350" font-size="19.6" text-anchor="start" fill="#000000">calibration by the PHY</text>
+<text x="20" y="1385" font-size="19.6" text-anchor="start" fill="#000000">• Each state and substate has a timeout of 8 ms, set by a register. RESET, ACTIVE and TRAINERROR have none.</text>
+<text x="20" y="1415" font-size="19.6" text-anchor="start" fill="#000000">• L1 and L2 are not built. Each request for them is refused with PMNAK.</text>
+</svg>

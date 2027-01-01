@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1640 1000" width="1640" height="1000" font-family="Arial, Helvetica, sans-serif">
+<title>UCIe clocks, crossings and resets</title>
+<rect width="1640" height="1000" fill="#ffffff"/>
+<rect x="20" y="20" width="300" height="620" fill="#fff1e6" stroke="#c94f0c" stroke-width="5" stroke-dasharray="5 6"/>
+<rect x="560" y="20" width="300" height="620" fill="none" stroke="#000000" stroke-width="3"/>
+<rect x="1100" y="20" width="300" height="620" fill="#f4ecff" stroke="#5b13c9" stroke-width="5" stroke-dasharray="5 6"/>
+<path d="M295 155 L350 155 M338 147 L348 155 L338 163 M307 147 L297 155 L307 163" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M530 155 L585 155 M573 147 L583 155 L573 163 M542 147 L532 155 L542 163" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M835 155 L890 155 M878 147 L888 155 L878 163 M847 147 L837 155 L847 163" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1070 155 L1125 155 M1113 147 L1123 155 L1113 163 M1082 147 L1072 155 L1082 163" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M295 305 L350 305 M338 297 L348 305 L338 313 M307 297 L297 305 L307 313" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M530 305 L585 305 M573 297 L583 305 L573 313 M542 297 L532 305 L542 313" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M835 305 L890 305 M878 297 L888 305 L878 313 M847 297 L837 305 L847 313" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1070 305 L1125 305 M1113 297 L1123 305 L1113 313 M1082 297 L1072 305 L1082 313" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M295 455 L350 455 M338 447 L348 455 L338 463 M307 447 L297 455 L307 463" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M530 455 L585 455 M573 447 L583 455 L573 463 M542 447 L532 455 L542 463" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M835 455 L890 455 M878 447 L888 455 L878 463 M847 447 L837 455 L847 463" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1070 455 L1125 455 M1113 447 L1123 455 L1113 463 M1082 447 L1072 455 L1082 463" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M170 200 L170 260 M162 248 L170 258 L178 248" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M170 350 L170 410 M162 398 L170 408 L178 398" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1250 410 L1250 350 M1242 362 L1250 352 L1258 362" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1250 260 L1250 200 M1242 212 L1250 202 L1258 212" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<rect x="1425" y="20" width="200" height="310" fill="#e8f7f7" stroke="#00787a" stroke-width="5" stroke-dasharray="5 6"/>
+<path d="M1525 186 L1525 232 M1517 220 L1525 230 L1533 220" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M1525 308 L1525 590 H1408 A8 8 0 0 0 1392 590 H1108 A8 8 0 0 0 1092 590 L790 590 L790 500 M782 512 L790 502 L798 512" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M710 850 L710 779 M702 791 L710 781 L718 791" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M880 850 L490 850 L490 670 L620 670 L620 640 M612 652 L620 642 L628 652" fill="none" stroke="#000000" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M585 747 H498 A8 8 0 0 0 482 747 L170 747 L170 640 M162 652 L170 642 L178 652" fill="none" stroke="#3ca00f" stroke-width="2.6" stroke-linejoin="round"/>
+<path d="M835 747 L1250 747 L1250 640 M1242 652 L1250 642 L1258 652" fill="none" stroke="#3ca00f" stroke-width="2.6" stroke-linejoin="round"/>
+<rect x="45" y="110" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="585" y="110" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1125" y="110" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="350" y="119" width="180" height="72" fill="#ffffff" stroke="#000000" stroke-width="1.5" rx="9"/>
+<rect x="890" y="119" width="180" height="72" fill="#ffffff" stroke="#000000" stroke-width="1.5" rx="9"/>
+<rect x="45" y="260" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="585" y="260" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1125" y="260" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="350" y="269" width="180" height="72" fill="#ffffff" stroke="#000000" stroke-width="1.5" rx="9"/>
+<rect x="890" y="269" width="180" height="72" fill="#ffffff" stroke="#000000" stroke-width="1.5" rx="9"/>
+<rect x="45" y="410" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="585" y="410" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1125" y="410" width="250" height="90" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="350" y="405" width="180" height="100" fill="#ffffff" stroke="#000000" stroke-width="1.5" rx="9"/>
+<rect x="890" y="405" width="180" height="100" fill="#ffffff" stroke="#000000" stroke-width="1.5" rx="9"/>
+<rect x="1442" y="130" width="166" height="56" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<rect x="1442" y="232" width="166" height="76" fill="#ffffff" stroke="#000000" stroke-width="1.5" rx="9"/>
+<rect x="585" y="715" width="250" height="64" fill="#ffffff" stroke="#000000" stroke-width="3" rx="0"/>
+<circle cx="710" cy="850" r="5" fill="#000000"/>
+<text x="36" y="54" font-size="23.8" text-anchor="start" fill="#c94f0c">TX clock</text>
+<text x="36" y="82" font-size="18.2" text-anchor="start" fill="#c94f0c">txDivClk, one edge per word</text>
+<text x="576" y="54" font-size="23.8" text-anchor="start" fill="#000000">Control clock</text>
+<text x="576" y="82" font-size="18.2" text-anchor="start" fill="#000000">800 MHz, always runs</text>
+<text x="1116" y="54" font-size="23.8" text-anchor="start" fill="#5b13c9">RX clock</text>
+<text x="1116" y="82" font-size="18.2" text-anchor="start" fill="#5b13c9">rxDivClk, can stop</text>
+<text x="170.0" y="149.8" font-size="21" text-anchor="middle" fill="#000000">ProtocolLayer</text>
+<text x="170.0" y="174.9" font-size="21" text-anchor="middle" fill="#000000">TX gate</text>
+<text x="710.0" y="149.8" font-size="21" text-anchor="middle" fill="#000000">ProtocolState</text>
+<text x="710.0" y="174.9" font-size="21" text-anchor="middle" fill="#000000">Controller</text>
+<text x="1250.0" y="149.8" font-size="21" text-anchor="middle" fill="#000000">ProtocolLayer</text>
+<text x="1250.0" y="174.9" font-size="21" text-anchor="middle" fill="#000000">RX gate</text>
+<text x="440.0" y="150.5" font-size="18.2" text-anchor="middle" fill="#000000">SettledLevel</text>
+<text x="440.0" y="172.3" font-size="18.2" text-anchor="middle" fill="#000000">Sync ×3</text>
+<text x="980.0" y="150.5" font-size="18.2" text-anchor="middle" fill="#000000">EventCrossing</text>
+<text x="980.0" y="172.3" font-size="18.2" text-anchor="middle" fill="#000000">Sync ×3</text>
+<text x="170.0" y="299.8" font-size="21" text-anchor="middle" fill="#000000">D2DAdapter</text>
+<text x="170.0" y="324.9" font-size="21" text-anchor="middle" fill="#000000">TX gate and sink</text>
+<text x="710.0" y="312.4" font-size="21" text-anchor="middle" fill="#000000">AdapterLSM</text>
+<text x="1250.0" y="299.8" font-size="21" text-anchor="middle" fill="#000000">D2DAdapter</text>
+<text x="1250.0" y="324.9" font-size="21" text-anchor="middle" fill="#000000">RX gate</text>
+<text x="440.0" y="300.4" font-size="18.2" text-anchor="middle" fill="#000000">SettledLevel</text>
+<text x="440.0" y="322.3" font-size="18.2" text-anchor="middle" fill="#000000">Sync ×3</text>
+<text x="980.0" y="300.4" font-size="18.2" text-anchor="middle" fill="#000000">MainbandRxGate</text>
+<text x="980.0" y="322.3" font-size="18.2" text-anchor="middle" fill="#000000">ClockWatch</text>
+<text x="170.0" y="449.8" font-size="21" text-anchor="middle" fill="#000000">LogicalPhy</text>
+<text x="170.0" y="474.9" font-size="21" text-anchor="middle" fill="#000000">MainbandTxDomain</text>
+<text x="710.0" y="449.8" font-size="21" text-anchor="middle" fill="#000000">RDIController</text>
+<text x="710.0" y="474.9" font-size="21" text-anchor="middle" fill="#000000">LinkTrainingSM</text>
+<text x="1250.0" y="449.8" font-size="21" text-anchor="middle" fill="#000000">LogicalPhy</text>
+<text x="1250.0" y="474.9" font-size="21" text-anchor="middle" fill="#000000">MainbandRxDomain</text>
+<text x="440.0" y="429.6" font-size="17.5" text-anchor="middle" fill="#000000">PatternWriterCross</text>
+<text x="440.0" y="450.6" font-size="17.5" text-anchor="middle" fill="#000000">ScramblerReset</text>
+<text x="440.0" y="471.6" font-size="17.5" text-anchor="middle" fill="#000000">Crossing</text>
+<text x="440.0" y="492.6" font-size="17.5" text-anchor="middle" fill="#000000">Sync ×3</text>
+<text x="980.0" y="439.5" font-size="18.2" text-anchor="middle" fill="#000000">PatternReaderCross</text>
+<text x="980.0" y="461.4" font-size="18.2" text-anchor="middle" fill="#000000">MainbandRxGate</text>
+<text x="980.0" y="483.2" font-size="18.2" text-anchor="middle" fill="#000000">Sync ×3</text>
+<text x="182" y="238" font-size="18.2" text-anchor="start" fill="#000000">no register</text>
+<text x="1262" y="238" font-size="18.2" text-anchor="start" fill="#000000">no register</text>
+<text x="1437" y="54" font-size="22.4" text-anchor="start" fill="#00787a">Sideband RX</text>
+<text x="1437" y="82" font-size="18.2" text-anchor="start" fill="#00787a">clock of the</text>
+<text x="1437" y="104" font-size="18.2" text-anchor="start" fill="#00787a">remote's sideband</text>
+<text x="1525.0" y="165.3" font-size="21" text-anchor="middle" fill="#000000">Deserializer</text>
+<text x="1525.0" y="265.4" font-size="18.2" text-anchor="middle" fill="#000000">Queue, Gray</text>
+<text x="1525.0" y="287.3" font-size="18.2" text-anchor="middle" fill="#000000">coded pointers</text>
+<text x="1120" y="578" font-size="18.2" text-anchor="start" fill="#000000">sideband packets</text>
+<text x="710.0" y="754.8" font-size="22.4" text-anchor="middle" fill="#000000">MainbandResets</text>
+<text x="892" y="857" font-size="19.6" text-anchor="start" fill="#000000">reset of the chip</text>
+<text x="330" y="735" font-size="19.6" text-anchor="middle" fill="#3ca00f">txDivRst</text>
+<text x="1040" y="735" font-size="19.6" text-anchor="middle" fill="#3ca00f">rxDivRst</text>
+<text x="20" y="910" font-size="19.6" text-anchor="start" fill="#000000">• A reset takes effect without a clock and ends with an edge of its own clock.</text>
+<text x="20" y="941" font-size="19.6" text-anchor="start" fill="#000000">• With separateDivClocks off, the three domains have one clock and no crossings between them.</text>
+<text x="20" y="972" font-size="19.6" text-anchor="start" fill="#000000">• rxDivClk can stop after any word. The gates of the receive path therefore open and close without an edge of it.</text>
+</svg>
