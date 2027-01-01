@@ -4,36 +4,40 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+  workflow_dispatch:
 
-# A new push to a PR supersedes the run already in flight for it. Pushes to
-# main are never cancelled, so every commit there keeps its own CI result.
+permissions:
+  contents: read
+
+# New push to a pull request cancels its previous run
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    name: Format and elaboration
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  rtl:
+    name: RTL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     defaults:
       run:
-        # The mill build lives in scala/, not at the repo root.
+        # Mill build lives in scala/, not at the repo root.
         working-directory: scala
-
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # scala/testchipip is vendored as a submodule and is a build dependency.
+          # scala/testchipip is a build dependency.
           submodules: recursive
+          persist-credentials: false
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Cache mill and coursier downloads
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/mill
@@ -41,24 +45,22 @@ jobs:
           key: mill-${{ runner.os }}-${{ hashFiles('scala/build.mill', 'scala/mill') }}
           restore-keys: mill-${{ runner.os }}-
 
-      # The vendored scala/testchipip submodule is excluded via
-      # project.excludePaths in scala/.scalafmt.conf, so this only covers this
-      # repo's own sources.
       - name: Check formatting
-        run: |
-          ./mill mill.scalalib.scalafmt/checkFormatAll
+        run: ./mill mill.scalalib.scalafmt/checkFormatAll
 
-      # Type-checks everything, including the ChiselSim suites. Those are not
-      # run here: each `simulate` call builds its own Verilator model, which is
-      # far too slow for per-PR CI. Run them locally with `./mill test`.
-      - name: Compile
+      # Simulator tests are compiled here but not run.
+      - name: Compile RTL and tests
         id: compile
         if: ${{ !cancelled() }}
-        run: |
-          ./mill test.compile
+        run: ./mill test.compile
 
-      # Elaboration-only suites: these run firtool but never start a simulator.
-      - name: Elaborate RTL and check register codegen
+      - name: Compile verification wrappers
+        id: verif
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: ./mill verif.compile
+
+      # These suites run firtool but never start a simulator.
+      - name: Elaborate PHY and check register codegen
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           ./mill test.testOnly \
@@ -66,10 +68,160 @@ jobs:
             edu.berkeley.cs.uciedigital.phytest.PhyTestSpec \
             edu.berkeley.cs.uciedigital.tilelink.CodegenSpec
 
-      # Every other test in TileLinkSpec drives a simulator, so select the one
-      # generator test by name rather than running the suite.
       - name: Elaborate UcieTL
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           ./mill test.testOnly edu.berkeley.cs.uciedigital.tilelink.TileLinkSpec \
             -- -z "generate valid SystemVerilog"
+
+      # Same command as `make rtl`
+      - name: Generate Verilog
+        id: verilog
+        if: ${{ !cancelled() && steps.verif.outcome == 'success' }}
+        run: |
+          ./mill verif.runMain edu.berkeley.cs.uciedigital.verif.RtlElab \
+            "$RUNNER_TEMP/rtl" ''
+
+      # Fails on a latch, a width mismatch, a loop or a signal with two drivers
+      - name: Lint controller Verilog
+        if: ${{ !cancelled() && steps.verilog.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/rtl/controller
+        run: |
+          sudo apt-get update && sudo apt-get install -y verilator
+          verilator --lint-only --timing --top-module UcieControllerTop \
+            -f filelist.f
+
+      - name: Check register header
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          ./mill runMain edu.berkeley.cs.uciedigital.regs.GenUcieRegHeader \
+            ../software/ucie_regs.h lanes=16 interrupts=true
+          git diff --exit-code -- ../software/ucie_regs.h
+
+      - name: Keep Verilog
+        if: ${{ !cancelled() && steps.verilog.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verilog
+          path: ${{ runner.temp }}/rtl
+          # GitHub deletes it after this time
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 14 }}
+
+  # For information only, so `CI` does not wait for it
+  verilog-changes:
+    name: Verilog changes
+    if: ${{ github.event_name == 'pull_request' }}
+    needs: rtl
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache mill and coursier downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/mill
+            ~/.cache/coursier
+          key: mill-${{ runner.os }}-${{ hashFiles('base/scala/build.mill', 'base/scala/mill') }}
+          restore-keys: mill-${{ runner.os }}-
+
+      - name: Get Verilog of this pull request
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verilog
+          path: ${{ runner.temp }}/new
+
+      - name: Compare with base branch
+        working-directory: base/scala
+        run: |
+          if [ ! -f ../verif/chisel/RtlElab.scala ]; then
+            echo "Base branch has no Verilog generation to compare with." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          ./mill verif.runMain edu.berkeley.cs.uciedigital.verif.RtlElab \
+            "$RUNNER_TEMP/old" ''
+          python3 "$GITHUB_WORKSPACE/.github/scripts/compare_verilog.py" \
+            "$RUNNER_TEMP/old" "$RUNNER_TEMP/new" >> "$GITHUB_STEP_SUMMARY"
+
+  software:
+    name: C driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: software
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile
+        run: |
+          for std in c11 gnu99; do
+            gcc -std=$std -O2 -Wall -Wextra -Werror -c ucie_link.c -o /dev/null
+          done
+      - name: Check formatting
+        run: clang-format-18 --dry-run -Werror ucie_link.h ucie_link.c examples/*.c
+
+  scripts:
+    name: Scripts and documents
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Content check compares with main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install PyYAML
+        run: sudo apt-get update && sudo apt-get install -y python3-yaml
+      - name: Check Python, YAML and shell files
+        run: |
+          git ls-files -z '*.py' | xargs -0 python3 -m py_compile
+          /usr/bin/python3 .github/scripts/check_yaml.py
+          git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error
+      - name: Check links in documents
+        run: python3 .github/scripts/check_links.py
+      - name: Check for private content
+        run: python3 .github/scripts/check_content.py
+
+  rust:
+    name: Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo check --all-targets
+
+  ci:
+    name: CI
+    if: ${{ always() }}
+    needs: [rtl, software, scripts, rust]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Fail if a job did not pass
+        if: ${{ contains(join(needs.*.result, ' '), 'failure') || contains(join(needs.*.result, ' '), 'cancelled') || contains(join(needs.*.result, ' '), 'skipped') }}
+        run: exit 1
