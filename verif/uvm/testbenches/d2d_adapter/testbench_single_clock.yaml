@@ -1,0 +1,237 @@
+design: d2d_adapter
+top: tb_no_regs
+random_start_values: true
+
+tests:
+  - adapter_bring_up_test
+  - adapter_random_test
+  - adapter_failed_training_test
+  - adapter_failed_link_test
+  - adapter_short_reset_test
+  - adapter_reset_test
+  - adapter_requests_test
+  - adapter_remote_access_test
+  - adapter_mailbox_test
+  - adapter_long_stall_test
+  - adapter_poisoned_answer_test
+  - adapter_mailbox_exit_test
+  - adapter_lost_request_test
+  - adapter_error_answer_test
+  - adapter_error_request_test
+  - adapter_cut_timeout_test
+  - adapter_short_timeout_test
+  - adapter_unasked_answer_test
+  - adapter_reserved_info_test
+  - adapter_dead_remote_test
+  - adapter_starved_mailbox_test
+  - adapter_open_tags_test
+  - adapter_early_answer_test
+  - adapter_broken_answer_test
+  - adapter_answer_after_reset_test
+  - adapter_canceled_request_test
+  - adapter_framing_error_test
+  - adapter_opening_error_test
+  - adapter_held_exit_test
+  - adapter_local_exit_test
+  - adapter_changed_exit_test
+  - adapter_both_exits_test
+  - adapter_held_request_test
+  - adapter_refusal_test
+  - adapter_refusal_moment_test
+  - adapter_refused_sleep_test
+  - adapter_both_sleep_test
+  - adapter_lost_exit_test
+  - adapter_disturbed_entry_test
+  - adapter_reset_moment_test
+  - adapter_spoiled_packet_test
+  - adapter_undefined_message_test
+  - adapter_undefined_info_test
+  - adapter_unknown_packet_test
+  - adapter_undefined_sender_test
+  - adapter_many_packets_test
+  - adapter_unused_message_test
+  - adapter_empty_header_test
+  - adapter_packet_burst_test
+  - adapter_unpaid_answer_test
+  - adapter_withheld_wake_test
+  - adapter_request_burst_test
+  - adapter_waiting_answer_test
+  - adapter_busy_retrain_test
+  - adapter_dropped_request_test
+  - adapter_crossing_request_test
+  - adapter_long_training_test
+  - adapter_forged_answer_test
+  - adapter_management_packet_test
+  - adapter_queued_message_test
+  - adapter_queued_active_test
+  - adapter_late_message_test
+  - adapter_early_release_test
+  - adapter_broken_stall_test
+  - adapter_lone_stall_test
+  - adapter_waiting_phy_test
+  - adapter_short_ready_test
+  - adapter_early_ready_test
+  - adapter_stalled_ready_test
+  - adapter_close_stalls_test
+  - adapter_old_word_test
+  - adapter_unasked_link_test
+  - adapter_held_stall_test
+  - adapter_failed_again_test
+  - adapter_crossed_failure_test
+  - adapter_late_stop_test
+  - adapter_slow_registers_test
+  - adapter_register_burst_test
+  - adapter_meeting_requests_test
+  - adapter_careless_receiver_test
+  - adapter_extra_request_test
+  - adapter_cut_refusal_test
+  - adapter_failed_exchange_test
+  - adapter_fatal_error_test
+  - adapter_held_reset_test
+  - adapter_timeout_test
+  - adapter_extended_timeout_test
+  - adapter_full_timeout_test
+  - adapter_changed_settings_test
+  - adapter_endless_wait_test
+  - adapter_lost_presence_test
+  - adapter_stalled_exchange_test
+  - adapter_stalled_request_test
+  - adapter_last_stall_test
+  - adapter_foreign_stall_test
+  - adapter_retrained_wait_test
+  - adapter_outlived_request_test
+  - adapter_retrained_entry_test
+  - adapter_shared_code_test
+  - adapter_slow_receiver_test
+  - adapter_queued_request_test
+  - adapter_withdrawn_disable_test
+  - adapter_late_disable_test
+  - adapter_second_exit_test
+  - adapter_early_training_test
+  - adapter_exchange_exit_test
+  - adapter_old_stall_test
+  - adapter_old_exit_test
+  - adapter_both_disabled_test
+  - adapter_resting_exit_test
+  - adapter_silent_exit_test
+  - adapter_awaited_answer_test
+  - adapter_granted_exit_test
+  - adapter_shut_receiver_test
+  - adapter_passed_active_test
+  - adapter_stalled_answer_test
+  - adapter_last_words_test
+  - adapter_stalled_exit_test
+  - adapter_led_exit_test
+  - adapter_overtaken_exit_test
+  - adapter_lost_retrain_test
+
+# Stimulus that our own Protocol Layer and PHY are proven not to give. These are
+# broken stall handshakes, a wrong lp_rx_active_sts, a training that begins in
+# LinkReset or Disabled, and packets over FDI that aren't requests or have no
+# credit
+outside_coverage:
+  - adapter_broken_stall_test
+  - adapter_careless_receiver_test
+  - adapter_early_training_test
+  - adapter_many_packets_test
+  - adapter_packet_burst_test
+  - adapter_undefined_sender_test
+
+faults:
+  adapter_access_error_test:
+    - name: access_fault_hides_lone_error
+      caught_by: adapter_data_error_up_forwarded
+    - name: access_fault_drops_error_after_opening
+      caught_by: adapter_data_error_up_forwarded
+    - name: access_fault_hides_bad_word
+      caught_by: adapter_data_error_up_forwarded
+    - name: access_fault_delays_word_down
+      caught_by: adapter_data_word_down_at_once
+    - name: access_fault_delays_word_up
+      caught_by: adapter_data_word_up_at_once
+    - name: access_fault_holds_fdi_for_rdi
+      caught_by: link_hierarchy_agreed_exit_in_time
+    - name: access_fault_shuts_path_in_stall
+      caught_by: adapter_data_words_up_before_exit
+      may_also_break:
+        - adapter_data_error_up_forwarded
+    - name: access_fault_sends_withdrawn_request
+      caught_by: mailbox_withdrawn_request_not_sent
+
+rules_not_triggered:
+  - reason: a rule of our own RDI controller, checked in rdi_controller
+    rules:
+      - rdi_layer_no_stall_in_link_error
+  - reason: needs registers that outlive a reset of the controller, checked in d2d_adapter
+    rules:
+      - link_hierarchy_canceled_retrain_not_repeated
+      - mailbox_access_without_link_refused
+  - reason: the Adapter keeps pl_clk_req up, checked in tb_selftest_fdi
+    rules:
+      - fdi_layer_clock_acknowledge_fall_after_request
+      - fdi_layer_clock_request_fall_after_acknowledge
+  - reason: the design has no pins for Retimer credits
+    rules:
+      - fdi_layer_no_retimer_credit
+      - rdi_layer_no_retimer_credit
+  - reason: the refusal comes at the next clock, so no request waits in Active,
+      checked in tb_selftest_fdi
+    rules:
+      - fdi_layer_pm_request_held
+  - reason: needs the data register of the mailbox, checked in d2d_adapter
+    rules:
+      - mailbox_failed_access_keeps_data
+  - reason: the Adapter refuses sleep itself and never asks the PHY for it
+    rules:
+      - rdi_layer_pmnak_answered_with_active
+      - rdi_layer_pmnak_requested
+      - rdi_layer_pmnak_exit_requested
+      - rdi_layer_pm_request_held
+  - reason: the Adapter keeps lp_wake_req up, checked in tb_selftest_rdi
+    rules:
+      - rdi_layer_wake_acknowledge_fall_after_request
+      - rdi_layer_wake_request_fall_after_acknowledge
+  - reason: the packets come over a parallel bus, and the wires are checked in tb_selftest_sideband
+    rules:
+      - sideband_link_gap_length
+      - sideband_link_low_when_idle
+      - sideband_link_word_length
+  - reason: needs L1 or L2, which this design always refuses, checked in its
+      place by adapter_message_pm_state_never_entered
+      in d2d_adapter_no_regs, proof still open
+    rules:
+      - fdi_layer_pm_requested
+  - reason: FDI has no serial wires for its packets, checked on the link by sideband_link_gap_length
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_gap_length
+  - reason: FDI has no serial wires for its packets, checked on the link by
+      sideband_link_low_when_idle
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_low_when_idle
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_one_link_request_open in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_one_link_request_open
+  - reason: counts credits between two Adapters, which FDI doesn't have, FDI's own are checked
+      by fdi_layer_config_credit_available in tb_selftest_fdi
+    rules:
+      - fdi_sideband_link_register_credit_available
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_response_has_request in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_response_has_request
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_response_in_time in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_response_in_time
+  - reason: FDI has no serial wires for its packets, checked on the link by
+      sideband_link_word_length
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_word_length
+  - reason: needs L1 or L2, which assert_rsm_no_pm and assert_lt_no_pm prove unreachable, checked
+      in its place by adapter_message_pm_state_never_entered in d2d_adapter_no_regs
+    rules:
+      - rdi_layer_pm_requested

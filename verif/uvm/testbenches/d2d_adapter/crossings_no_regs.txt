@@ -1,0 +1,5 @@
+# Comes from a flop of the control clock in MainbandRxGate
+D2DMainbandModule rxDevice_late_REG 1'b0
+# Tags of the requests that left in the last clocks, on the one clock of the
+# mailbox and the sideband around it
+SidebandMailboxController leftTags_0_\w+ local
