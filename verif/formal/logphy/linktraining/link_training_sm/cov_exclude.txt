@@ -1,0 +1,14 @@
+# Blocks with their own targets, which measure their logic. This target checks
+# how the LTSM sequences and connects them. The message exchanger is only inside
+# those blocks, and each of their targets measures it too.
+SBInitSM sb_init
+SBInitRequester sb_init
+SBInitResponder sb_init
+PhyRetrainSidebandHandshake phy_retrain_handshake
+PhyRetrainRequester phy_retrain_handshake
+PhyRetrainResponder phy_retrain_handshake
+RuntimeRecalRequester runtime_recal_requester
+RuntimeRecalResponder runtime_recal
+TrainErrorRequester train_error
+TrainErrorResponder train_error
+SidebandMessageExchanger phy_retrain_handshake
