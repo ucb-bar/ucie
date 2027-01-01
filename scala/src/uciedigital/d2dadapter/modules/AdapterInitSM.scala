@@ -2,9 +2,27 @@ package edu.berkeley.cs.uciedigital.d2dadapter
 
 import chisel3._
 import chisel3.util._
-import edu.berkeley.cs.uciedigital.common.PhyTimers
+import edu.berkeley.cs.uciedigital.common._
 import edu.berkeley.cs.uciedigital.config.{SidebandParams, UcieTiming}
 import edu.berkeley.cs.uciedigital.sideband._
+
+/** Negotiated flit format, from the parameter exchange to the mainband. */
+class AdapterFormatIO(formats: Set[Int]) extends Bundle {
+  // Flit formats need Retry at this speed
+  val retryNeeded = Input(Bool())
+
+  // All levels low means Raw Format
+  val format = Output(new FlitFormatLevels(formats))
+
+  // Both sides advertise Retry, and a flit format is in use
+  val retry = Output(Bool())
+
+  // Mainband uses the format
+  val ready = Input(Bool())
+
+  // No flit of the last Link is left
+  val allShut = Input(Bool())
+}
 
 /** Exchanges {AdvCap.Adapter} with the remote once RDI is Active, then raises
   * pl_inband_pres on FDI.
@@ -17,7 +35,10 @@ import edu.berkeley.cs.uciedigital.sideband._
   *
   * AdapterLSM runs the Active Entry handshake, as each Retrain repeats it.
   */
-class AdapterInitSM(val sbParams: SidebandParams) extends Module {
+class AdapterInitSM(
+    val sbParams: SidebandParams,
+    val flits: FlitParams = FlitParams()
+) extends Module {
   val io = IO(new Bundle {
     val timeoutCycles = Input(UInt(UcieTiming.timerWidth.W))
     val rdiPlInbandPres = Input(Bool())
@@ -57,6 +78,8 @@ class AdapterInitSM(val sbParams: SidebandParams) extends Module {
     val paramExchTimeout = Output(Bool())
     val invalidParamExchange = Output(Bool())
     val advCapSent = Output(Valid(UInt(64.W)))
+    val flit =
+      if (flits.built) Some(new AdapterFormatIO(flits.formats)) else None
   })
 
   val stateReg = RegInit(LinkInitState.INIT_START)
@@ -120,21 +143,57 @@ class AdapterInitSM(val sbParams: SidebandParams) extends Module {
     advCapRcvdPayload := io.rx.bits(127, 64)
   }
 
-  // Raw Format is bit 0, Streaming bit 4 and Stack0_Enable bit 7. Streaming
-  // needs Raw Format, and this Adapter only has Stack 0. A remote with a
-  // Retimer (bit 11) is refused, as this Adapter doesn't count the credits of
-  // its receive buffer.
+  // Bit 0 is Raw Format, 4 is Streaming, 7 is Stack0_Enable and 11 is Retimer.
+  // This Adapter only has Stack 0, and without a flit format Streaming needs
+  // Raw Format. A Retimer is refused, as its credits aren't counted here.
   def streamingRawStack0(p: UInt): Bool = p(0) && p(4) && p(7)
-  val bothResolve = streamingRawStack0(advCapSentPayload) &&
-    streamingRawStack0(advCapRcvdPayload) && !advCapRcvdPayload(11)
+  lazy val common = advCapSentPayload & advCapRcvdPayload
+  val flitFormat =
+    io.flit.map(_ => FormatNegotiation.resolve(common, flits.formats))
+  val bothResolve = io.flit.zip(flitFormat).headOption match {
+    case None =>
+      streamingRawStack0(advCapSentPayload) &&
+      streamingRawStack0(advCapRcvdPayload) && !advCapRcvdPayload(11)
+    case Some((flit, format)) =>
+      val flitWorks = format.isFlit &&
+        (common(AdvCapBit.retry) || !flit.retryNeeded)
+      common(AdvCapBit.streaming) && common(AdvCapBit.stack0Enable) &&
+      !advCapRcvdPayload(AdvCapBit.retimer) &&
+      (common(AdvCapBit.rawFormat) || flitWorks)
+  }
   val resolvedReg = RegInit(false.B)
   val invalidReg = RegInit(false.B)
-  val resolveNow = advCapSentFlag && advCapRcvdFlag && io.rdiActive &&
-    !resolvedReg && !invalidReg
+
+  // Flits of the last Link end in their old format
+  def onceShut(done: Bool): Bool = io.flit.foldLeft(done)(_ && _.allShut)
+  val resolveNow = onceShut(
+    advCapSentFlag && advCapRcvdFlag && io.rdiActive &&
+      !resolvedReg && !invalidReg
+  )
   when(resolveNow) {
     resolvedReg := bothResolve
     invalidReg := !bothResolve
   }
+
+  // Raw Format has priority if both sides advertise it
+  io.flit.zip(flitFormat).foreach { case (flit, format) =>
+    val none = 0.U.asTypeOf(format)
+    flit.format := RegEnable(
+      Mux(common(AdvCapBit.rawFormat), none, format),
+      none,
+      resolveNow && bothResolve
+    )
+  }
+  io.flit.zip(flitFormat).foreach { case (flit, format) =>
+    flit.retry := RegEnable(
+      common(AdvCapBit.retry) && !common(AdvCapBit.rawFormat) && format.isFlit,
+      false.B,
+      resolveNow && bothResolve
+    )
+  }
+
+  // Format has to be in use before the Protocol Layer sees the Link
+  val formatReady = io.flit.map(_.ready).getOrElse(true.B)
 
   // Pulse, for the same reason as `advCapSent`
   io.invalidParamExchange := resolveNow && !bothResolve
@@ -146,7 +205,7 @@ class AdapterInitSM(val sbParams: SidebandParams) extends Module {
   // it, or Retrains could prevent the timeout. A Stall of any capability
   // message restarts it, even in the cycle in which it expires.
   val paramExchDone =
-    advCapSentFlag && advCapRcvdFlag || resolvedReg || invalidReg
+    onceShut(advCapSentFlag && advCapRcvdFlag) || resolvedReg || invalidReg
   val capStall = io.rx.valid && Seq(
     SBM.ADVCAP_ADAPTER,
     SBM.FINCAP_ADAPTER,
@@ -178,7 +237,9 @@ class AdapterInitSM(val sbParams: SidebandParams) extends Module {
     is(LinkInitState.PARAM_EXCH) {
       // Needs a successful exchange, and RDI may have left Active meanwhile.
       // With its clocks off, the Protocol Layer could miss pl_inband_pres.
-      when(resolvedReg && io.rdiActive && io.fdiClocksOn) {
+      when(
+        resolvedReg && io.rdiActive && io.fdiClocksOn && formatReady
+      ) {
         stateReg := LinkInitState.FDI_BRINGUP
       }
     }

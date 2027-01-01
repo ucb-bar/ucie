@@ -18,7 +18,10 @@ import edu.berkeley.cs.uciedigital.sideband._
   * `linkDown` and `noLink` need the same delay as the messages, or a request
   * counts for the wrong Link.
   */
-class AdapterLSMResponder(val sbParams: SidebandParams) extends Module {
+class AdapterLSMResponder(
+    val sbParams: SidebandParams,
+    hasParity: Boolean = false
+) extends Module {
   val io = IO(new Bundle {
     val rx = new AdapterSbRxIO(sbParams)
     val tx = new AdapterSbTxIO(sbParams)
@@ -61,6 +64,9 @@ class AdapterLSMResponder(val sbParams: SidebandParams) extends Module {
     val peerReqL1 = Output(Bool())
     val peerReqL2 = Output(Bool())
     val answeredPm = Output(Bool())
+
+    // Without it, parity is always refused
+    val parity = Option.when(hasParity)(Flipped(new ParityAnswerIO))
   })
 
   val reqActiveRcvd = RegInit(false.B)
@@ -92,7 +98,22 @@ class AdapterLSMResponder(val sbParams: SidebandParams) extends Module {
     SBM.LINKMGMT_ADAPTER0_RSP_ACTIVE,
     io.retrainStarts
   )
-  io.tx.drop := queuedActive.drop
+
+  // The same for an Ack, as each Retrain negotiates parity again
+  val queuedParityAck = Option.when(hasParity)(
+    new QueuedLinkMessage(io.tx, SBM.PARITY_FEATURE_ACK, io.retrainStarts)
+  )
+  val parityAckDropped = queuedParityAck.map(_.drop).getOrElse(false.B)
+
+  // This Ack answers a request of the last Link
+  val parityAckIsOld = queuedParityAck
+    .map { queued =>
+      val isOld = RegInit(false.B)
+      isOld := io.clearPending || (queued.waiting && isOld)
+      isOld
+    }
+    .getOrElse(false.B)
+  io.tx.drop := queuedActive.drop || parityAckDropped
   val queuedLinkReset =
     new QueuedLinkMessage(io.tx, SBM.LINKMGMT_ADAPTER0_RSP_LINKRESET)
   val queuedDisable =
@@ -167,8 +188,9 @@ class AdapterLSMResponder(val sbParams: SidebandParams) extends Module {
   val pmReqL2 = RegInit(false.B)
 
   // Spec leaves parity in Raw Format to the implementation, and this design
-  // always answers with Nak
+  // refuses it
   val parityReqPending = RegInit(false.B)
+  io.parity.foreach(_.pending := parityReqPending)
 
   // Before the receive block, so that a request in the same cycle is kept
   when(linkResetEnding.over || linkResetDone) {
@@ -262,7 +284,11 @@ class AdapterLSMResponder(val sbParams: SidebandParams) extends Module {
   // Power management goes first because of its 2 us limit, then parity, as the
   // remote waits for it in Retrain
   val oweParityNak =
-    parityReqPending && io.downAllowed && !queuedParityNak.waiting
+    parityReqPending && io.downAllowed && !queuedParityNak.waiting &&
+      io.parity.map(_.nak).getOrElse(true.B)
+  val oweParityAck = io.parity.zip(queuedParityAck).map { case (parity, ack) =>
+    parityReqPending && io.downAllowed && !ack.waiting && parity.ack
+  }
 
   // After this answer our side sends no more words, so it waits for the stall
   val oweRspDisable = reqDisableRcvd && !disableEnding.ended &&
@@ -301,7 +327,15 @@ class AdapterLSMResponder(val sbParams: SidebandParams) extends Module {
     send := true.B
   }
 
-  io.tx.valid := send
+  // Last, as the Active answer can't leave before the Retrain ends
+  val sendsParityAck = oweParityAck.map(_ && !send).getOrElse(false.B)
+  oweParityAck.foreach { owed =>
+    when(owed && !send) {
+      message := AdapterLinkMsg.create(SBM.PARITY_FEATURE_ACK)
+    }
+  }
+
+  io.tx.valid := send || sendsParityAck
   io.tx.bits := message
   val accepted = io.tx.valid && io.tx.rdy
 
@@ -324,6 +358,11 @@ class AdapterLSMResponder(val sbParams: SidebandParams) extends Module {
     reqActiveRcvd := false.B
     rspActiveSent := false.B
     rspActiveLeft := false.B
+  }
+
+  oweParityAck.foreach { _ =>
+    when(accepted && sendsParityAck) { parityReqPending := false.B }
+    when(parityAckDropped && !parityAckIsOld) { parityReqPending := true.B }
   }
 
   // Request during Retrain still needs an answer, so only the end of the Link
