@@ -1,2 +1,2 @@
-interfaces/ReqAckHandshake_props.sv
-rdi/rdi_fdi_handshakes/RdiFdiHandshakes_checker.sv
+interfaces/req_ack_handshake_props.sv
+rdi/rdi_fdi_handshakes/rdi_fdi_handshakes_fv.sv
