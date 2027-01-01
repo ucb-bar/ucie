@@ -1,0 +1,3 @@
+# Proof starts from any state and has no reset, so every register would be
+# unknown here. The same Verilog is checked for X with its reset in this target.
+d2d_adapter
