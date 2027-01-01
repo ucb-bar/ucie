@@ -1,0 +1,7 @@
+# Packet being sent, while part of it remains
+dut\.serializer\.dataReg a.dut.serializer.inProgress
+# Data that is qualified by a valid
+out\.(txMessageNext|rxOut|txOut|txPacketCommit|txPacketLeft|rxArrived)_bits a_\1_valid
+# Queue that needs room depends on the kind of the offered packet, so the
+# ready is meaningful only while a packet is offered
+out\.txIn_ready a.txIn_valid

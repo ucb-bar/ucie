@@ -1,0 +1,3 @@
+interfaces/sideband_packet_pkg.sv
+interfaces/sideband_switch_props.sv
+sideband/sideband_switch_phy/sideband_switch_phy_fv.sv

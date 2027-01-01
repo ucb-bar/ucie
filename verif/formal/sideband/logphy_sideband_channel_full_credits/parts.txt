@@ -1,0 +1,3 @@
+# Asserts take 6 hours and the covers 4, and no cover needs a proof
+asserts
+covers

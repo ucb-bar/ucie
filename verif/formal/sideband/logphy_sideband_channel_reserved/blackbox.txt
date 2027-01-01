@@ -1,0 +1,3 @@
+# Each has its own target, and a packet would take a cycle for each bit
+SidebandLinkSerializer
+SidebandLinkDeserializer

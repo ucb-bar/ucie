@@ -1,0 +1,2 @@
+# Signals that accompany a word are meaningful only with the word's valid
+out\.rx_(bits|invalid|out_packet) a_rx_valid

@@ -1,0 +1,4 @@
+# Data that is qualified by a valid. Without the valid the channel must not use
+# it.
+rdi_in_bits a.rdi_in_valid
+layer_in_bits a.layer_in_valid

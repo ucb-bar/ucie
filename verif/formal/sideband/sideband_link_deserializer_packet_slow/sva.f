@@ -1,0 +1,7 @@
+sideband/sideband_link_deserializer_packet_slow/slow_consumer.sv
+interfaces/sideband_packet_pkg.sv
+interfaces/sideband_clocks_props.sv
+interfaces/sideband_link_deserializer_props.sv
+sideband/sideband_link_deserializer_packet/sideband_link_walk_model.sv
+sideband/sideband_link_deserializer_packet/sync_past_inv.sv
+sideband/sideband_link_deserializer_packet/sideband_link_deserializer_packet_fv.sv

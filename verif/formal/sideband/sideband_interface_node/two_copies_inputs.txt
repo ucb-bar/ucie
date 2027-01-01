@@ -1,0 +1,2 @@
+# Data that is qualified by a valid. Without the valid the node must not use it.
+(tx|rx)In_bits a.\1In_valid

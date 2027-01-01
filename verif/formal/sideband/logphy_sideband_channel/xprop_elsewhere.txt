@@ -1,0 +1,4 @@
+# X check doesn't finish on the packets that wait in the queues. The
+# two-copies check of this target answers the same question and leaves nothing
+# open
+logphy_sideband_channel

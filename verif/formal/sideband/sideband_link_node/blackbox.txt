@@ -1,0 +1,4 @@
+# Way in has targets of its own, and its clock is the remote's
+SidebandLinkDeserializer
+# The one with the link node's reset. The bus side's has the same name in Chisel
+SidebandPriorityQueue_1
