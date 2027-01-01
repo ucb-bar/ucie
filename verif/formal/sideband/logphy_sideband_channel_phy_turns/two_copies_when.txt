@@ -1,0 +1,9 @@
+# Packet in flight to the Adapter, while part of it remains to be sent
+dut\.rdiIntfNode\.serializer\.dataReg a.dut.rdiIntfNode.serializer.inProgress
+# Buffers hold data while they don't pass it through
+dut\.linkNode\.skidBuffer\.dataReg !a.dut.linkNode.skidBuffer.bypassReg
+dut\.layerInBuffer\.dataReg !a.dut.layerInBuffer.bypassReg
+dut\.linkNode\.rawData a.dut.linkNode.rawValid
+# Data that is qualified by a valid
+out\.rdi_out_bits a_rdi_out_valid
+out\.layer_out_bits_\w+ a_layer_out_valid
