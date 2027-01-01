@@ -1,0 +1,250 @@
+top: tb_rdi
+
+tests:
+  - rdi_selftest_random_test
+  - rdi_selftest_directed_test
+  - rdi_selftest_packet_test
+  - rdi_selftest_reset_test
+  - rdi_selftest_clocks_test
+
+faults:
+  rdi_selftest_error_test:
+    - name: layer_error_undefined_request
+      caught_by: rdi_layer_request_defined
+    - name: layer_error_request_skips_nop
+      caught_by: rdi_layer_reset_request_from_nop
+    - name: layer_error_data_after_active
+      caught_by: rdi_layer_data_ends_with_active
+    - name: layer_error_pm_request_withdrawn
+      caught_by: rdi_layer_pm_request_held
+    - name: layer_error_pmnak_not_answered
+      caught_by: rdi_layer_pmnak_answered_with_active
+    - name: layer_error_stall_acknowledge_unrequested
+      caught_by: rdi_layer_stall_acknowledge_rise_after_request
+    - name: layer_error_stall_acknowledge_dropped
+      caught_by: rdi_layer_stall_acknowledge_fall_after_request
+    - name: layer_error_stall_acknowledge_in_flit
+      caught_by: rdi_layer_stall_acknowledge_at_flit_end
+      may_also_break:
+        - rdi_layer_flit_without_bubble
+    - name: layer_error_data_while_stalled
+      caught_by: rdi_layer_stall_stops_data
+    - name: layer_error_flit_with_bubble
+      caught_by: rdi_layer_flit_without_bubble
+    - name: layer_error_ready_for_data_in_reset
+      caught_by: rdi_layer_no_data_in_reset
+    - name: layer_error_ready_long_after_link_error
+      caught_by: rdi_layer_no_data_in_reset
+    - name: layer_error_wake_request_dropped
+      caught_by: rdi_layer_wake_request_fall_after_acknowledge
+    - name: layer_error_wake_request_too_early
+      caught_by: rdi_layer_wake_request_rise_without_acknowledge
+    - name: layer_error_clock_acknowledge_unrequested
+      caught_by: rdi_layer_clock_acknowledge_rise_after_request
+    - name: layer_error_clock_acknowledge_dropped
+      caught_by: rdi_layer_clock_acknowledge_fall_after_request
+      may_also_break:
+        - rdi_layer_clock_before_config
+    - name: layer_error_request_without_wake
+      caught_by: rdi_layer_wake_with_request
+    - name: layer_error_link_error_without_wake
+      caught_by: rdi_layer_wake_with_link_error
+    - name: layer_error_unknown_pin
+      caught_by: rdi_layer_pins_known
+    - name: layer_error_unknown_data_bit
+      caught_by: rdi_layer_data_known
+    - name: layer_error_unknown_data_bit
+      caught_by: rdi_layer_data_known
+      plusargs: +by_lower
+    - name: layer_error_pin_high_out_of_reset
+      caught_by: rdi_layer_pins_low_out_of_reset
+    - name: layer_error_config_without_clock
+      caught_by: rdi_layer_wake_before_config
+    - name: layer_error_config_phase_missing
+      caught_by: rdi_layer_config_phases_consecutive
+    - name: layer_error_config_credit_surplus
+      caught_by: rdi_layer_config_credits_within_advertised
+    - name: layer_error_config_credit_not_returned
+      caught_by: rdi_layer_config_credits_all_returned
+    - name: layer_error_config_without_credit
+      caught_by: rdi_layer_config_credit_available
+    - name: layer_error_retimer_credit
+      caught_by: rdi_layer_no_retimer_credit
+    - name: layer_error_undefined_status
+      caught_by: rdi_layer_status_defined
+      may_also_break:
+        - rdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_illegal_transition
+      caught_by: rdi_layer_transition_legal
+      may_also_break:
+        - rdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_active_without_presence
+      caught_by: rdi_layer_active_has_presence
+      plusargs: +by_lower
+    - name: layer_error_active_unrequested
+      caught_by: rdi_layer_reset_exit_requested
+      may_also_break:
+        - rdi_receive_presence_rises_during_training
+      plusargs: +by_lower
+    - name: layer_error_retrain_exit_unrequested
+      caught_by: rdi_layer_retrain_exit_requested
+      may_also_break:
+        - rdi_layer_stall_before_active_exit
+        - rdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_pmnak_unrequested
+      caught_by: rdi_layer_pmnak_requested
+      plusargs: +by_lower
+    - name: layer_error_pmnak_exit_unrequested
+      caught_by: rdi_layer_pmnak_exit_requested
+      may_also_break:
+        - rdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_pm_unrequested
+      caught_by: rdi_layer_pm_requested
+      plusargs: +by_lower
+    - name: layer_error_link_error_left_while_requested
+      caught_by: rdi_layer_link_error_held_while_requested
+      may_also_break:
+        - rdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_link_error_left_early
+      caught_by: rdi_layer_link_error_min_residency
+      may_also_break:
+        - rdi_layer_clock_with_link_error
+        - rdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_stall_request_dropped
+      caught_by: rdi_layer_stall_request_fall_after_acknowledge
+      plusargs: +by_lower
+    - name: layer_error_stall_request_too_early
+      caught_by: rdi_layer_stall_request_rise_without_acknowledge
+      may_also_break:
+        - rdi_layer_stall_request_from_active
+      plusargs: +by_lower
+    - name: layer_error_stall_request_out_of_active
+      caught_by: rdi_layer_stall_request_from_active
+      plusargs: +by_lower
+    - name: layer_error_active_left_without_stall
+      caught_by: rdi_layer_stall_before_active_exit
+      plusargs: +by_lower
+    - name: layer_error_data_refused_in_stall
+      caught_by: rdi_layer_stall_pending_word_accepted
+      plusargs: +by_lower
+    - name: layer_error_state_changed_twice_in_stall
+      caught_by: rdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_ready_outside_active
+      caught_by: rdi_layer_ready_only_in_active
+      plusargs: +by_lower
+    - name: layer_error_valid_outside_active
+      caught_by: rdi_receive_valid_only_in_active
+      plusargs: +by_lower
+    - name: layer_error_pl_error_outside_active
+      caught_by: rdi_receive_error_only_in_active
+      plusargs: +by_lower
+    - name: layer_error_valid_after_error
+      caught_by: rdi_receive_no_data_after_error_until_retrain
+      plusargs: +by_lower
+    - name: layer_error_train_error_dropped
+      caught_by: rdi_layer_train_error_held_until_reset
+      plusargs: +by_lower
+    - name: layer_error_train_error_without_link_error
+      caught_by: rdi_layer_train_error_held_until_reset
+      plusargs: +by_lower
+    - name: layer_error_presence_dropped
+      caught_by: rdi_receive_presence_held_while_link_up
+      may_also_break:
+        - rdi_receive_presence_rises_during_training
+      plusargs: +by_lower
+    - name: layer_error_maximum_speed_changed
+      caught_by: rdi_layer_max_speed_changes_only_in_reset
+      plusargs: +by_lower
+    - name: layer_error_undefined_link_width
+      caught_by: rdi_layer_link_width_defined
+      plusargs: +by_lower
+    - name: layer_error_clock_request_dropped
+      caught_by: rdi_layer_clock_request_fall_after_acknowledge
+      plusargs: +by_lower
+    - name: layer_error_clock_request_too_early
+      caught_by: rdi_layer_clock_request_rise_without_acknowledge
+      plusargs: +by_lower
+    - name: layer_error_wake_acknowledge_unrequested
+      caught_by: rdi_layer_wake_acknowledge_rise_after_request
+      plusargs: +by_lower
+    - name: layer_error_wake_acknowledge_dropped
+      caught_by: rdi_layer_wake_acknowledge_fall_after_request
+      may_also_break:
+        - rdi_layer_wake_before_config
+      plusargs: +by_lower
+    - name: layer_error_training_gap
+      caught_by: rdi_receive_presence_rises_during_training
+      plusargs: +by_lower
+    - name: layer_error_presence_held_when_down
+      caught_by: rdi_receive_presence_falls_between_links
+      may_also_break:
+        - rdi_receive_presence_rises_during_training
+      plusargs: +by_lower
+    - name: layer_error_reset_left_without_clock
+      caught_by: rdi_layer_clock_before_exit
+      plusargs: +by_lower
+    - name: layer_error_report_without_clock
+      caught_by: rdi_layer_clock_before_error_report
+      plusargs: +by_lower
+    - name: layer_error_presence_without_clock
+      caught_by: rdi_layer_clock_with_presence
+      may_also_break:
+        - rdi_layer_transition_legal
+        - rdi_receive_presence_rises_during_training
+      plusargs: +by_lower
+    - name: layer_error_recenter_without_clock
+      caught_by: rdi_layer_clock_with_recenter
+      plusargs: +by_lower
+    - name: layer_error_recenter_loses_clock
+      caught_by: rdi_layer_clock_with_recenter
+      plusargs: +by_lower
+    - name: layer_error_recenter_too_short
+      caught_by: rdi_layer_clock_with_recenter
+      plusargs: +by_lower
+    - name: layer_error_link_error_without_clock
+      caught_by: rdi_layer_clock_with_link_error
+      plusargs: +by_lower
+    - name: layer_error_config_without_clock
+      caught_by: rdi_layer_clock_before_config
+      plusargs: +by_lower
+    - name: layer_error_config_phase_missing
+      caught_by: rdi_layer_config_phases_consecutive
+      plusargs: +by_lower
+    - name: layer_error_config_credit_not_returned
+      caught_by: rdi_layer_config_credits_all_returned
+      plusargs: +by_lower
+    - name: layer_error_config_credit_surplus
+      caught_by: rdi_layer_config_credits_within_advertised
+      plusargs: +by_lower
+    - name: layer_error_config_without_credit
+      caught_by: rdi_layer_config_credit_available
+      plusargs: +by_lower
+
+rules_not_triggered:
+  - reason: a rule of this design's RDI controller, checked in rdi_controller
+    rules:
+      - rdi_layer_no_stall_in_link_error
+  - reason: this is RDI, checked in tb_selftest_fdi
+    rules:
+      - sideband_packet_allowed_on_fdi
+  - reason: the packets arrive over a parallel bus, and the wires are checked in
+      tb_selftest_sideband
+    rules:
+      - sideband_link_gap_length
+      - sideband_link_low_when_idle
+      - sideband_link_word_length
+  - reason: this PHY forwards the messages and responds to none, checked in tb_selftest_sideband
+    rules:
+      - sideband_link_response_in_time
+  - reason: this model refuses L1 and L2 as the design does, checked in its
+      place by adapter_message_pm_state_never_entered
+      in d2d_adapter_no_regs
+    rules:
+      - rdi_layer_pm_requested

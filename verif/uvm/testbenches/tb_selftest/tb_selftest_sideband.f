@@ -1,0 +1,14 @@
++incdir+agents/common
++incdir+agents/sideband
++incdir+testbenches/common
++incdir+testbenches/tb_selftest/env
++incdir+testbenches/tb_selftest/sequences
++incdir+testbenches/tb_selftest/tests
+agents/common/agent_common_pkg.sv
+agents/sideband/sideband_packet_pkg.sv
+agents/sideband/sideband_serial_if.sv
+agents/sideband/sideband_parallel_if.sv
+agents/sideband/sideband_agent_pkg.sv
+testbenches/common/test_common_pkg.sv
+testbenches/tb_selftest/tests/sideband_selftest_pkg.sv
+testbenches/tb_selftest/tb_sideband.sv

@@ -1,0 +1,406 @@
+settings_of: d2d_adapter_sep
+top: tb_d2d_adapter
+
+fixed_seeds:
+  adapter_queued_active_test:
+    - 4
+  adapter_queued_request_test:
+    - 2
+
+tests:
+  - adapter_bring_up_test
+  - adapter_random_test
+  - adapter_clocks_test
+  - adapter_reset_test
+  - adapter_requests_test
+  - adapter_held_exit_test
+  - adapter_local_exit_test
+  - adapter_changed_exit_test
+  - adapter_refusal_test
+  - adapter_refused_sleep_test
+  - adapter_both_sleep_test
+  - adapter_lost_exit_test
+  - adapter_disturbed_entry_test
+  - adapter_reset_moment_test
+  - adapter_queued_message_test
+  - adapter_queued_active_test
+  - adapter_late_message_test
+  - adapter_early_release_test
+  - adapter_lone_stall_test
+  - adapter_short_ready_test
+  - adapter_early_ready_test
+  - adapter_stalled_ready_test
+  - adapter_failed_exchange_test
+  - adapter_timeout_test
+  - adapter_endless_wait_test
+  - adapter_stalled_exchange_test
+  - adapter_last_stall_test
+  - adapter_retrained_entry_test
+  - adapter_shared_code_test
+  - adapter_slow_receiver_test
+  - adapter_queued_request_test
+  - adapter_withdrawn_disable_test
+  - adapter_late_disable_test
+  - adapter_early_training_test
+  - adapter_exchange_exit_test
+  - adapter_old_stall_test
+  - adapter_old_exit_test
+  - adapter_both_disabled_test
+  - adapter_resting_exit_test
+  - adapter_silent_exit_test
+  - adapter_awaited_answer_test
+  - adapter_granted_exit_test
+  - adapter_shut_receiver_test
+  - adapter_passed_active_test
+  - adapter_stalled_answer_test
+  - adapter_last_words_test
+  - adapter_lost_retrain_test
+  - adapter_crossing_request_test
+
+faults:
+  adapter_error_test:
+    - name: adapter_fault_advertises_early
+      caught_by: parameter_exchange_after_rdi_active
+    - name: adapter_fault_advertises_twice
+      caught_by: parameter_exchange_one_advertisement
+      may_also_break:
+        - parameter_exchange_after_rdi_active
+    - name: adapter_fault_advertises_retry
+      caught_by: parameter_exchange_advertisement_correct
+    - name: adapter_fault_finishes_like_pcie
+      caught_by: parameter_exchange_only_advertisements
+    - name: adapter_fault_shows_presence_early
+      caught_by: parameter_exchange_presence_after_exchange
+    - name: adapter_fault_reports_pass_early
+      caught_by: parameter_exchange_pass_report_has_cause
+    - name: adapter_fault_keeps_old_pass
+      caught_by: parameter_exchange_pass_report_of_this_link
+    - name: adapter_fault_hides_pass
+      caught_by: parameter_exchange_pass_report_given
+    - name: adapter_fault_reports_good_as_invalid
+      caught_by: parameter_exchange_invalid_report_has_cause
+    - name: adapter_fault_minds_reserved_bits
+      caught_by: parameter_exchange_invalid_report_has_cause
+    - name: adapter_fault_reports_invalid_twice
+      caught_by: parameter_exchange_failure_reported_once
+    - name: adapter_fault_gives_up_after_exchange
+      caught_by: parameter_exchange_timeout_has_cause
+      may_also_break:
+        - parameter_exchange_timeout_not_early
+    - name: adapter_fault_gives_up_exchange_early
+      caught_by: parameter_exchange_timeout_not_early
+    - name: adapter_fault_gives_up_exchange_late
+      caught_by: parameter_exchange_ends_in_time
+    - name: adapter_fault_leaves_timeout_by_link_reset
+      caught_by: parameter_exchange_timeout_ends_in_link_error
+      may_also_break:
+        - link_hierarchy_exit_request_follows_fdi
+    - name: adapter_fault_keeps_failed_link
+      caught_by: parameter_exchange_failure_takes_link_down
+      may_also_break:
+        - link_hierarchy_retrain_request_has_cause
+    - name: adapter_fault_requests_active_in_retrain
+      caught_by: adapter_message_active_request_after_rdi
+      may_also_break:
+        - adapter_message_active_request_has_cause
+        - adapter_message_active_request_after_presence
+        - adapter_message_active_request_once
+    - name: adapter_fault_requests_active_before_presence
+      caught_by: adapter_message_active_request_after_presence
+    - name: adapter_fault_requests_active_unrequested
+      caught_by: adapter_message_active_request_has_cause
+      may_also_break:
+        - adapter_message_active_request_after_rdi
+    - name: adapter_fault_answers_active_in_retrain
+      caught_by: adapter_message_active_response_after_rdi
+      may_also_break:
+        - adapter_message_active_response_after_receiver
+        - sideband_link_response_has_request
+    - name: adapter_fault_answers_before_receiver
+      caught_by: adapter_message_active_response_after_receiver
+      may_also_break:
+        - adapter_message_active_response_after_rdi
+    - name: adapter_fault_enters_before_handshake
+      caught_by: adapter_message_active_after_handshake
+    - name: adapter_fault_leaves_without_remote
+      caught_by: adapter_message_exit_negotiated
+      may_also_break:
+        - link_hierarchy_held_exit_uses_link
+    - name: adapter_fault_requests_exit_unrequested
+      caught_by: adapter_message_exit_request_has_cause
+    - name: adapter_fault_agrees_to_sleep
+      caught_by: adapter_message_pm_request_refused
+    - name: adapter_fault_refuses_sleep_early
+      caught_by: adapter_message_pm_refusal_not_early
+    - name: adapter_fault_refuses_sleep_late
+      caught_by: adapter_message_pm_refusal_in_time
+    - name: adapter_fault_agrees_to_parity
+      caught_by: adapter_message_parity_feature_refused
+    - name: adapter_fault_ignores_parity
+      caught_by: adapter_message_parity_feature_answered
+      may_also_break:
+        - sideband_link_response_in_time
+    - name: adapter_fault_sends_error_message
+      caught_by: adapter_message_no_error_message
+    - name: adapter_fault_gives_up_without_wait
+      caught_by: adapter_message_response_timeout_has_cause
+      may_also_break:
+        - adapter_message_response_timeout_not_early
+    - name: adapter_fault_gives_up_wait_early
+      caught_by: adapter_message_response_timeout_not_early
+    - name: adapter_fault_gives_up_wait_late
+      caught_by: adapter_message_response_wait_ends_in_time
+    - name: adapter_fault_enters_without_rdi
+      caught_by: link_hierarchy_active_needs_rdi
+      may_also_break:
+        - adapter_message_active_after_handshake
+        - link_hierarchy_retrain_exit_after_fdi
+    - name: adapter_fault_retrains_fdi_alone
+      caught_by: link_hierarchy_retrain_from_rdi
+    - name: adapter_fault_hides_retrain
+      caught_by: link_hierarchy_retrain_reaches_fdi
+    - name: adapter_fault_leaves_retrain_first
+      caught_by: link_hierarchy_retrain_exit_after_fdi
+    - name: adapter_fault_errs_fdi_alone
+      caught_by: link_hierarchy_link_error_from_rdi
+    - name: adapter_fault_hides_link_error
+      caught_by: link_hierarchy_link_error_reaches_fdi
+      may_also_break:
+        - link_hierarchy_link_error_exit_after_fdi
+        - link_hierarchy_link_error_exit_has_request
+    - name: adapter_fault_leaves_link_error_first
+      caught_by: link_hierarchy_link_error_exit_after_fdi
+      may_also_break:
+        - link_hierarchy_link_error_reaches_fdi
+        - link_hierarchy_rdi_exit_reaches_fdi
+        - adapter_message_active_request_has_cause
+        - link_hierarchy_fdi_leaves_on_link_error
+        - link_hierarchy_no_word_from_old_link
+        - link_hierarchy_link_error_exit_has_request
+    - name: adapter_fault_hides_rdi_exit
+      caught_by: link_hierarchy_rdi_exit_reaches_fdi
+      may_also_break:
+        - adapter_message_exit_negotiated
+        - link_hierarchy_held_exit_uses_link
+        - adapter_message_exit_request_has_cause
+        - link_hierarchy_link_error_exit_after_fdi
+    - name: adapter_fault_hides_local_exit
+      caught_by: link_hierarchy_local_exit_reaches_rdi
+    - name: adapter_fault_hides_fdi_exit
+      caught_by: link_hierarchy_fdi_exit_reaches_rdi
+      may_also_break:
+        - adapter_message_active_after_handshake
+    - name: adapter_fault_resets_rdi_first
+      caught_by: link_hierarchy_exit_request_follows_fdi
+    - name: adapter_fault_enters_as_rdi_leaves
+      caught_by: link_hierarchy_no_active_as_rdi_leaves
+    - name: adapter_fault_offers_word_in_gap
+      caught_by: link_hierarchy_no_word_as_rdi_leaves
+    - name: adapter_fault_keeps_fdi_stalled
+      caught_by: link_hierarchy_fdi_returns_to_active
+    - name: adapter_fault_leaves_in_training
+      caught_by: link_hierarchy_held_exit_uses_link
+      may_also_break:
+        - adapter_message_exit_negotiated
+    - name: adapter_fault_misses_link_error_pulse
+      caught_by: link_hierarchy_error_passed_down
+    - name: adapter_fault_raises_link_error_unrequested
+      caught_by: link_hierarchy_error_has_cause
+    - name: adapter_fault_retrains_unrequested
+      caught_by: link_hierarchy_retrain_request_has_cause
+    - name: adapter_fault_ignores_retrain
+      caught_by: link_hierarchy_retrain_request_passed_down
+    - name: adapter_fault_changes_word_down
+      caught_by: adapter_data_word_down_correct
+    - name: adapter_fault_changes_word_up
+      caught_by: adapter_data_word_up_correct
+    - name: adapter_fault_hides_bad_word
+      caught_by: adapter_data_word_up_marked_bad
+      may_also_break:
+        - adapter_data_error_up_forwarded
+    - name: adapter_fault_drops_words_before_exit
+      caught_by: adapter_data_words_up_before_exit
+      may_also_break:
+        - adapter_data_error_up_forwarded
+    - name: adapter_fault_drops_words_down
+      caught_by: adapter_data_words_down_all_sent
+      may_also_break:
+        - words_not_judged
+    - name: adapter_fault_drops_words_up
+      caught_by: adapter_data_words_up_all_sent
+      may_also_break:
+        - adapter_data_words_up_before_exit
+        - adapter_data_error_up_forwarded
+        - words_not_judged
+    - name: adapter_fault_hides_maximum_speed
+      caught_by: link_speed_maximum_speed_passed_on
+    - name: adapter_fault_hides_speed
+      caught_by: link_speed_passed_on
+    - name: adapter_fault_hides_width
+      caught_by: link_speed_width_passed_on
+    - name: adapter_fault_requests_twice_for_active
+      caught_by: adapter_message_active_request_once
+      may_also_break:
+        - adapter_message_active_request_after_rdi
+    - name: adapter_fault_forgets_seen_disabled
+      caught_by: exit_priority_disabled_from_link_reset
+    - name: adapter_fault_forgets_remote_disabled
+      caught_by: exit_priority_remote_disabled_followed
+    - name: adapter_fault_forgets_remote_link_reset
+      caught_by: exit_priority_remote_link_reset_followed
+    - name: adapter_fault_forgets_question_in_retrain
+      caught_by: adapter_message_response_timeout_has_cause
+    - name: adapter_fault_forgets_answer_in_retrain
+      caught_by: adapter_message_response_timeout_has_cause
+    - name: adapter_fault_requests_again_after_retrain
+      caught_by: sideband_link_one_link_request_open
+    - name: adapter_fault_counts_old_answer
+      caught_by: adapter_message_active_after_handshake
+    - name: adapter_fault_waits_anew_in_retrain
+      caught_by: adapter_message_response_wait_ends_in_time
+    - name: adapter_fault_requests_behind_open_request
+      caught_by: sideband_link_one_link_request_open
+    - name: adapter_fault_waits_on_after_agreement
+      caught_by: adapter_message_response_timeout_has_cause
+      may_also_break:
+        - adapter_message_no_timeout_after_exit_answer
+    - name: adapter_fault_waits_for_presence
+      caught_by: link_start_passed_on
+
+rules_not_triggered:
+  - reason: this Adapter stores words, checked in d2d_adapter_no_regs
+    rules:
+      - adapter_data_words_down_before_exit
+  - reason: this Adapter waits at random before each step, checked in d2d_adapter_no_regs
+    rules:
+      - link_hierarchy_fdi_leaves_with_rdi
+      - link_hierarchy_remote_exit_in_time
+      - link_hierarchy_exit_wait_ends_in_time
+      - link_hierarchy_agreed_exit_in_time
+  - reason: no registers or reports of bad packets here, checked in d2d_adapter
+    rules:
+      - register_access_answered_in_reset
+  - reason: no registers or reports of bad packets here, checked in d2d_adapter_no_regs
+    rules:
+      - register_access_answer_comes_from_registers
+      - register_access_answer_passed_on
+      - spoiled_packet_bad_parity_reported
+      - spoiled_packet_lost_message_reported
+      - register_access_protocol_access_answered
+      - register_access_target_access_has_request
+      - register_access_target_sender_named
+  - reason: no test here interrupts a Retrain, checked in d2d_adapter
+    rules:
+      - link_hierarchy_canceled_retrain_not_repeated
+  - reason: these tests send no bad packet, checked in d2d_adapter
+    rules:
+      - spoiled_packet_ends_link
+      - spoiled_packet_undefined_message_ends_link
+      - spoiled_packet_undefined_sender_ends_link
+      - spoiled_packet_unknown_packet_ends_link
+      - spoiled_packet_unused_message_dropped
+  - reason: this Adapter has a clock between its data pins, checked in d2d_adapter_no_regs
+    rules:
+      - adapter_data_word_down_at_once
+      - adapter_data_word_up_at_once
+  - reason: checked in d2d_adapter
+    rules:
+      - fdi_layer_clock_before_error_report
+      - fdi_layer_train_error_held_until_reset
+  - reason: this Adapter has no mailbox, checked in d2d_adapter_no_regs
+    rules:
+      - mailbox_answer_of_lost_link_dropped
+      - mailbox_answer_outlasts_error
+      - mailbox_answer_outlasts_link
+      - mailbox_answer_taken_by_tag
+      - mailbox_canceled_access_is_unsupported
+      - mailbox_broken_answer_dropped
+      - mailbox_earliest_answer_taken
+      - mailbox_forged_answer_dropped
+      - mailbox_held_access_ends_in_time
+      - mailbox_late_answer_not_taken
+      - mailbox_link_loss_ends_access
+      - mailbox_lost_accesses_end_link
+      - mailbox_lost_accesses_not_early
+      - mailbox_lost_accesses_reported
+      - mailbox_lost_accesses_shown
+      - mailbox_malformed_access_refused
+      - mailbox_poisoned_answer_refused
+      - mailbox_request_fits_mailbox
+      - mailbox_request_held_in_error
+      - mailbox_request_leaves_with_credit
+      - mailbox_request_sent_once
+      - mailbox_result_carries_data
+      - mailbox_result_carries_header
+      - mailbox_result_fits_completion
+      - mailbox_result_stays
+      - mailbox_result_in_time
+      - mailbox_timeout_is_unsupported
+      - mailbox_timeout_not_early
+      - mailbox_unrequested_answer_dropped
+      - mailbox_unknown_block_still_requested
+      - mailbox_withdrawn_request_not_sent
+  - reason: this Adapter has no mailbox, checked in d2d_adapter
+    rules:
+      - mailbox_access_without_link_refused
+      - mailbox_failed_access_keeps_data
+      - mailbox_link_reset_ends_access
+  - reason: a rule of this design's RDI controller, checked in rdi_controller
+    rules:
+      - rdi_layer_no_stall_in_link_error
+  - reason: this Adapter refuses power management itself and never requests it from the PHY
+    rules:
+      - rdi_layer_pmnak_answered_with_active
+      - rdi_layer_pmnak_requested
+      - rdi_layer_pmnak_exit_requested
+      - rdi_layer_pm_request_held
+  - reason: the packets arrive over a parallel bus, and the wires are checked in
+      tb_selftest_sideband
+    rules:
+      - sideband_link_gap_length
+      - sideband_link_low_when_idle
+      - sideband_link_word_length
+  - reason: this model refuses L1 and L2 as the design does, checked in its
+      place by adapter_message_pm_state_never_entered
+      in d2d_adapter_no_regs
+    rules:
+      - fdi_layer_pm_requested
+      - rdi_layer_pm_requested
+  - reason: FDI has no serial wires for its packets, checked on the link by sideband_link_gap_length
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_gap_length
+  - reason: FDI has no serial wires for its packets, checked on the link by
+      sideband_link_low_when_idle
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_low_when_idle
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_one_link_request_open in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_one_link_request_open
+  - reason: counts credits between two Adapters, which FDI doesn't have, FDI's own are checked
+      by fdi_layer_config_credit_available in tb_selftest_fdi
+    rules:
+      - fdi_sideband_link_register_credit_available
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_response_has_request in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_response_has_request
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_response_in_time in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_response_in_time
+  - reason: FDI has no serial wires for its packets, checked on the link by
+      sideband_link_word_length
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_word_length
+
+situations_elsewhere:
+  left_old_disabled_before_answer:
+    testbench: d2d_adapter_no_regs
+    why: this Adapter keeps RDI in Reset until FDI has left, and answers nobody there
+  left_old_link_reset_before_answer:
+    testbench: d2d_adapter_no_regs
+    why: this Adapter keeps RDI in Reset until FDI has left, and answers nobody there

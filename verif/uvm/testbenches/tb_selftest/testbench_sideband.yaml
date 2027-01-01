@@ -1,0 +1,84 @@
+top: tb_sideband
+
+tests:
+  - sideband_selftest_random_test
+  - sideband_selftest_parallel_test
+  - sideband_selftest_lost_data_test
+
+faults:
+  sideband_selftest_error_test:
+    - name: sideband_error_bad_control_parity
+      caught_by: sideband_packet_control_parity
+    - name: sideband_error_bad_data_parity
+      caught_by: sideband_packet_data_parity
+    - name: sideband_error_reserved_opcode
+      caught_by: sideband_packet_opcode_defined
+    - name: sideband_error_opcode_not_supported
+      caught_by: sideband_packet_opcode_supported
+    - name: sideband_error_undefined_encoding
+      caught_by: sideband_packet_message_defined
+    - name: exchange_error_message_out_of_scope
+      caught_by: sideband_packet_message_supported
+    - name: sideband_error_bad_message_info
+      caught_by: sideband_packet_message_info_legal
+    - name: sideband_error_bad_message_data
+      caught_by: sideband_packet_message_data_legal
+    - name: exchange_error_unlisted_lane_map
+      caught_by: sideband_packet_message_info_legal
+    - name: exchange_error_unlisted_retrain_encoding
+      caught_by: sideband_packet_message_info_legal
+      may_also_break:
+        - sideband_link_response_has_request
+    - name: exchange_error_unlisted_test_setting
+      caught_by: sideband_packet_message_data_legal
+    - name: exchange_error_unlisted_link_speed
+      caught_by: sideband_packet_message_data_legal
+      may_also_break:
+        - sideband_link_response_has_request
+    - name: exchange_error_unlisted_voltage_swing
+      caught_by: sideband_packet_message_data_legal
+    - name: sideband_error_reserved_field_set
+      caught_by: sideband_packet_reserved_fields_zero
+    - name: sideband_error_bad_source
+      caught_by: sideband_packet_source_legal
+    - name: sideband_error_bad_destination
+      caught_by: sideband_packet_destination_legal
+    - name: sideband_error_upper_data_set
+      caught_by: sideband_packet_upper_data_zero
+    - name: sideband_error_misaligned_address
+      caught_by: sideband_packet_address_aligned
+    - name: sideband_error_reserved_status
+      caught_by: sideband_packet_status_legal
+    - name: exchange_error_abort_without_data
+      caught_by: sideband_packet_status_matches_opcode
+    - name: sideband_error_short_gap
+      caught_by: sideband_link_gap_length
+    - name: sideband_error_truncated_packet
+      caught_by: sideband_link_word_length
+    - name: sideband_error_data_high_when_idle
+      caught_by: sideband_link_low_when_idle
+    - name: exchange_error_response_without_request
+      caught_by: sideband_link_response_has_request
+    - name: exchange_error_second_link_request
+      caught_by: sideband_link_one_link_request_open
+    - name: exchange_error_link_error_over_request
+      caught_by: sideband_link_one_link_request_open
+    - name: late_response
+      caught_by: sideband_link_response_in_time
+    - name: no_response
+      caught_by: sideband_link_response_in_time
+    - name: exchange_error_completion_without_request
+      caught_by: sideband_link_completion_has_request
+    - name: exchange_error_completion_with_other_bytes
+      caught_by: sideband_link_completion_echoes_request
+    - name: exchange_error_completion_of_other_length
+      caught_by: sideband_link_completion_fits_request
+    - name: exchange_error_tag_used_twice
+      caught_by: sideband_link_tag_unique
+    - name: exchange_error_too_many_accesses
+      caught_by: sideband_link_register_credit_available
+
+rules_not_triggered:
+  - reason: this is the link, checked in tb_selftest_fdi
+    rules:
+      - sideband_packet_allowed_on_fdi
