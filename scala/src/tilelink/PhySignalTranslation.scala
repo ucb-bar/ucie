@@ -11,12 +11,13 @@ package edu.berkeley.cs.uciedigital.tilelink
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.AfeParams
 import edu.berkeley.cs.uciedigital.logphy.{
-  AfeParams,
   AnalogSignalIO,
   MainbandLanes,
   PatternDefs
 }
+import edu.berkeley.cs.uciedigital.phy.macros.{RxDataLane, TxLaneCtlIO}
 import edu.berkeley.cs.uciedigital.phy.{
   Phy,
   RxIO,
@@ -24,7 +25,6 @@ import edu.berkeley.cs.uciedigital.phy.{
   TxIO,
   TxLaneDigitalCtlIO
 }
-import edu.berkeley.cs.uciedigital.phy.macros.{RxDataLane, TxLaneCtlIO}
 
 class PhySignalTranslation(numLanes: Int, afe: AfeParams) extends RawModule {
   require(afe.mbLanes == numLanes, "controller and PHY lane counts differ")
@@ -73,7 +73,10 @@ class PhySignalTranslation(numLanes: Int, afe: AfeParams) extends RawModule {
     val rxReset = Input(Reset())
   })
 
+  // Clock register block's lock drops in the cycle the rate changes, so it
+  // always speaks for the new one and the request can be answered at once
   io.analog.pllLock := io.pllLock
+  io.analog.freqAck := io.analog.freqReq
   io.rxClkFromTxQReq := io.analog.rxClkFromTxQReq
   io.analog.rxClkFromTxQAck := io.rxClkFromTxQAck
 

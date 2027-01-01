@@ -45,7 +45,7 @@ import edu.berkeley.cs.uciedigital.phy.macros.clocking.{
   PsijRefDiv
 }
 import edu.berkeley.cs.uciedigital.common.LTSMState
-import edu.berkeley.cs.uciedigital.top.UcieDigitalTopParams
+import edu.berkeley.cs.uciedigital.config.LogicalPhyTopParams
 import edu.berkeley.cs.uciedigital.logphy.{
   LogPhyTrainerParams,
   MainbandClockWaveform,
@@ -740,7 +740,7 @@ object Codegen {
     * start some 12 s apart.
     */
   val trainingRetries: Long =
-    (1L << UcieDigitalTopParams.default().logPhy.retryW) - 1
+    (1L << LogicalPhyTopParams.retryW) - 1
 
   /** Reads of `zqCalDone` `zq_calibrate` makes before giving up. A calibration
     * is at most about 170 decisions of 79 controller cycles, some 13,500 chip
@@ -960,9 +960,9 @@ object Codegen {
   val txClkParkLowBit: Int =
     remoteRxPostambleWordsLsb + MainbandClockWaveform.postambleWordsWidth
 
-  // Within the pair at PHY Capability, whose upper half is PHY Control: Rx
-  // Clock Mode Support [12:11] and Rx Clock Mode Select, control bit 5
-  // (`LogPhyRegsGlobal`).
+  // Rx Clock Mode Support is [12:11] of PART_CAPABILITY (`PhyVendorRegBlock`),
+  // as in PHY Capability. Rx Clock Mode Select is bit 5 of PHY Control, the
+  // upper half of the pair at PHY Capability (`LogPhyRegsGlobal`).
   val rxClockModeCapLsb: Int = 11
   val rxClockModeCapMask: Long = 0x3L
   val rxClkModeSelBit: Int = 32 + 5
@@ -4606,7 +4606,7 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
     * partner for a free-running forwarded clock, since the controller's TX
     * would park the clock after the spec's 16 UI, too soon for this RX to hand
     * a burst on. This lets the RX advertise strobe and ask for it in
-    * MBINIT.PARAM (PHY Capability Rx Clock Mode Support 00b, PHY Control Rx
+    * MBINIT.PARAM (PART_CAPABILITY Rx Clock Mode Support 00b, PHY Control Rx
     * Clock Mode Select 0), and has the TX send `words` whole words of postamble
     * after each burst in ACTIVE and in MBTRAIN from VALTRAINCENTER through
     * LINKSPEED (`remote_rx_postamble_words`), as the partner's RX needs.
@@ -4642,19 +4642,21 @@ class Codegen(f: Formatter, params: UcieTLParams = Codegen.ucieParams) {
       )
       body.append(f.formatBlock(b.toString))
     }
-    // PHY Capability with PHY Control above it, both kept but for the two
-    // clock mode fields
-    locally {
-      val b = new StringBuilder
-      val mask = (Codegen.rxClockModeCapMask << Codegen.rxClockModeCapLsb) |
-        (1L << Codegen.rxClkModeSelBit)
-      b.append(
-        f.formatReadReg("regDrv", "phy", f.formatConstantRef("phyCapRsvd"))
+    // What the part offers, then what it asks for. PHY Control is the upper
+    // half of its pair, and PHY Capability below it is read-only.
+    for (
+      (reg, mask) <- Seq(
+        "partCapRsvd" ->
+          (Codegen.rxClockModeCapMask << Codegen.rxClockModeCapLsb),
+        "phyCapRsvd" -> (1L << Codegen.rxClkModeSelBit)
       )
+    ) {
+      val b = new StringBuilder
+      b.append(f.formatReadReg("regDrv", "phy", f.formatConstantRef(reg)))
       b.append(
         f.formatWriteReg(
           "regDrv",
-          f.formatConstantRef("phyCapRsvd"),
+          f.formatConstantRef(reg),
           s"phy & ~${f.formatLong(mask)}"
         )
       )
