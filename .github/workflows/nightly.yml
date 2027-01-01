@@ -1,0 +1,64 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  settings:
+    name: Settings ${{ matrix.settings }}
+    # Forks do not need nightly runs
+    if: ${{ github.repository == 'ucb-bar/ucie' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - serRatio=8
+          - serRatio=16
+          - serRatio=64 bytes=128
+          - lanes=8
+          - ncWidth=8
+    defaults:
+      run:
+        working-directory: scala
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/mill
+            ~/.cache/coursier
+          key: mill-${{ runner.os }}-${{ hashFiles('scala/build.mill', 'scala/mill') }}
+          restore-keys: mill-${{ runner.os }}-
+      - name: Generate controller
+        env:
+          SETTINGS: ${{ matrix.settings }}
+        run: |
+          ./mill verif.runMain edu.berkeley.cs.uciedigital.verif.RtlElab \
+            "$RUNNER_TEMP/rtl" "$SETTINGS"
+
+  links:
+    name: Web links
+    if: ${{ github.repository == 'ucb-bar/ucie' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --no-progress --scheme https '**/*.md'
