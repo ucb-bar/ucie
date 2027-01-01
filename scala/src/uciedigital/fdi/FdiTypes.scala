@@ -1,11 +1,8 @@
-/*
-  FDI encodings. The widths match the spec.
- */
-
 package edu.berkeley.cs.uciedigital.fdi
 
 import chisel3._
 
+/** Codes of pl_protocol. */
 object FDIProtocol extends ChiselEnum {
   val pcieNoManagementTransport = Value("b0000".U(4.W))
   val cxl1NoManagementTransport = Value("b0011".U(4.W))
@@ -22,9 +19,9 @@ object FDIProtocol extends ChiselEnum {
   val streamingWithManagementTransport = Value("b1111".U(4.W))
 }
 
+/** Codes of pl_protocol_flitfmt. */
 object FDIFlitFormat extends ChiselEnum {
-  // The spec calls 0000b Reserved. The Adapter drives it out of reset, before
-  // pl_protocol_vld makes the field meaningful.
+  // Reserved in the spec. Driven until pl_protocol_vld is high.
   val reserved = Value("b0000".U(4.W))
   val rawFormat = Value("b0001".U(4.W))
   val format68B = Value("b0010".U(4.W))
@@ -34,6 +31,7 @@ object FDIFlitFormat extends ChiselEnum {
   val latencyOptimized256BWithOptionalBytes = Value("b0110".U(4.W))
 }
 
+/** Codes of pl_state_sts. */
 object FDIState extends ChiselEnum {
   val reset = Value(0x0.U(4.W))
   val active = Value(0x1.U(4.W))
@@ -46,6 +44,7 @@ object FDIState extends ChiselEnum {
   val disabled = Value(0xc.U(4.W))
 }
 
+/** Codes of lp_state_req. */
 object FDIStateReq extends ChiselEnum {
   val nop = Value(0x0.U(4.W))
   val active = Value(0x1.U(4.W))
@@ -56,8 +55,7 @@ object FDIStateReq extends ChiselEnum {
   val disabled = Value(0xc.U(4.W))
 }
 
-// lp_stream and pl_stream matter only while the matching valid is asserted.
-// This configuration uses only stack0Streaming.
+/** Codes of lp_stream and pl_stream. Only stack0Streaming is used. */
 object StreamId extends ChiselEnum {
   val reserved = Value(0x00.U(8.W))
   val stack0Pcie = Value(0x01.U(8.W))
