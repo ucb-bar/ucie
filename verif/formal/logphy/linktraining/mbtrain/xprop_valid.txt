@@ -1,0 +1,3 @@
+# Bit holds a value only in a valid result with a cumulative result
+training_result_bits_cumulative_bits training_result_valid&&training_result_bits_cumulative_valid
+training_remoteResult_bits_cumulative_bits training_remoteResult_valid&&training_remoteResult_bits_cumulative_valid

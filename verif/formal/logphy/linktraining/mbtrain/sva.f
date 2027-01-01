@@ -1,6 +1,10 @@
-interfaces/D2CHost_props.sv
-interfaces/D2CStep_props.sv
-interfaces/LtsmToMBTrain_props.sv
-interfaces/MBTrainToLtsm_props.sv
-interfaces/TrainerIntf_props.sv
-logphy/linktraining/mbtrain/MBTrainSM_checker.sv
+interfaces/sideband_packet_pkg.sv
+interfaces/phy_message_props.sv
+interfaces/d2c_host_props.sv
+interfaces/d2c_step_props.sv
+interfaces/ltsm_to_mbtrain_props.sv
+interfaces/mbtrain_to_ltsm_props.sv
+interfaces/trainer_intf_props.sv
+interfaces/pattern_reader_ask_props.sv
+logphy/linktraining/mbtrain/mbtrain_sm_fv.sv
+logphy/linktraining/mbtrain/width_left_inv.sv
