@@ -23,42 +23,30 @@ Results for the default settings (`serRatio` 32, 16 Lanes), with one clock and w
 
 ## Proofs
 
-| Layer | Targets proven |
-|---|---|
-| Logical PHY | 39 of 39 |
-| RDI and sideband | 17 of 18 |
-| D2D Adapter | 3 of 5 |
-| FDI and Protocol Layer | 2 of 2 |
-| Registers and resets | 6 of 6 |
-| Shared modules and receive queue | 3 of 3 |
+| Layer | Targets proven | Not finished |
+|---|---|---|
+| Logical PHY | 39 of 39 | |
+| RDI and sideband | 17 of 18 | `logphy_sideband_channel` |
+| D2D Adapter | 3 of 5 | `d2d_adapter`, `d2d_adapter_sep` |
+| FDI and Protocol Layer | 2 of 2 | |
+| Registers and resets | 6 of 6 | |
+| Shared modules and receive queue | 3 of 3 | |
 
-**Needs more proof time:**
+Rules of the two unfinished Adapter targets:
 
-| Target | Rules | Proven with any PHY | Proven only with the PHY in `scala/src/phy` | Not proven |
+| Target | Proven with any PHY | Proven only with the PHY in `scala/src/phy` | Not proven | Total |
 |---|---|---|---|---|
-| `d2d_adapter`, one clock | 506 | 311 | 100 | 95 |
-| `d2d_adapter_sep`, separate clocks | 506 | 235 | 83 | 188 |
+| `d2d_adapter`, one clock | 311 | 100 | 95 | 506 |
+| `d2d_adapter_sep`, separate clocks | 235 | 83 | 188 | 506 |
 
-`make formal` proves 344 and 212 of these rules within its time limit. The others need longer
-Jasper sessions. A few rules are proven only for a remote that sends at most one undefined packet.
+- `make formal` alone proves 344 and 212 of them. The rest need longer Jasper sessions.
+- A few are proven only for a remote that sends at most one undefined packet.
+- Six have a counterexample. Three are timeout cases under [Known limitations](#known-limitations).
+  Three need a PHY that enters Active on RDI without a request or stops its transmit clock there.
 
-Six rules have a counterexample:
-
-- Three show timeout cases listed under [Known limitations](#known-limitations).
-- Three fail only with a PHY that takes RDI to Active without a request, or that stops its transmit
-  clock in Active: `assert_adapter_mainband_none_after_sunk`, `assert_adapter_mainband_taken_passed`
-  and `assert_adapter_state_inband_gone`.
-
-The proof of `logphy_sideband_channel` is not finished.
-
-**Requirements:** 452 of 461 are proven, 8 are optional behavior shown by a trace, and `RDI-XFER-03`
-needs the Adapter proof. The other Adapter requirements are not included yet.
-
-`make formal CHECK=xprop` passes for 57 of 73 targets. 15 others are covered by the check named in
-their `xprop_elsewhere.txt`. `sideband_interface_node` passes `CHECK=copies` instead.
-
-`make requirements` fails at the moment, because the proofs of `d2d_adapter`, `d2d_adapter_sep` and
-`logphy_sideband_channel` are not finished.
+**Requirements:** 452 of 461 are proven and 8 are optional behavior shown by a trace. `RDI-XFER-03`
+needs the Adapter proof. Other Adapter requirements are not included yet. `make requirements` fails
+until all targets are proven.
 
 ## Coverage
 
