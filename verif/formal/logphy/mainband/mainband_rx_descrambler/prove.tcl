@@ -1,12 +1,12 @@
-# The stream and group checks need each lane's register tied to the spec's, as
-# lemmas. Those bits are inductive only together, and the engines find that one
-# lane at a time, so prove them first, lane by lane.
+# Checks of the stream and of the groups require that each lane register
+# equals the spec register. That is proven first, from the step counts and then
+# bit by bit. The groups then depend only on the stream, which is proven UI by
+# UI before them.
 set all [get_property_list -include {type assert}]
-for {set l 0} {$l < 16} {incr l} {
-  set lane {}
-  foreach p $all {
-    if {[string first "g_lane\[$l\].g_state" $p] >= 0} { lappend lane $p }
-  }
-  prove -property $lane -with_proven
+foreach step {step_count next_state_bit state_matches_spec stream_bit
+              stream_matches_spec group_descrambled} {
+  prove -with_proven \
+    -property [lsearch -all -inline -regexp $all \
+      "assert_mainband_rx_descrambler_$step\$"]
 }
 prove -all -with_proven
