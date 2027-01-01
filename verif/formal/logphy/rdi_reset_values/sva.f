@@ -1,0 +1,1 @@
+logphy/rdi_reset_values/rdi_reset_values_fv.sv

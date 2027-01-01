@@ -1,0 +1,8 @@
+# Outputs that hold a value only while another output is high, each with that
+# output. The head of the RX queue drives its routing even while the queue is
+# empty, and the first fault capture holds a packet only once its valid is high.
+sbq_raw sbq_valid
+sbq_ready sbq_valid
+lp_sb_ready_ltsm sbq_valid
+sideband_sbFirstFaultOpcode sideband_sbFirstFaultValid
+sideband_sbFirstFaultHeader sideband_sbFirstFaultValid

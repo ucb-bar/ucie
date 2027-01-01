@@ -1,0 +1,13 @@
+# Blocks with their own targets, which measure their logic. This target checks
+# how the blocks are connected in the PHY. The builds of those targets reset
+# asynchronously while this one resets synchronously, and the park timeout of
+# the reader crossing is 3 x serRatio 8 there and 3 x 32 here.
+PatternReaderCrossHost pattern_reader_cross
+PatternWriterCrossHost pattern_writer_cross
+ScramblerResetCrossing scrambler_reset_crossing
+TogglePulseSource scrambler_reset_crossing
+TogglePulseSink scrambler_reset_crossing
+TogglePulseSource_1 pattern_writer_cross
+TogglePulseSink_1 pattern_writer_cross
+MainbandWidth link_training_sm
+MainbandRxGate mainband_rx_gate

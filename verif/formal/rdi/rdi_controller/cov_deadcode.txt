@@ -1,0 +1,5 @@
+The requester's substate register is two bits wide and has three states, so
+it only ever holds 0 to 2. FSM extraction still guesses STATE_3 and the arc
+from STATE_3 to STATE_0 from the width. The tool's own analysis proves both
+dead, so no stimulus can reach them, and every run lists them in
+cov_deadcode.txt.

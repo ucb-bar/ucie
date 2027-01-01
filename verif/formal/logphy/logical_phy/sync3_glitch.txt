@@ -1,0 +1,6 @@
+# Flop of the source clock in a submodule drives each of these
+LogicalPhy rdiController_io_trdyOpen_REG 1'b0
+LogicalPhy framingErrorSync_REG 1'b0
+LogicalPhy io_rdi_plStallReq_REG 1'b0
+# Delays the arming by a cycle on the control clock, so it crosses no clocks
+PatternReaderCrossHost armSoon local

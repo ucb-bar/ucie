@@ -1,0 +1,7 @@
+# Path of the number of words in the PHY, from the crossing of the register to
+# the reader. The targets of the RX domain hold this input at one value, so
+# they can't check it.
+#,Name,Source Instance,Source Signal,Destination Instance,Destination Signal
+CONNECTION,logical_phy_to_domain_wordsInPhy,lp,_patternReaderCross_io_cross_wordsInPhy,lp.mainbandRx,io_patternCross_wordsInPhy
+CONNECTION,domain_to_cross_wordsInPhy,lp.mainbandRx,io_patternCross_wordsInPhy,lp.mainbandRx.patternCross,io_cross_wordsInPhy
+CONNECTION,cross_to_reader_wordsInPhy,lp.mainbandRx.patternCross,io_wordsInPhy,lp.mainbandRx.patternReader,io_wordsInPhy

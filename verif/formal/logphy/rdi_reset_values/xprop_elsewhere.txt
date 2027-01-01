@@ -1,0 +1,3 @@
+# X check doesn't finish on a block of this size. The copies check of this
+# target covers the same property and leaves nothing open.
+rdi_reset_values

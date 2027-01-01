@@ -1,0 +1,8 @@
+# Data with a valid. While the valid is low the PHY may not use the data.
+lpData a.lpValid && a.lpIrdy
+lpCfg a.lpCfgVld
+mainband_rx_bits_\w+ a.mainband_rx_valid
+localPhyParamSettings_bits_\w+ a.localPhyParamSettings_valid
+trainerCtrl_job_bits_\w+ a.trainerCtrl_job_valid
+rxRecalCtrl_adjust_bits a.rxRecalCtrl_adjust_valid
+job_bits_\w+ a.job_valid
