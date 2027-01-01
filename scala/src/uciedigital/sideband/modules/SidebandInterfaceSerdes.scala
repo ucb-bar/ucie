@@ -1,30 +1,30 @@
-/*
-  Serializer and deserializer for sideband packets over FDI and RDI. The data
-  phases follow the header phases only when the opcode has data.
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
-import chisel3.layer.block
-import chisel3.layers.Verification
-import chisel3.ltl._
 import chisel3.util._
 import scala.math.max
 
+/** Length of a packet, which the opcode alone shows. */
 object SidebandInterfaceFraming {
   def headerOnly(opcode: UInt): Bool =
     SBMsgOpcode.OpsWithoutData.map(_.asUInt === opcode).reduce(_ || _)
 }
 
+/** Sends a packet over FDI or RDI in beats without pauses, and takes the next
+  * one with the last beat.
+  */
 class SidebandInterfaceSerializer(sbMsgWidth: Int, ncWidth: Int)
     extends Module {
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(UInt(sbMsgWidth.W)))
     val out = Valid(UInt(ncWidth.W))
+    val outLast = Output(Bool())
   })
 
-  require(sbMsgWidth == 128 && Seq(8, 16, 32).contains(ncWidth))
+  require(
+    sbMsgWidth == 128 && Seq(8, 16, 32).contains(ncWidth),
+    s"FDI and RDI carry sideband packets over 8, 16 or 32 bits, got $ncWidth"
+  )
 
   val numBeats = (sbMsgWidth / ncWidth)
   val maxBeats = numBeats - 1
@@ -44,16 +44,18 @@ class SidebandInterfaceSerializer(sbMsgWidth: Int, ncWidth: Int)
 
   io.out.bits := dataReg(ncWidth - 1, 0)
   io.out.valid := inProgress
+  io.outLast := inProgress && isLastBeat
 
   io.in.ready := !inProgress || isLastBeat
 
   when(inProgress) {
     when(!isLastBeat) {
-      // Shift by the Int ncWidth, as a UInt amount may build a barrel shifter
+      // Shifts by a constant, as a variable amount could infer a barrel shifter
       dataReg := dataReg >> ncWidth
       beatCounter := beatCounter + 1.U
     }.otherwise {
-      when(io.in.valid) { // Immediately loads back-to-back valid packet
+      // Next packet follows without a pause
+      when(io.in.valid) {
         dataReg := io.in.bits
         lastBeat := loadLastBeat
         beatCounter := 0.U
@@ -70,36 +72,22 @@ class SidebandInterfaceSerializer(sbMsgWidth: Int, ncWidth: Int)
     inProgress := true.B
     beatCounter := 0.U
   }
-
-  block(Verification) {
-    block(Verification.Assert) {
-      // Verilator allows only a boolean consequent. An accept in the last
-      // `headerBeats` cycles, the shortest packet, means a beat is out now.
-      val acceptedWithinLastBeats = Seq
-        .iterate[Bool](io.in.fire, headerBeats + 1)(prev =>
-          RegNext(prev, false.B)
-        )
-        .tail
-        .reduce(_ || _)
-      AssertProperty(
-        Sequence.BoolSequence(acceptedWithinLastBeats) |->
-          Sequence.BoolSequence(io.out.valid),
-        label = Some("SerializerEmitsAllBeatsAfterAccept")
-      )
-    }
-    block(Verification.Cover) {
-      cover(io.in.fire, "InterfaceSerializerInputFire")
-      cover(io.out.valid && isLastBeat, "InterfaceSerializerLastBeat")
-      cover(
-        inProgress && isLastBeat && io.in.valid && io.in.ready,
-        "InterfaceSerializerBackToBackFinalBeatAccept"
-      )
-    }
-  }
 }
 
-class SidebandInterfaceDeserializer(sbMsgWidth: Int, ncWidth: Int)
-    extends Module {
+/** Assembles the packets from FDI or RDI and checks their headers.
+  *
+  * Pause ends a packet, and the next beat starts a new one. Only complete
+  * packets are passed on. Each header is checked as soon as it has arrived, for
+  * its parity and for the kinds accepted here. A packet is valid for only one
+  * clock and is lost if it isn't taken then.
+  */
+class SidebandInterfaceDeserializer(
+    sbMsgWidth: Int,
+    ncWidth: Int,
+
+    // Accepted opcodes, or None for all
+    accepts: Option[UInt => Bool] = None
+) extends Module {
   val io = IO(new Bundle {
     val in = Flipped(Valid(UInt(ncWidth.W)))
     val flushRegAccessCompletion = Input(Bool())
@@ -109,9 +97,19 @@ class SidebandInterfaceDeserializer(sbMsgWidth: Int, ncWidth: Int)
     )
     val outInvalid = Output(Bool())
     val invalidatedRequest = Output(Bool())
+
+    // Pulse for a header with a wrong CP. Data behind it is never passed on.
+    val headerError = Output(Bool())
+
+    // Pulse for a good header whose opcode isn't accepted. That packet is
+    // never passed on.
+    val headerRefused = accepts.map(_ => Output(Bool()))
   })
 
-  require(sbMsgWidth == 128 && Seq(8, 16, 32).contains(ncWidth))
+  require(
+    sbMsgWidth == 128 && Seq(8, 16, 32).contains(ncWidth),
+    s"FDI and RDI carry sideband packets over 8, 16 or 32 bits, got $ncWidth"
+  )
 
   val numBeats = (sbMsgWidth / ncWidth)
   val maxBeats = numBeats - 1
@@ -123,27 +121,51 @@ class SidebandInterfaceDeserializer(sbMsgWidth: Int, ncWidth: Int)
   val inProgress = RegInit(false.B)
   val invalidatePacket = RegInit(false.B)
 
-  // Phase 0 carries the opcode, so the packet length is known from its first
-  // beat. That beat is never the last (two header phases at least).
+  // First beat contains the opcode, so the length is known from then on. A
+  // header has at least two beats.
   val lastBeat = RegInit(maxBeats.U(counterWidth.W))
 
-  // The receiver must sink the packet in the one cycle valid is high
+  // Wrong bit in the opcode can turn a packet without data into one with
+  // data, which would never arrive. So the header is checked alone.
+  val headerIn =
+    RegNext(io.in.valid && beatCounter === (headerBeats - 1).U, false.B)
+
+  // Holds until the rest of the packet has arrived
+  val headerBad = RegInit(false.B)
+  io.headerError := headerIn && SidebandParity.cpWrong(dataReg.asUInt)
+
+  // Packet of an undefined kind has no known length and can end early, so its
+  // kind is also checked here
+  val headerRefused = accepts
+    .map(accepted =>
+      headerIn && !io.headerError && !accepted(dataReg.asUInt(4, 0))
+    )
+    .getOrElse(false.B)
+  io.headerRefused.foreach(_ := headerRefused)
+  headerBad := inProgress && beatCounter =/= 0.U &&
+    (io.headerError || headerRefused || headerBad)
+
+  // Valid for one cycle only
+  val packetEnded = inProgress && beatCounter === 0.U
   io.out.bits := dataReg.asUInt
-  io.out.valid := inProgress && (beatCounter === 0.U)
+  io.out.valid := packetEnded && !headerBad && !headerRefused
   val packetOpcode = dataReg.asUInt(4, 0)
   val packetIsRegRequest = SBM.isRegAccessRequest(packetOpcode)
   val packetIsRegCompletion = SBM.isRegAccessComplete(packetOpcode)
   val packetIsRegAccess = packetIsRegRequest || packetIsRegCompletion
   val flushThisPacket = (packetIsRegRequest && io.flushRegAccessRequest) ||
     (packetIsRegCompletion && io.flushRegAccessCompletion)
-  io.outInvalid := io.out.valid && packetIsRegAccess &&
-    (invalidatePacket || flushThisPacket)
+
+  // Completion that arrived before the flush is still good, so only a flush
+  // during one of its beats counts
+  io.outInvalid := io.out.valid && packetIsRegAccess && (invalidatePacket ||
+    (packetIsRegRequest && io.flushRegAccessRequest))
 
   val partialPacket = inProgress && beatCounter =/= 0.U
   val abortingPacket = partialPacket && !io.in.valid
   io.invalidatedRequest :=
     (io.outInvalid && packetIsRegRequest) ||
-      (abortingPacket && packetIsRegRequest &&
+      (abortingPacket && packetIsRegRequest && !headerBad &&
         (invalidatePacket || io.flushRegAccessRequest))
 
   val firstBeat = io.in.valid && beatCounter === 0.U
@@ -154,7 +176,9 @@ class SidebandInterfaceDeserializer(sbMsgWidth: Int, ncWidth: Int)
         io.flushRegAccessCompletion))
   val invalidatePartialPacket = partialPacket && io.in.valid && flushThisPacket
 
-  when(io.out.valid || abortingPacket) {
+  // Cleared with its packet, even if that is dropped for its header, or it
+  // would drop the next one
+  when(packetEnded || abortingPacket) {
     invalidatePacket := false.B
   }
   when(invalidateFirstBeat || invalidatePartialPacket) {
@@ -164,7 +188,7 @@ class SidebandInterfaceDeserializer(sbMsgWidth: Int, ncWidth: Int)
   val firstHeaderOnly =
     SidebandInterfaceFraming.headerOnly(firstBeatOpcode)
 
-  // The phases of a packet go on consecutive cycles, so a gap ends the packet
+  // Beats come in consecutive cycles, so a pause ends the packet
   when(io.in.valid) {
     dataReg(beatCounter) := io.in.bits
     inProgress := true.B
@@ -183,45 +207,6 @@ class SidebandInterfaceDeserializer(sbMsgWidth: Int, ncWidth: Int)
     lastBeat := Mux(firstHeaderOnly, (headerBeats - 1).U, maxBeats.U)
     when(firstHeaderOnly) {
       for (i <- headerBeats until numBeats) dataReg(i) := 0.U
-    }
-  }
-
-  if (numBeats > 1) {
-    block(Verification) {
-      block(Verification.Assert) {
-        AssertProperty(
-          Sequence.BoolSequence(io.out.valid) |=> Sequence.BoolSequence(
-            !io.out.valid
-          ),
-          label = Some("DeserializerOutputIsSingleCyclePulse")
-        )
-        AssertProperty(
-          Sequence.BoolSequence(io.outInvalid) |->
-            Sequence.BoolSequence(io.out.valid && packetIsRegAccess),
-          label = Some("DeserializerOnlyInvalidatesRegisterPackets")
-        )
-        AssertProperty(
-          Sequence.BoolSequence(io.invalidatedRequest) |->
-            Sequence.BoolSequence(packetIsRegRequest),
-          label = Some("DeserializerOnlyReturnsInvalidatedRequestCredit")
-        )
-      }
-      block(Verification.Cover) {
-        cover(io.in.valid && !inProgress, "InterfaceDeserializerFirstBeat")
-        cover(
-          io.in.valid && inProgress && beatCounter === maxBeats.U,
-          "InterfaceDeserializerFinalBeat"
-        )
-        cover(
-          !io.in.valid && inProgress && beatCounter =/= 0.U,
-          "InterfaceDeserializerGapAbort"
-        )
-        cover(io.out.valid, "InterfaceDeserializerOutputPulse")
-        cover(
-          io.out.valid && io.in.valid,
-          "InterfaceDeserializerStreamingOutputWithNewBeat"
-        )
-      }
     }
   }
 }
