@@ -1,0 +1,120 @@
+# Rules of the list without a check in this testbench, each with the reason.
+# check_rules.py requires every rule of the list either here or in
+# protocol_rule_table.svh, and counts them by these classes.
+#
+# can't trigger     The rule binds this block, but its condition never occurs in
+#                   this design. None of these rules count as shown. The
+#                   formal checks count a prohibition that is kept, so some of
+#                   these rules are listed as proven there.
+# binds others      The rule binds the Adapter or the user of the Protocol
+#                   Layer, or is checked by the clock tools.
+# nothing to break  The rule is a freedom, a recommendation, a size or a
+#                   definition.
+
+can't trigger:
+  - reason: >
+      The register port stays unconnected in this design, which is a
+      decision for the whole project. No module can start a register request,
+      and protocol_error_no_packet_sent checks that lp_cfg stays idle.
+    rules: [
+      FDI-CFG-002, FDI-CFG-005, FDI-CFG-012, FDI-CFG-014, FDI-CFG-015,
+      FDI-CFG-016, FDI-CFG-018, FDI-CFG-020, FDI-CFG-021, FDI-CFG-023,
+      FDI-CFG-028, FDI-CFG-029, FDI-CFG-032, FDI-CFG-034, FDI-CFG-044,
+      FDI-CFG-047, FDI-CFG-049, FDI-CFG-050, FDI-CFG-051, FDI-CFG-052,
+      FDI-CFG-054, FDI-CFG-063, FDI-CFG-068, FDI-CFG-077, FDI-CFG-079,
+      FDI-CFG-080, FDI-TIME-007, FDI-TIME-009, FDI-WAKE-023, FDI-WAKE-028,
+      FDI-CLK-001]
+
+  - reason: >
+      A completion only follows a request, so a legal Adapter sends none
+      here. The robustness tests send some, with every size and every
+      distance, and protocol_error_bad_packet_ends_in_link_error and
+      protocol_error_link_error_has_cause show that the block detects where each one
+      starts and ends.
+    rules: [FDI-CFG-011, FDI-CFG-017, FDI-CFG-022, FDI-CFG-070, FDI-CFG-071,
+            FDI-CFG-072]
+
+  - reason: >
+      protocol_error_no_credit_returned holds lp_cfg_crd at 0 at all times, which
+      leaves no pulse that could be early or without a wake handshake.
+    rules: [FDI-CFG-085, FDI-CFG-087, FDI-CFG-088]
+
+  - reason: >
+      The block has no register that is shared between layers, and none of
+      its own is shadowed in the Adapter.
+    rules: [FDI-CFG-007, FDI-CFG-008, FDI-CFG-030]
+
+  - reason: >
+      It binds a Protocol Layer that gates its clock, and this one never does.
+    rules: [FDI-INIT-007, FDI-WAKE-005, FDI-WAKE-007, FDI-WAKE-032,
+            FDI-WAKE-050, FDI-WAKE-052, FDI-CLK-009, FDI-CLK-011]
+
+binds others:
+  - reason: >
+      A requirement on the user of the Protocol Layer. The words, the state and the
+      settings reach the user unchanged, which their checks verify.
+    rules: [PROT-XFER-001, PROT-FMT-023, FDI-STATE-118, FDI-PIN-057,
+            FDI-PIN-060, FDI-PIN-063]
+
+  - reason: >
+      A requirement on the Adapter, which selects the format and gives
+      lp_linkerror priority over all other requests.
+    rules: [PROT-FMT-008, FDI-ERR-026]
+
+  - reason: >
+      Left to the tool for clock and reset crossings, which reads the whole
+      controller.
+    rules: [FDI-CLK-007, FDI-RST-002]
+
+nothing to break:
+  - reason: >
+      A freedom. The covergroup freedoms shows the runs that used it.
+    rules: [FDI-ERR-017, FDI-XFER-002, FDI-XFER-036, FDI-WAKE-026,
+            FDI-WAKE-039, FDI-RXACT-019, FDI-STATE-076, FDI-STATE-125]
+
+  - reason: >
+      A freedom that has no use without clock gating. lp_wake_req may be held
+      at 1 where dynamic clock gating isn't supported.
+    rules: [FDI-WAKE-014, FDI-WAKE-017, FDI-CLK-008]
+
+  - reason: >
+      A freedom that this block has no use for.
+    rules: [PROT-FMT-010, PROT-FMT-039, PROT-FMT-045, FDI-CFG-025,
+            FDI-PIN-053]
+
+  - reason: >
+      A recommendation.
+    rules: [FDI-WAKE-001, FDI-STALL-003, FDI-STALL-022, FDI-STALL-023]
+
+  - reason: >
+      A size or a direction, fixed by the list of ports or by the build.
+    rules: [PROT-FMT-003, FDI-XFER-001, FDI-XFER-008, FDI-XFER-037,
+            FDI-XFER-040, FDI-XFER-043, FDI-CFG-069, FDI-CFG-083, FDI-PIN-004,
+            FDI-PIN-007]
+
+  - reason: >
+      A definition of a pin, a state or a chapter. The rules based on it
+      have separate checks.
+    rules: [FDI-XFER-003, FDI-XFER-007, FDI-XFER-019, FDI-PIN-040,
+            FDI-CFG-001, FDI-CFG-067, FDI-STATE-027, FDI-STATE-030,
+            FDI-STATE-077]
+
+  - reason: >
+      The pin has no counterpart towards the user, so its use can't be seen.
+      The Adapter puts a random value on pl_stream while pl_valid is 0, and the
+      checks on the words show that it has no effect.
+    rules: [FDI-XFER-016]
+
+  - reason: >
+      Two flows that the spec shows as examples. What this block does in them
+      is checked step by step under FDI-STATE-128, FDI-ERR-022 and
+      PROT-STATE-002. The formal checks reach each flow as a whole with a
+      cover.
+    rules: [FDI-STATE-130, FDI-STATE-134]
+
+  - reason: >
+      One clock for all of FDI, which protocol_layer has by its ports.
+      protocol_layer_sep has separate clocks for the words, and so departs from
+      these rules on purpose, which is a decision for the whole project too.
+    departs: protocol_layer_sep
+    rules: [FDI-CLK-002, FDI-CLK-003, FDI-CLK-004, FDI-CLK-005]
