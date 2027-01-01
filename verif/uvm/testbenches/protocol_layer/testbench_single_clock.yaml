@@ -1,0 +1,457 @@
+design: protocol_layer
+top: tb_single_clock
+random_start_values: true
+
+tests:
+  - protocol_thin_test
+  - protocol_random_test
+  - protocol_reset_test
+  - protocol_requests_test
+  - protocol_state_moves_test
+  - protocol_stall_test
+  - protocol_handshake_test
+  - protocol_error_test
+  - protocol_corner_test
+  - protocol_flushing_user_test
+  - protocol_rare_scene_test
+  - protocol_wish_test
+  - protocol_completion_test
+  - protocol_refusal_test
+  - protocol_late_word_test
+  - protocol_other_format_test
+  - protocol_withdrawing_user_test
+  - protocol_broken_header_test
+  - protocol_unexpected_packet_test
+
+faults:
+  protocol_thin_test:
+    - name: asks_no_active_after_training
+      caught_by: protocol_request_active_requested_when_present
+  protocol_requests_test:
+    - name: waits_for_ignored_way_down
+      caught_by: protocol_request_stable
+      may_also_break:
+        - protocol_request_active_requested_for_user
+    - name: drops_active_in_active
+      caught_by: protocol_request_active_held
+  protocol_wish_test:
+    - name: drops_linkreset_in_retrain
+      caught_by: protocol_request_stable
+    - name: flips_bit_up_in_retrain
+      caught_by: protocol_word_up_before_active
+      may_also_break:
+        - protocol_word_up_fresh_after_link_reset
+        - protocol_word_up_fresh_after_disabled
+        - protocol_word_up_fresh_after_link_error
+  protocol_handshake_test:
+    - name: drops_active_on_way_up
+      caught_by: protocol_request_stable
+  protocol_error_test:
+    - name: swaps_words_up
+      caught_by: protocol_word_up_correct
+      may_also_break:
+        - protocol_word_up_all_delivered
+        - protocol_word_up_before_active
+        - protocol_word_up_fresh_after_link_reset
+        - protocol_word_up_fresh_after_disabled
+        - protocol_word_up_fresh_after_link_error
+    - name: loses_word_after_bad_one
+      caught_by: protocol_word_up_correct
+      may_also_break:
+        - protocol_word_up_all_delivered
+        - protocol_word_up_before_active
+        - protocol_word_up_fresh_after_link_reset
+        - protocol_word_up_fresh_after_disabled
+        - protocol_word_up_fresh_after_link_error
+    - name: loses_nonfatal_bad_word
+      caught_by: protocol_report_correctable_reported
+      may_also_break:
+        - protocol_report_uncorrectable_reported
+      plusargs: +or_expect=protocol_report_uncorrectable_reported
+    - name: loses_report_after_bad_word
+      caught_by: protocol_report_correctable_reported
+  protocol_stall_test:
+    - name: flips_bit_down_in_stall
+      caught_by: protocol_word_down_correct
+      may_also_break:
+        - protocol_offer_word_held
+        - protocol_word_down_fresh_after_link_reset
+        - protocol_word_down_fresh_after_disabled
+        - protocol_word_down_fresh_after_link_error
+  protocol_corner_test:
+    - name: takes_words_while_down
+      caught_by: protocol_word_accepted_as_it_transfers
+      may_also_break:
+        - protocol_word_down_correct
+        - protocol_word_down_fresh_after_link_reset
+        - protocol_word_down_fresh_after_disabled
+        - protocol_word_down_fresh_after_link_error
+  protocol_rare_scene_test:
+    - name: waits_for_ignored_retrain
+      caught_by: protocol_request_active_requested_when_present
+    - name: hides_taken_word
+      caught_by: protocol_word_down_fresh_after_link_error
+      may_also_break:
+        - protocol_word_accepted_as_it_transfers
+        - protocol_word_down_correct
+    - name: keeps_word_presented
+      caught_by: fdi_layer_stall_stops_data
+      may_also_break:
+        - protocol_offer_no_new_word_in_stall
+        - fdi_layer_stall_acknowledge_rise_after_request
+        - fdi_layer_stall_acknowledge_fall_after_request
+        - fdi_layer_stall_request_fall_after_acknowledge
+  protocol_fault_test:
+    - name: fault_loses_word_down
+      caught_by: protocol_word_accepted_as_it_transfers
+    - name: fault_changes_waiting_word
+      caught_by: protocol_offer_word_held
+      may_also_break:
+        - protocol_word_down_correct
+    - name: fault_withdraws_offer
+      caught_by: protocol_offer_held_until_accepted
+      may_also_break:
+        - fdi_layer_flit_without_bubble
+    - name: fault_flips_bit_down
+      caught_by: protocol_word_down_correct
+      may_also_break:
+        - protocol_word_down_fresh_after_link_reset
+        - protocol_word_down_fresh_after_disabled
+        - protocol_word_down_fresh_after_link_error
+      plusargs: +or_expect=protocol_word_down_fresh_after_link_reset,protocol_word_down_fresh_after_disabled,protocol_word_down_fresh_after_link_error
+    - name: fault_loses_word_up
+      caught_by: protocol_word_up_correct
+      may_also_break:
+        - protocol_word_up_all_delivered
+        - protocol_word_up_fresh_after_link_reset
+        - protocol_word_up_fresh_after_disabled
+        - protocol_word_up_fresh_after_link_error
+      plusargs: +or_expect=protocol_word_up_all_delivered,protocol_word_up_fresh_after_link_reset,protocol_word_up_fresh_after_disabled,protocol_word_up_fresh_after_link_error
+    - name: fault_doubles_word_up
+      caught_by: protocol_word_up_correct
+    - name: fault_flips_bit_up
+      caught_by: protocol_word_up_correct
+      may_also_break:
+        - protocol_word_up_fresh_after_link_reset
+        - protocol_word_up_fresh_after_disabled
+        - protocol_word_up_fresh_after_link_error
+      plusargs: +or_expect=protocol_word_up_fresh_after_link_reset,protocol_word_up_fresh_after_disabled,protocol_word_up_fresh_after_link_error
+    - name: fault_sends_in_stall
+      caught_by: fdi_layer_stall_stops_data
+      may_also_break:
+        - protocol_offer_no_new_word_in_stall
+    - name: fault_sends_in_stall
+      caught_by: protocol_offer_no_new_word_in_stall
+      may_also_break:
+        - fdi_layer_stall_stops_data
+    - name: fault_never_answers_stall
+      caught_by: protocol_handshake_stall_answered
+    - name: fault_answers_stall_unrequested
+      caught_by: fdi_layer_stall_acknowledge_rise_after_request
+    - name: fault_never_answers_clock
+      caught_by: protocol_handshake_clock_request_answered
+      may_also_break:
+        - protocol_handshake_clock_request_answered_in_time
+    - name: fault_answers_clock_late
+      caught_by: protocol_handshake_clock_request_answered_in_time
+    - name: fault_opens_receiver_unrequested
+      caught_by: fdi_receiver_status_rise
+    - name: fault_never_shuts_receiver
+      caught_by: protocol_handshake_receiver_closes_eventually
+    - name: fault_requests_without_nop
+      caught_by: protocol_request_nop_shown_in_reset
+      may_also_break:
+        - protocol_request_active_requested_for_user
+        - fdi_layer_reset_request_from_nop
+    - name: fault_forgets_unrequested_reset
+      caught_by: protocol_request_active_requested_for_user
+      may_also_break:
+        - protocol_request_active_requested_when_present
+      plusargs: +or_expect=protocol_request_active_requested_when_present
+    - name: fault_requests_sleep
+      caught_by: protocol_request_no_power_management_requested
+      may_also_break:
+        - protocol_request_active_held
+        - protocol_request_stable
+    - name: fault_hides_exit_request
+      caught_by: protocol_request_user_exit_forwarded
+      may_also_break:
+        - protocol_request_active_has_cause
+    - name: fault_hides_link_error
+      caught_by: protocol_error_link_error_forwarded
+    - name: fault_raises_link_error
+      caught_by: protocol_error_link_error_has_cause
+    - name: fault_hides_fatal_report
+      caught_by: protocol_report_fatal_reported
+    - name: fault_hides_nonfatal_report
+      caught_by: protocol_report_nonfatal_reported
+    - name: fault_hides_correctable_report
+      caught_by: protocol_report_correctable_reported
+    - name: fault_reports_stall_without_cause
+      caught_by: protocol_report_stall_has_cause
+    - name: fault_forgets_protocol
+      caught_by: protocol_report_negotiated_protocol_held
+    - name: fault_names_wrong_stream
+      caught_by: fdi_format_stream_down_legal
+    - name: fault_sends_packet
+      caught_by: protocol_error_no_packet_sent
+      may_also_break:
+        - fdi_layer_wake_before_config
+    - name: fault_returns_credit
+      caught_by: protocol_error_no_credit_returned
+      may_also_break:
+        - fdi_layer_config_credits_within_advertised
+        - fdi_layer_wake_before_config
+    - name: fault_leaves_word_in_reset
+      caught_by: protocol_reset_word_low_out_of_reset
+      may_also_break:
+        - fdi_layer_pins_low_out_of_reset
+    - name: fault_drops_wake_early
+      caught_by: fdi_layer_wake_request_fall_after_acknowledge
+    - name: fault_sends_withdrawn_word
+      caught_by: protocol_word_accepted_as_it_transfers
+      may_also_break:
+        - protocol_word_down_correct
+        - protocol_word_down_fresh_after_link_reset
+        - protocol_word_down_fresh_after_disabled
+        - protocol_word_down_fresh_after_link_error
+    - name: fault_offers_again_in_reset
+      caught_by: protocol_offer_ends_with_active
+      may_also_break:
+        - fdi_layer_no_data_in_reset
+        - protocol_offer_no_offer_after_exit_in_stall
+    - name: fault_ignores_user_word
+      caught_by: protocol_word_down_transfers_eventually
+    - name: fault_passes_bad_word
+      caught_by: protocol_word_bad_dropped
+    - name: fault_repeats_word_after_link_reset
+      caught_by: protocol_word_up_fresh_after_link_reset
+    - name: fault_repeats_word_after_disabled
+      caught_by: protocol_word_up_fresh_after_disabled
+    - name: fault_repeats_word_after_link_error
+      caught_by: protocol_word_up_fresh_after_link_error
+    - name: fault_sends_old_word_after_link_reset
+      caught_by: protocol_word_down_fresh_after_link_reset
+    - name: fault_sends_old_word_after_disabled
+      caught_by: protocol_word_down_fresh_after_disabled
+    - name: fault_sends_old_word_after_link_error
+      caught_by: protocol_word_down_fresh_after_link_error
+    - name: fault_withholds_words_up
+      caught_by: protocol_word_up_all_delivered
+    - name: fault_forgets_presence
+      caught_by: protocol_request_active_requested_when_present
+    - name: fault_never_opens_receiver
+      caught_by: protocol_handshake_receiver_opens_eventually
+    - name: fault_requests_out_of_reset
+      caught_by: protocol_reset_control_low_out_of_reset
+      may_also_break:
+        - fdi_layer_pins_low_out_of_reset
+        - protocol_request_active_has_cause
+    - name: fault_requests_alone
+      caught_by: protocol_request_active_has_cause
+    - name: fault_disables_unrequested
+      caught_by: protocol_request_has_cause
+      may_also_break:
+        - fdi_layer_reset_request_from_nop
+    - name: fault_retrains_in_reset
+      caught_by: protocol_request_reset_request_permitted
+      may_also_break:
+        - protocol_request_has_cause
+        - protocol_request_retrain_only_in_raw_format
+        - fdi_layer_reset_request_from_nop
+    - name: fault_hides_retrain
+      caught_by: protocol_request_user_retrain_forwarded
+    - name: fault_skips_nop_in_retrain
+      caught_by: protocol_request_retrain_ends_with_nop
+      may_also_break:
+        - protocol_request_retrain_ends_with_active
+    - name: fault_stays_at_nop_in_retrain
+      caught_by: protocol_request_retrain_ends_with_active
+    - name: fault_drops_link_error
+      caught_by: protocol_error_link_error_held
+    - name: fault_ends_link_error_early
+      caught_by: protocol_error_link_error_shown_while_requested
+      may_also_break:
+        - protocol_error_link_error_held
+    - name: fault_loses_bad_word_report
+      caught_by: protocol_report_correctable_reported
+      may_also_break:
+        - protocol_report_uncorrectable_reported
+    - name: fault_counts_bad_word_once
+      caught_by: protocol_report_correctable_reported
+    - name: fault_keeps_bad_word_report
+      caught_by: protocol_report_uncorrectable_reported
+      may_also_break:
+        - protocol_report_correctable_reported
+    - name: fault_hides_stall
+      caught_by: protocol_report_stall_shown
+    - name: fault_shows_wrong_status
+      caught_by: protocol_report_status_shown
+    - name: fault_sleeps_after_reset
+      caught_by: no_words_at_end
+    - name: fault_stays_in_reset
+      caught_by: ends_in_reset
+  protocol_completion_test:
+    - name: forgets_bad_packet_in_disabled
+      caught_by: protocol_error_bad_packet_ends_in_link_error
+      may_also_break:
+        - protocol_error_bad_header_ends_in_link_error_immediately
+        - fdi_layer_pmnak_requested
+        - fdi_receiver_valid_to_open_receiver
+        - fdi_receiver_error_to_open_receiver
+        - fdi_bring_up_protocol_is_streaming_raw
+    - name: raises_link_error_twice
+      caught_by: protocol_error_link_error_has_cause
+    - name: refuses_reserved_bits
+      caught_by: protocol_error_link_error_has_cause
+      may_also_break:
+        - fdi_layer_pmnak_requested
+        - fdi_receiver_valid_to_open_receiver
+        - fdi_receiver_error_to_open_receiver
+        - fdi_bring_up_protocol_is_streaming_raw
+  protocol_unexpected_packet_test:
+    - name: resumes_packet_after_gap
+      caught_by: protocol_broken_header_next_packet_accepted
+      may_also_break:
+        - protocol_broken_header_reported_once
+        - protocol_error_bad_header_ends_in_link_error_immediately
+        - protocol_error_bad_packet_ends_in_link_error
+        - protocol_error_link_error_has_cause
+        - fdi_layer_config_credits_all_returned
+        - fdi_layer_pmnak_requested
+        - fdi_receiver_valid_to_open_receiver
+        - fdi_receiver_error_to_open_receiver
+        - fdi_bring_up_protocol_is_streaming_raw
+  protocol_other_format_test:
+    - name: stores_no_format
+      caught_by: protocol_report_negotiated_protocol_held
+    - name: retrains_in_any_format
+      caught_by: protocol_request_retrain_only_in_raw_format
+      may_also_break:
+        - protocol_request_active_held
+        - protocol_request_stable
+  protocol_refusal_test:
+    - name: drops_active_in_pmnak
+      caught_by: protocol_request_pmnak_ends_with_active
+      may_also_break:
+        - protocol_request_stable
+        - fdi_layer_pmnak_requested
+        - fdi_receiver_valid_to_open_receiver
+        - fdi_receiver_error_to_open_receiver
+        - fdi_bring_up_protocol_is_streaming_raw
+  protocol_broken_header_test:
+    - name: tells_bad_packet_twice
+      caught_by: protocol_broken_header_reported_once
+      may_also_break:
+        - protocol_error_link_error_has_cause
+        - fdi_layer_config_credits_all_returned
+        - fdi_layer_pmnak_requested
+        - fdi_receiver_valid_to_open_receiver
+        - fdi_receiver_error_to_open_receiver
+        - fdi_bring_up_protocol_is_streaming_raw
+    - name: tells_bad_header_late
+      caught_by: protocol_error_bad_header_ends_in_link_error_immediately
+      may_also_break:
+        - protocol_error_link_error_has_cause
+        - fdi_layer_config_credits_all_returned
+        - fdi_layer_pmnak_requested
+        - fdi_receiver_valid_to_open_receiver
+        - fdi_receiver_error_to_open_receiver
+        - fdi_bring_up_protocol_is_streaming_raw
+
+rules_not_triggered:
+  - reason: without a register port no packet is requested, checked only in the
+      tests of rules_tolerated
+    rules:
+      - fdi_layer_clock_before_config
+      - fdi_layer_config_credits_all_returned
+      - fdi_layer_config_credit_available
+      - fdi_layer_config_phases_consecutive
+      - protocol_error_bad_header_ends_in_link_error_immediately
+      - protocol_error_bad_packet_ends_in_link_error
+      - protocol_error_no_credit_returned
+      - sideband_packet_address_aligned
+      - sideband_packet_allowed_on_fdi
+      - sideband_packet_control_parity
+      - sideband_packet_data_parity
+      - sideband_packet_destination_legal
+      - sideband_packet_message_defined
+      - sideband_packet_message_info_legal
+      - sideband_packet_message_supported
+      - sideband_packet_opcode_defined
+      - sideband_packet_opcode_supported
+      - sideband_packet_reserved_fields_zero
+      - sideband_packet_source_legal
+      - sideband_packet_status_legal
+      - sideband_packet_status_matches_opcode
+      - sideband_packet_upper_data_zero
+  - reason: the block has no register port and sends no packets, checked in the
+      shared tb_selftest_fdi
+    rules:
+      - fdi_layer_config_credits_within_advertised
+      - fdi_layer_wake_before_config
+  - reason: the design has no pins for Retimer credits
+    rules:
+      - fdi_layer_no_retimer_credit
+  - reason: the block never requests a power management state, checked in the shared tb_selftest_fdi
+    rules:
+      - fdi_layer_pmnak_answered_with_active
+      - fdi_layer_pm_request_held
+  - reason: only a power management state is refused, and the block never requests one, checked only
+      in the tests of rules_tolerated
+    rules:
+      - fdi_layer_pmnak_requested
+      - fdi_layer_pmnak_exit_requested
+      - protocol_request_pmnak_ends_with_active
+  - reason: the block keeps lp_wake_req up, checked in the shared tb_selftest_fdi
+    rules:
+      - fdi_layer_wake_acknowledge_fall_after_request
+      - fdi_layer_wake_request_fall_after_acknowledge
+  - reason: only where the received words have a separate clock, checked in protocol_layer
+    rules:
+      - protocol_report_correctable_counted_once
+      - protocol_report_correctable_reported_eventually
+      - protocol_report_correctable_report_ends
+      - protocol_report_uncorrectable_counted_once
+      - protocol_report_uncorrectable_reported_eventually
+      - protocol_report_uncorrectable_report_ends
+  - reason: only where the words sent have a separate clock, checked in protocol_layer
+    rules:
+      - protocol_offer_ends_after_crossing
+  - reason: this bus carries register accesses, and no link messages or credits
+    rules:
+      - sideband_packet_message_data_legal
+  - reason: only an Adapter that violates the spec sends a broken header,
+      checked only in the tests of
+      rules_tolerated
+    rules:
+      - protocol_broken_header_reported_once
+      - protocol_broken_header_next_packet_accepted
+  - reason: needs L1 or L2, which this design always refuses, checked in its
+      place by adapter_message_pm_state_never_entered
+      in d2d_adapter_no_regs
+    rules:
+      - fdi_layer_pm_requested
+
+rules_tolerated:
+  - reason: the Adapter model breaks these rules in the tests of an Adapter that violates the spec
+    tests:
+      - protocol_completion_test
+      - protocol_refusal_test
+      - protocol_late_word_test
+      - protocol_other_format_test
+      - protocol_withdrawing_user_test
+      - protocol_broken_header_test
+      - protocol_unexpected_packet_test
+    rules:
+      - fdi_layer_pmnak_requested
+      - fdi_receiver_valid_to_open_receiver
+      - fdi_receiver_error_to_open_receiver
+      - fdi_bring_up_protocol_is_streaming_raw
+
+rules_dropped:
+  never:
+    - protocol_request_retrain_ends_with_nop
+  often:
+    - protocol_word_down_transfers_eventually
+coverage_plusargs: +transmit_clock=real

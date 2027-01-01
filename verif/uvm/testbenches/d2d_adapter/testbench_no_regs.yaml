@@ -1,0 +1,834 @@
+design: d2d_adapter_sep
+top: tb_no_regs
+random_start_values: true
+has_forwarded_clock: true
+
+one_clock_mode:
+  adapter_opening_error_test:
+    - free_running
+  access_fault_drops_error_after_opening:
+    - free_running
+  access_fault_shuts_receiver_late:
+    - free_running
+  adapter_lone_edge_test:
+    - gated
+  access_fault_waits_for_fifth_silence:
+    - gated
+  access_fault_waits_for_ever_in_silence:
+    - gated
+  access_fault_waits_for_ever_after_answer:
+    - gated
+  access_fault_lingers_behind_rdi:
+    - gated
+  access_fault_lingers_in_transmit_stop:
+    - gated
+  access_fault_takes_second_round_trip:
+    - free_running
+
+judged_in_each_clock_mode:
+  - next_link_up_after_old_request
+
+fixed_seeds:
+  adapter_lost_request_test:
+    - 20
+  adapter_canceled_request_test:
+    - 10
+  adapter_late_message_test:
+    - 102
+  adapter_lost_retrain_test:
+    - 3
+  adapter_changed_settings_test:
+    - 102
+
+tests:
+  - adapter_bring_up_test
+  - adapter_random_test
+  - adapter_failed_training_test
+  - adapter_failed_link_test
+  - adapter_short_reset_test
+  - adapter_clocks_test
+  - adapter_reset_test
+  - adapter_requests_test
+  - adapter_remote_access_test
+  - adapter_mailbox_test
+  - adapter_long_stall_test
+  - adapter_poisoned_answer_test
+  - adapter_mailbox_exit_test
+  - adapter_lost_request_test
+  - adapter_error_answer_test
+  - adapter_error_request_test
+  - adapter_cut_timeout_test
+  - adapter_short_timeout_test
+  - adapter_unasked_answer_test
+  - adapter_reserved_info_test
+  - adapter_dead_remote_test
+  - adapter_starved_mailbox_test
+  - adapter_open_tags_test
+  - adapter_credit_in_request_test
+  - adapter_early_answer_test
+  - adapter_broken_answer_test
+  - adapter_early_stall_test
+  - adapter_own_way_out_test
+  - adapter_answer_after_reset_test
+  - adapter_canceled_request_test
+  - adapter_framing_error_test
+  - adapter_opening_error_test
+  - adapter_held_exit_test
+  - adapter_local_exit_test
+  - adapter_changed_exit_test
+  - adapter_both_exits_test
+  - adapter_held_request_test
+  - adapter_refusal_test
+  - adapter_refusal_moment_test
+  - adapter_refused_sleep_test
+  - adapter_both_sleep_test
+  - adapter_lost_exit_test
+  - adapter_disturbed_entry_test
+  - adapter_reset_moment_test
+  - adapter_spoiled_packet_test
+  - adapter_undefined_message_test
+  - adapter_undefined_info_test
+  - adapter_unknown_packet_test
+  - adapter_undefined_sender_test
+  - adapter_many_packets_test
+  - adapter_unused_message_test
+  - adapter_empty_header_test
+  - adapter_packet_burst_test
+  - adapter_unpaid_answer_test
+  - adapter_withheld_wake_test
+  - adapter_request_burst_test
+  - adapter_waiting_answer_test
+  - adapter_busy_retrain_test
+  - adapter_dropped_request_test
+  - adapter_crossing_request_test
+  - adapter_long_training_test
+  - adapter_forged_answer_test
+  - adapter_management_packet_test
+  - adapter_queued_message_test
+  - adapter_queued_active_test
+  - adapter_late_message_test
+  - adapter_early_release_test
+  - adapter_broken_stall_test
+  - adapter_lone_stall_test
+  - adapter_waiting_phy_test
+  - adapter_short_ready_test
+  - adapter_early_ready_test
+  - adapter_stalled_ready_test
+  - adapter_close_stalls_test
+  - adapter_old_word_test
+  - adapter_unasked_link_test
+  - adapter_held_stall_test
+  - adapter_failed_again_test
+  - adapter_crossed_failure_test
+  - adapter_late_stop_test
+  - adapter_slow_registers_test
+  - adapter_register_burst_test
+  - adapter_meeting_requests_test
+  - adapter_careless_receiver_test
+  - adapter_extra_request_test
+  - adapter_cut_refusal_test
+  - adapter_failed_exchange_test
+  - adapter_fatal_error_test
+  - adapter_held_reset_test
+  - adapter_timeout_test
+  - adapter_extended_timeout_test
+  - adapter_full_timeout_test
+  - adapter_changed_settings_test
+  - adapter_endless_wait_test
+  - adapter_lost_presence_test
+  - adapter_stalled_exchange_test
+  - adapter_stalled_request_test
+  - adapter_last_stall_test
+  - adapter_foreign_stall_test
+  - adapter_retrained_wait_test
+  - adapter_outlived_request_test
+  - adapter_retrained_entry_test
+  - adapter_shared_code_test
+  - adapter_slow_receiver_test
+  - adapter_queued_request_test
+  - adapter_withdrawn_disable_test
+  - adapter_late_disable_test
+  - adapter_second_exit_test
+  - adapter_early_training_test
+  - adapter_exchange_exit_test
+  - adapter_old_stall_test
+  - adapter_old_exit_test
+  - adapter_both_disabled_test
+  - adapter_resting_exit_test
+  - adapter_silent_exit_test
+  - adapter_awaited_answer_test
+  - adapter_granted_exit_test
+  - adapter_shut_receiver_test
+  - adapter_passed_active_test
+  - adapter_stalled_answer_test
+  - adapter_last_words_test
+  - adapter_stalled_exit_test
+  - adapter_lone_edge_test
+  - adapter_led_exit_test
+  - adapter_overtaken_exit_test
+  - adapter_lost_retrain_test
+
+# Stimulus that our own Protocol Layer and PHY are proven not to give. These are
+# broken stall handshakes, a wrong lp_rx_active_sts, a training that begins in
+# LinkReset or Disabled, and packets over FDI that aren't requests or have no
+# credit
+outside_coverage:
+  - adapter_broken_stall_test
+  - adapter_careless_receiver_test
+  - adapter_early_training_test
+  - adapter_many_packets_test
+  - adapter_packet_burst_test
+  - adapter_undefined_sender_test
+
+faults:
+  adapter_access_error_test:
+    - name: access_fault_loses_completion
+      caught_by: register_access_completed
+    - name: access_fault_completes_twice
+      caught_by: register_access_local_completion_has_request
+    - name: access_fault_answers_remote_twice
+      caught_by: register_access_remote_completion_has_request
+      may_also_break:
+        - register_access_no_answer_to_old_link
+    - name: access_fault_accesses_twice
+      caught_by: register_access_target_access_has_request
+    - name: access_fault_hides_access
+      caught_by: register_access_answer_comes_from_registers
+      may_also_break:
+        - register_access_protocol_access_answered
+    - name: access_fault_hides_access
+      caught_by: register_access_protocol_access_answered
+      may_also_break:
+        - register_access_answer_comes_from_registers
+    - name: access_fault_changes_answer
+      caught_by: register_access_answer_passed_on
+    - name: access_fault_answers_poison
+      caught_by: register_access_poison_refused
+    - name: access_fault_serves_reserved_block
+      caught_by: register_access_reserved_locator_refused
+    - name: access_fault_answers_old_request
+      caught_by: register_access_no_answer_to_old_link
+    - name: access_fault_drops_training_access
+      caught_by: register_access_training_access_answered
+      may_also_break:
+        - register_access_completed
+    - name: access_fault_serves_broken_request
+      caught_by: register_access_broken_request_refused
+    - name: access_fault_loses_answer_beside_twin
+      caught_by: register_access_completed
+    - name: access_fault_answers_twice_beside_twin
+      caught_by: register_access_remote_completion_has_request
+      may_also_break:
+        - register_access_local_completion_has_request
+    - name: access_fault_answers_twice_beside_twin
+      caught_by: register_access_local_completion_has_request
+      may_also_break:
+        - register_access_remote_completion_has_request
+    - name: access_fault_serves_undefined_destination
+      caught_by: register_access_undefined_destination_refused
+    - name: access_fault_stays_after_agreed_exit
+      caught_by: adapter_message_agreed_exit_taken
+      may_also_break:
+        - adapter_message_active_after_handshake
+    - name: access_fault_sends_long_after_reset
+      caught_by: mailbox_request_sent_once
+    - name: access_fault_sends_withdrawn_request
+      caught_by: mailbox_withdrawn_request_not_sent
+    - name: access_fault_completes_nothing_on_fdi
+      caught_by: fdi_sideband_link_completion_has_request
+      may_also_break:
+        - fdi_sideband_link_tag_unique
+    - name: access_fault_completes_other_bytes_on_fdi
+      caught_by: fdi_sideband_link_completion_echoes_request
+    - name: access_fault_completes_other_length_on_fdi
+      caught_by: fdi_sideband_link_completion_fits_request
+    - name: access_fault_reuses_tag_on_fdi
+      caught_by: fdi_sideband_link_tag_unique
+    - name: access_fault_answers_nobody_after_loss
+      caught_by: sideband_link_response_has_request
+    - name: access_fault_refuses_sleep_early
+      caught_by: adapter_message_pm_refusal_not_early
+    - name: access_fault_refuses_sleep_late
+      caught_by: adapter_message_pm_refusal_in_time
+    - name: access_fault_sends_twice
+      caught_by: mailbox_request_sent_once
+    - name: access_fault_changes_request
+      caught_by: mailbox_request_fits_mailbox
+    - name: access_fault_changes_status
+      caught_by: mailbox_result_fits_completion
+    - name: access_fault_changes_data
+      caught_by: mailbox_result_carries_data
+    - name: access_fault_changes_header
+      caught_by: mailbox_result_carries_header
+    - name: access_fault_takes_forged_answer
+      caught_by: mailbox_forged_answer_dropped
+      may_also_break:
+        - mailbox_timeout_is_unsupported
+        - mailbox_timeout_not_early
+    - name: access_fault_takes_unrequested_answer
+      caught_by: mailbox_unrequested_answer_dropped
+      may_also_break:
+        - mailbox_late_answer_not_taken
+        - mailbox_timeout_is_unsupported
+        - mailbox_timeout_not_early
+        - mailbox_lost_accesses_reported
+        - mailbox_lost_accesses_end_link
+    - name: access_fault_drops_earliest_answer
+      caught_by: mailbox_earliest_answer_taken
+      may_also_break:
+        - mailbox_result_fits_completion
+        - mailbox_result_carries_header
+        - mailbox_result_carries_data
+    - name: access_fault_takes_late_answer
+      caught_by: mailbox_late_answer_not_taken
+      may_also_break:
+        - mailbox_timeout_is_unsupported
+    - name: access_fault_goes_by_destination
+      caught_by: mailbox_answer_taken_by_tag
+      may_also_break:
+        - mailbox_result_fits_completion
+        - mailbox_result_carries_header
+        - mailbox_result_carries_data
+        - mailbox_earliest_answer_taken
+    - name: access_fault_holds_access_for_ever
+      caught_by: access_kept_open
+    - name: access_fault_holds_access_until_reset
+      caught_by: mailbox_result_in_time
+    - name: access_fault_takes_no_access_after_reset
+      caught_by: access_kept_open
+    - name: access_fault_keeps_access_without_link
+      caught_by: mailbox_link_loss_ends_access
+    - name: access_fault_loses_last_answer
+      caught_by: mailbox_answer_outlasts_link
+      may_also_break:
+        - mailbox_result_fits_completion
+        - mailbox_result_carries_header
+        - mailbox_result_carries_data
+    - name: access_fault_loses_answer_in_error
+      caught_by: mailbox_answer_outlasts_error
+      may_also_break:
+        - mailbox_result_fits_completion
+        - mailbox_result_carries_header
+        - mailbox_result_carries_data
+        - mailbox_answer_outlasts_link
+    - name: access_fault_loses_answer_at_limit
+      caught_by: mailbox_lost_accesses_end_link
+      may_also_break:
+        - mailbox_lost_accesses_reported
+    - name: access_fault_counts_cut_access
+      caught_by: mailbox_canceled_access_is_unsupported
+    - name: access_fault_sends_in_error
+      caught_by: mailbox_request_held_in_error
+      may_also_break:
+        - mailbox_timeout_not_early
+    - name: access_fault_ends_held_access
+      caught_by: mailbox_held_access_ends_in_time
+    - name: access_fault_counts_held_access
+      caught_by: mailbox_canceled_access_is_unsupported
+    - name: access_fault_reports_held_access
+      caught_by: mailbox_lost_accesses_not_early
+    - name: access_fault_takes_answer_of_lost_link
+      caught_by: mailbox_answer_of_lost_link_dropped
+      may_also_break:
+        - mailbox_result_fits_completion
+        - mailbox_result_carries_header
+        - mailbox_result_carries_data
+    - name: access_fault_gives_error_after_loss
+      caught_by: mailbox_answer_of_lost_link_dropped
+      may_also_break:
+        - mailbox_timeout_is_unsupported
+        - mailbox_timeout_not_early
+    - name: access_fault_accepts_poisoned_answer
+      caught_by: mailbox_poisoned_answer_refused
+    - name: access_fault_succeeds_without_answer
+      caught_by: mailbox_timeout_is_unsupported
+      may_also_break:
+        - mailbox_lost_accesses_shown
+    - name: access_fault_gives_error_early
+      caught_by: mailbox_timeout_is_unsupported
+      may_also_break:
+        - mailbox_lost_accesses_reported
+        - mailbox_lost_accesses_end_link
+    - name: access_fault_gives_up_early
+      caught_by: mailbox_timeout_not_early
+      may_also_break:
+        - mailbox_lost_accesses_reported
+        - mailbox_lost_accesses_end_link
+    - name: access_fault_waits_too_long
+      caught_by: mailbox_result_in_time
+    - name: access_fault_keeps_request_back
+      caught_by: mailbox_request_leaves_with_credit
+    - name: access_fault_misses_credit_in_request
+      caught_by: mailbox_request_leaves_with_credit
+      may_also_break:
+        - sideband_link_completion_fits_request
+    - name: access_fault_ignores_unknown_block
+      caught_by: mailbox_unknown_block_still_requested
+    - name: access_fault_reports_early
+      caught_by: mailbox_lost_accesses_not_early
+    - name: access_fault_hides_report
+      caught_by: mailbox_lost_accesses_reported
+    - name: access_fault_hides_last_timeout
+      caught_by: mailbox_lost_accesses_shown
+    - name: access_fault_keeps_link
+      caught_by: mailbox_lost_accesses_end_link
+      may_also_break:
+        - mailbox_timeout_not_early
+        - mailbox_lost_accesses_reported
+        - mailbox_unknown_block_still_requested
+    - name: access_fault_accepts_malformed
+      caught_by: mailbox_malformed_access_refused
+    - name: access_fault_takes_any_stall
+      caught_by: mailbox_result_in_time
+    - name: access_fault_starts_over_in_retrain
+      caught_by: mailbox_result_in_time
+    - name: access_fault_ignores_stall
+      caught_by: mailbox_timeout_not_early
+    - name: access_fault_loses_answer
+      caught_by: mailbox_result_fits_completion
+      may_also_break:
+        - mailbox_result_carries_header
+        - mailbox_result_carries_data
+        - mailbox_earliest_answer_taken
+        - mailbox_answer_taken_by_tag
+    - name: access_fault_clears_tags_in_link_reset
+      caught_by: sideband_link_tag_unique
+    - name: access_fault_takes_answer_of_reset_access
+      caught_by: mailbox_result_fits_completion
+      may_also_break:
+        - mailbox_result_carries_header
+        - mailbox_result_carries_data
+    - name: access_fault_takes_late_stall
+      caught_by: mailbox_result_stays
+      may_also_break:
+        - mailbox_result_in_time
+        - mailbox_result_fits_completion
+        - mailbox_result_carries_header
+        - mailbox_result_carries_data
+    - name: access_fault_ends_with_broken_answer
+      caught_by: mailbox_broken_answer_dropped
+      may_also_break:
+        - mailbox_timeout_not_early
+    - name: access_fault_takes_broken_answer
+      caught_by: mailbox_broken_answer_dropped
+      may_also_break:
+        - mailbox_timeout_not_early
+        - mailbox_timeout_is_unsupported
+    - name: access_fault_loses_result
+      caught_by: mailbox_access_finished
+    - name: access_fault_hides_parity_report
+      caught_by: spoiled_packet_bad_parity_reported
+    - name: access_fault_repeats_parity_report
+      caught_by: spoiled_packet_parity_report_has_cause
+    - name: access_fault_hides_lost_message
+      caught_by: spoiled_packet_lost_message_reported
+    - name: access_fault_repeats_lost_message
+      caught_by: spoiled_packet_lost_message_report_has_cause
+    - name: access_fault_keeps_spoiled_link
+      caught_by: spoiled_packet_ends_link
+    - name: access_fault_keeps_undefined_link
+      caught_by: spoiled_packet_undefined_message_ends_link
+    - name: access_fault_keeps_unknown_link
+      caught_by: spoiled_packet_unknown_packet_ends_link
+    - name: access_fault_keeps_link_of_nobody
+      caught_by: spoiled_packet_undefined_sender_ends_link
+    - name: access_fault_names_wrong_sender
+      caught_by: register_access_target_sender_named
+    - name: access_fault_ends_link_for_nothing
+      caught_by: spoiled_packet_unused_message_dropped
+    - name: access_fault_requests_rdi_for_sleep
+      caught_by: adapter_message_pm_state_never_entered
+    - name: access_fault_takes_reset_bit_for_request
+      caught_by: adapter_message_reset_bit_has_no_effect
+      may_also_break:
+        - adapter_message_exit_request_has_cause
+    - name: access_fault_answers_late_in_retrain
+      caught_by: adapter_message_pm_refused_at_once_in_retrain
+    - name: access_fault_offers_old_word
+      caught_by: link_hierarchy_no_word_from_old_link
+    - name: access_fault_offers_word_in_link_error
+      caught_by: link_hierarchy_no_word_from_old_link
+    - name: access_fault_requests_after_stall
+      caught_by: rdi_layer_no_data_in_reset
+    - name: access_fault_misses_early_ready
+      caught_by: link_hierarchy_fdi_returns_to_active
+    - name: access_fault_takes_ready_under_stall
+      caught_by: link_hierarchy_fdi_waits_for_rdi
+      may_also_break:
+        - link_hierarchy_no_word_as_rdi_leaves
+        - link_hierarchy_no_word_from_old_link
+        - link_hierarchy_no_active_as_rdi_leaves
+        - link_hierarchy_retrain_reaches_fdi
+        - link_hierarchy_error_has_cause
+    - name: access_fault_misses_ready_after_stall
+      caught_by: link_hierarchy_fdi_returns_to_active
+    - name: access_fault_stalls_fdi_in_link_error
+      caught_by: fdi_layer_no_stall_in_link_error
+    - name: access_fault_keeps_fdi_up
+      caught_by: link_hierarchy_fdi_leaves_on_link_error
+    - name: access_fault_keeps_late_fdi_up
+      caught_by: link_hierarchy_fdi_leaves_on_link_error
+    - name: access_fault_keeps_late_fdi_in_exit
+      caught_by: link_hierarchy_fdi_leaves_with_rdi
+      may_also_break:
+        - link_hierarchy_answered_exit_followed
+        - exit_priority_remote_link_reset_followed
+        - exit_priority_remote_disabled_followed
+        - fdi_layer_transition_legal
+        - fdi_bring_up_presence_held_while_link_up
+        - fdi_layer_max_speed_changes_only_in_reset
+        - fdi_layer_no_data_in_reset
+        - training_pin_passed_on
+        - link_hierarchy_rdi_exit_reaches_fdi
+    - name: access_fault_lingers_after_request
+      caught_by: link_hierarchy_remote_exit_in_time
+    - name: access_fault_leaves_link_error_alone
+      caught_by: link_hierarchy_link_error_exit_needs_rdi
+    - name: access_fault_leaves_link_error_unrequested
+      caught_by: link_hierarchy_link_error_exit_has_request
+    - name: access_fault_forgets_missed_exit
+      caught_by: link_hierarchy_rdi_exit_reaches_fdi
+    - name: access_fault_forgets_crossed_failure
+      caught_by: link_hierarchy_link_error_reaches_fdi
+      may_also_break:
+        - link_hierarchy_link_error_exit_after_fdi
+    - name: access_fault_takes_other_exit
+      caught_by: adapter_message_exit_negotiated
+      may_also_break:
+        - exit_priority_exit_has_new_cause
+        - link_hierarchy_rdi_exit_reaches_fdi
+        - link_hierarchy_fdi_exit_reaches_rdi
+        - link_hierarchy_local_exit_reaches_rdi
+    - name: access_fault_requests_ahead_of_fdi
+      caught_by: link_hierarchy_link_error_exit_after_fdi
+    - name: access_fault_keeps_request_for_good
+      caught_by: link_hierarchy_link_error_exit_has_request
+    - name: access_fault_keeps_request_a_clock
+      caught_by: link_hierarchy_link_error_exit_has_request
+    - name: access_fault_requests_in_link_error
+      caught_by: link_hierarchy_link_error_exit_has_request
+    - name: access_fault_outlasts_exit_wait
+      caught_by: link_hierarchy_exit_wait_ends_in_time
+    - name: access_fault_lingers_after_answer
+      caught_by: link_hierarchy_answered_exit_followed
+    - name: access_fault_requests_in_lost_retrain
+      caught_by: adapter_message_active_request_after_rdi
+    - name: access_fault_enters_in_lost_retrain
+      caught_by: adapter_message_active_after_handshake
+    - name: access_fault_enters_active_twice
+      caught_by: adapter_message_one_pass_through_active
+      may_also_break:
+        - adapter_message_agreed_exit_taken
+        - adapter_message_active_after_handshake
+    - name: access_fault_answers_active_again
+      caught_by: adapter_message_one_pass_through_active
+    - name: access_fault_keeps_fdi_up_after_pass
+      caught_by: link_hierarchy_fdi_leaves_with_rdi
+      may_also_break:
+        - fdi_layer_transition_legal
+        - link_hierarchy_exit_request_follows_fdi
+        - fdi_bring_up_presence_held_while_link_up
+        - fdi_layer_max_speed_changes_only_in_reset
+        - fdi_layer_no_data_in_reset
+        - training_pin_passed_on
+        - link_hierarchy_rdi_exit_reaches_fdi
+        - link_hierarchy_agreed_exit_in_time
+    - name: access_fault_drops_later_disabled
+      caught_by: exit_priority_disabled_from_link_reset
+    - name: access_fault_lingers_after_both_answers
+      caught_by: link_hierarchy_agreed_exit_in_time
+    - name: access_fault_shuts_path_in_stall
+      caught_by: adapter_data_words_up_before_exit
+      may_also_break:
+        - adapter_data_error_up_forwarded
+    - name: access_fault_holds_path_for_ever
+      caught_by: link_hierarchy_fdi_leaves_with_rdi
+      may_also_break:
+        - link_hierarchy_exit_wait_ends_in_time
+    - name: access_fault_holds_fdi_for_rdi
+      caught_by: link_hierarchy_agreed_exit_in_time
+    - name: access_fault_lingers_after_agreed_exit
+      caught_by: link_hierarchy_agreed_exit_in_time
+    - name: access_fault_takes_second_round_trip
+      caught_by: link_hierarchy_fdi_leaves_with_rdi
+      may_also_break:
+        - fdi_layer_transition_legal
+        - link_hierarchy_exit_request_follows_fdi
+        - fdi_bring_up_presence_held_while_link_up
+        - fdi_layer_max_speed_changes_only_in_reset
+        - fdi_layer_no_data_in_reset
+        - training_pin_passed_on
+        - link_hierarchy_rdi_exit_reaches_fdi
+        - link_hierarchy_remote_exit_in_time
+        - exit_priority_remote_link_reset_followed
+    - name: access_fault_keeps_fdi_up_in_exit
+      caught_by: link_hierarchy_fdi_leaves_with_rdi
+      may_also_break:
+        - link_hierarchy_exit_request_follows_fdi
+        - link_hierarchy_remote_exit_in_time
+        - fdi_layer_transition_legal
+        - fdi_bring_up_presence_held_while_link_up
+        - fdi_layer_max_speed_changes_only_in_reset
+        - fdi_layer_no_data_in_reset
+        - training_pin_passed_on
+        - link_hierarchy_rdi_exit_reaches_fdi
+    - name: access_fault_shuts_receiver_late
+      caught_by: link_hierarchy_agreed_exit_in_time
+    - name: access_fault_waits_for_fifth_silence
+      caught_by: link_hierarchy_agreed_exit_in_time
+    - name: access_fault_waits_for_ever_in_silence
+      caught_by: link_hierarchy_agreed_exit_in_time
+    - name: access_fault_waits_for_ever_after_answer
+      caught_by: link_hierarchy_answered_exit_followed
+    - name: access_fault_lingers_behind_rdi
+      caught_by: link_hierarchy_fdi_leaves_with_rdi
+    - name: access_fault_lingers_in_transmit_stop
+      caught_by: link_hierarchy_fdi_leaves_with_rdi
+    - name: access_fault_keeps_old_request
+      caught_by: next_link_stays_up_after_old_request
+      may_also_break:
+        - adapter_message_exit_negotiated
+        - exit_priority_exit_has_new_cause
+        - sideband_link_response_has_request
+        - rdi_layer_config_credits_within_advertised
+    - name: access_fault_keeps_next_link_down
+      caught_by: next_link_up_after_old_request
+      may_also_break:
+        - link_start_passed_on
+    - name: access_fault_keeps_stalled_link_down
+      caught_by: next_link_up_after_old_request
+      may_also_break:
+        - link_start_passed_on
+    - name: access_fault_never_answers_link_reset
+      caught_by: exit_answer_link_reset_answered_in_time
+    - name: access_fault_never_answers_link_reset_of_training
+      caught_by: exit_answer_link_reset_answered_in_time
+    - name: access_fault_answers_link_reset_late
+      caught_by: exit_answer_link_reset_answered_in_time
+    - name: access_fault_never_answers_disable
+      caught_by: exit_answer_disable_answered_in_time
+    - name: access_fault_answers_late_without_wait
+      caught_by: sideband_link_response_in_time
+      may_also_break:
+        - exit_answer_link_reset_answered_in_time
+    - name: access_fault_answers_late_after_wait
+      caught_by: sideband_link_response_in_time
+      may_also_break:
+        - exit_answer_link_reset_answered_in_time
+    - name: access_fault_keeps_ready_low
+      caught_by: rdi_layer_stall_pending_word_accepted
+      may_also_break:
+        - fdi_layer_stall_pending_word_accepted
+    - name: access_fault_hides_link_error_of_timeout
+      caught_by: parameter_exchange_timeout_ends_in_link_error
+    - name: access_fault_hides_lone_error
+      caught_by: adapter_data_error_up_forwarded
+    - name: access_fault_drops_error_after_opening
+      caught_by: adapter_data_error_up_forwarded
+    - name: access_fault_hides_bad_word
+      caught_by: adapter_data_error_up_forwarded
+    - name: access_fault_loses_last_words_down
+      caught_by: adapter_data_words_down_before_exit
+      may_also_break:
+        - adapter_data_words_down_before_retrain
+        - adapter_data_word_down_correct
+        - adapter_data_words_down_all_sent
+    - name: access_fault_loses_first_word_down
+      caught_by: adapter_data_words_down_before_exit
+      may_also_break:
+        - adapter_data_word_down_correct
+        - adapter_data_words_down_all_sent
+    - name: access_fault_loses_word_before_retrain
+      caught_by: adapter_data_words_down_before_retrain
+    - name: access_fault_sends_old_word_on_next_link
+      caught_by: adapter_data_word_down_correct
+    - name: access_fault_shuts_path_before_stall
+      caught_by: adapter_data_words_up_before_exit
+      may_also_break:
+        - adapter_data_error_up_forwarded
+    - name: access_fault_shuts_path_with_answer
+      caught_by: adapter_data_words_up_before_exit
+      may_also_break:
+        - adapter_data_error_up_forwarded
+    - name: access_fault_hides_training
+      caught_by: training_pin_passed_on
+    - name: access_fault_hides_retraining
+      caught_by: training_pin_passed_on
+    - name: access_fault_keeps_training
+      caught_by: training_pin_has_cause
+    - name: access_fault_delays_word_down
+      caught_by: adapter_data_word_down_at_once
+    - name: access_fault_delays_word_up
+      caught_by: adapter_data_word_up_at_once
+    - name: access_fault_sleeps_after_link_loss
+      caught_by: words_not_judged
+    - name: access_fault_hides_old_exit
+      caught_by: link_hierarchy_old_link_exit_requested_of_rdi
+    - name: access_fault_gives_up_handshake_soon
+      caught_by: adapter_message_response_timeout_not_early
+    - name: access_fault_gives_up_handshake_late
+      caught_by: adapter_message_response_wait_ends_in_time
+    - name: access_fault_ignores_longer_time
+      caught_by: adapter_message_response_timeout_not_early
+    - name: access_fault_reports_again_early
+      caught_by: adapter_message_response_timeout_not_early
+    - name: access_fault_forgets_wait_at_write
+      caught_by: adapter_message_response_wait_ends_in_time
+    - name: access_fault_gives_up_offer_soon
+      caught_by: parameter_exchange_timeout_not_early
+    - name: access_fault_gives_up_offer_late
+      caught_by: parameter_exchange_ends_in_time
+    - name: access_fault_gives_up_mailbox_soon
+      caught_by: mailbox_timeout_not_early
+      may_also_break:
+        - mailbox_lost_accesses_not_early
+    - name: access_fault_gives_up_mailbox_late
+      caught_by: mailbox_result_in_time
+    - name: access_fault_waits_for_ever
+      caught_by: adapter_message_unsent_request_times_out
+    - name: access_fault_waits_for_ever_to_offer
+      caught_by: parameter_exchange_ends_in_time
+    - name: access_fault_waits_for_ever_in_reset
+      caught_by: adapter_message_unsent_request_times_out
+      may_also_break:
+        - parameter_exchange_ends_in_time
+    - name: access_fault_blames_link_reset_for_exchange
+      caught_by: adapter_message_response_timeout_has_cause
+      may_also_break:
+        - parameter_exchange_ends_in_time
+    - name: access_fault_loses_start
+      caught_by: link_start_passed_on
+    - name: access_fault_misses_present_link
+      caught_by: link_start_present_link_requested
+    - name: access_fault_starts_unasked
+      caught_by: link_start_has_cause
+    - name: access_fault_ignores_rdi_stall
+      caught_by: rdi_stall_answered
+    - name: access_fault_keeps_rdi_stall_answer
+      caught_by: rdi_stall_answer_ends
+    - name: access_fault_shows_exit_twice
+      caught_by: exit_priority_exit_has_new_cause
+    - name: access_fault_forgets_seen_disabled
+      caught_by: exit_priority_disabled_from_link_reset
+    - name: access_fault_forgets_remote_link_reset
+      caught_by: exit_priority_remote_link_reset_followed
+      may_also_break:
+        - link_hierarchy_remote_exit_in_time
+    - name: access_fault_forgets_remote_disabled
+      caught_by: exit_priority_remote_disabled_followed
+      may_also_break:
+        - link_hierarchy_remote_exit_in_time
+    - name: access_fault_answers_without_link
+      caught_by: exit_priority_no_answer_without_link
+    - name: access_fault_answers_behind_traffic
+      caught_by: exit_priority_no_answer_without_link
+    - name: access_fault_ignores_late_disable
+      caught_by: exit_priority_remote_disabled_followed
+      may_also_break:
+        - link_hierarchy_remote_exit_in_time
+    - name: access_fault_ignores_second_disable
+      caught_by: exit_priority_remote_disabled_followed
+      may_also_break:
+        - link_hierarchy_remote_exit_in_time
+    - name: access_fault_ignores_late_link_reset
+      caught_by: exit_priority_remote_link_reset_followed
+      may_also_break:
+        - link_hierarchy_remote_exit_in_time
+        - link_hierarchy_rdi_exit_reaches_fdi
+    - name: access_fault_ignores_next_disable
+      caught_by: exit_priority_remote_disabled_followed
+      may_also_break:
+        - link_hierarchy_remote_exit_in_time
+    - name: access_fault_ignores_next_link_reset
+      caught_by: exit_priority_remote_link_reset_followed
+      may_also_break:
+        - link_hierarchy_remote_exit_in_time
+    - name: access_fault_requests_twice_for_active
+      caught_by: adapter_message_active_request_once
+    - name: access_fault_times_out_after_answer
+      caught_by: adapter_message_no_timeout_after_exit_answer
+    - name: access_fault_stops_at_link_reset
+      caught_by: exit_priority_disabled_over_link_reset
+      may_also_break:
+        - exit_priority_disabled_from_link_reset
+        - exit_priority_remote_disabled_followed
+        - exit_priority_remote_link_reset_followed
+        - link_hierarchy_remote_exit_in_time
+
+rules_not_triggered:
+  - reason: a rule of our own RDI controller, checked in rdi_controller
+    rules:
+      - rdi_layer_no_stall_in_link_error
+  - reason: needs registers that outlive a reset of the controller, checked in d2d_adapter
+    rules:
+      - link_hierarchy_canceled_retrain_not_repeated
+      - mailbox_access_without_link_refused
+  - reason: the Adapter keeps pl_clk_req up, checked in tb_selftest_fdi
+    rules:
+      - fdi_layer_clock_acknowledge_fall_after_request
+      - fdi_layer_clock_request_fall_after_acknowledge
+  - reason: the design has no pins for Retimer credits
+    rules:
+      - fdi_layer_no_retimer_credit
+      - rdi_layer_no_retimer_credit
+  - reason: the refusal comes at the next clock, so no request waits in Active,
+      checked in tb_selftest_fdi
+    rules:
+      - fdi_layer_pm_request_held
+  - reason: needs the data register of the mailbox, checked in d2d_adapter
+    rules:
+      - mailbox_failed_access_keeps_data
+  - reason: the Adapter refuses sleep itself and never asks the PHY for it
+    rules:
+      - rdi_layer_pmnak_answered_with_active
+      - rdi_layer_pmnak_requested
+      - rdi_layer_pmnak_exit_requested
+      - rdi_layer_pm_request_held
+  - reason: the Adapter keeps lp_wake_req up, checked in tb_selftest_rdi
+    rules:
+      - rdi_layer_wake_acknowledge_fall_after_request
+      - rdi_layer_wake_request_fall_after_acknowledge
+  - reason: the packets come over a parallel bus, and the wires are checked in tb_selftest_sideband
+    rules:
+      - sideband_link_gap_length
+      - sideband_link_low_when_idle
+      - sideband_link_word_length
+  - reason: needs L1 or L2, which this design always refuses, checked in its
+      place by adapter_message_pm_state_never_entered
+      in d2d_adapter_no_regs, proof still open
+    rules:
+      - fdi_layer_pm_requested
+  - reason: FDI has no serial wires for its packets, checked on the link by sideband_link_gap_length
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_gap_length
+  - reason: FDI has no serial wires for its packets, checked on the link by
+      sideband_link_low_when_idle
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_low_when_idle
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_one_link_request_open in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_one_link_request_open
+  - reason: counts credits between two Adapters, which FDI doesn't have, FDI's own are checked
+      by fdi_layer_config_credit_available in tb_selftest_fdi
+    rules:
+      - fdi_sideband_link_register_credit_available
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_response_has_request in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_response_has_request
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_response_in_time in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_response_in_time
+  - reason: FDI has no serial wires for its packets, checked on the link by
+      sideband_link_word_length
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_word_length
+  - reason: needs L1 or L2, which assert_rsm_no_pm and assert_lt_no_pm prove unreachable, checked
+      in its place by adapter_message_pm_state_never_entered in d2d_adapter_no_regs
+    rules:
+      - rdi_layer_pm_requested

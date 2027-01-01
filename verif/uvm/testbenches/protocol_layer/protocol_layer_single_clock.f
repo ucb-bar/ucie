@@ -1,0 +1,5 @@
++define+PROTOCOL_DESIGN=faulty_protocol_layer
+-f testbenches/protocol_layer/protocol_layer_shared.f
+testbenches/protocol_layer/env/faulty_protocol_layer.sv
+testbenches/protocol_layer/env/protocol_design_faults.sv
+testbenches/protocol_layer/tb_single_clock.sv

@@ -1,0 +1,8 @@
++define+PROTOCOL_DESIGN=faulty_protocol_layer
++define+PROTOCOL_HAS_DATA_CLOCKS
+-f testbenches/protocol_layer/protocol_layer_shared.f
+testbenches/protocol_layer/env/crossing_window_model.sv
+testbenches/protocol_layer/env/crossing_round_model.sv
+testbenches/protocol_layer/env/faulty_protocol_layer.sv
+testbenches/protocol_layer/env/protocol_design_faults.sv
+testbenches/protocol_layer/tb.sv

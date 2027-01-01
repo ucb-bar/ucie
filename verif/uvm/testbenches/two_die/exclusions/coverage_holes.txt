@@ -1,0 +1,89 @@
+# Open coverage of this testbench, with the reason for each hole
+#
+# Nothing here is excluded from the numbers. The first list holds items that a
+# test can reach and no row reaches yet. The second list holds claims. Each has
+# a reason from the spec or from the structure of the testbench, but only those
+# marked as proven have a proof.
+
+Counted in part, and complete only as far as they are counted
+  Conditions of GroupSteppedLFSR and its       each XOR of 11 to 13 bits of the
+  15 copies, 30 in each and 480 in all, those  scramblers' state has 2048 to
+  of the scramblers with 11 or more terms      8192 cases. The simulator counts
+                                               only the first 1024 of them, and
+                                               the condition figure has no
+                                               others.
+
+A test can reach these
+  Message 0000, Nop.Crd                        the error_message rows send one
+                                               that returns nothing
+  Protocol Layer's sideband channel, from the  322 nets, open and not claimed.
+  Adapter up to the FDI port                   Only a packet that the Adapter
+                                               passes on to the Protocol Layer
+                                               gets there. Formal's coverage run
+                                               of protocol_layer covers that
+                                               side.
+
+Claims
+  Receiver overflow, uncorrectable 1           the kinds that apply here are
+                                               those of the sideband's buffers.
+                                               A tag has 5 bits, so a remote has
+                                               at most 32 requests open. The
+                                               overrun row sends 32 at once,
+                                               far more than the credits allow,
+                                               and all are answered.
+  Internal error that was corrected,           in Raw Format only pl_cerror of
+  correctable 2                                RDI sets it. Our PHY has no such
+                                               error, so RDI has no such pin.
+  Protocol Layer's sideband channel, from the  proven by formal for the 128 nets
+  FDI port down to the Adapter                 it waives there, as the port is
+                                               tied off
+  L1 and L2 in RDI, FDI and the PHY's state    not built. All
+  machine, messages 0204, 0208, 0404 and 0408  requests end in PMNAK, and that
+                                               is checked. The rdi_pm rows send
+                                               0104 and 0108.
+  Retrain asked for in training                the spec has this request only in
+                                               Active and Active.PMNAK
+  Messages a501 and aa01, the exchange for     our die clears the bit that says
+  sideband features                            it has any, which ends PARAM
+  Side and state at a controller reset         no message tells of it
+  Messages a505 to a512, aa05 to aa12, b51c    repair of single Lanes, which
+  and ba1c                                     only an Advanced Package has
+  Messages b521 and ba21                       shift of the second clock phase,
+                                               only above 32 GT/s
+  CRC error, correctable 0                     needs Retry, and Raw Format has
+                                               none
+  Parity error, correctable 4                  needs the Runtime Link Testing
+                                               that we don't offer
+  Uneven or empty bursts sent by our die       it refuses to start on them
+
+State machine arcs, 143 of 341 open after the abort, late_error, give_up and
+rdi_pm rows. Arcs that only a reset takes aren't counted, and neither are the
+240 between values of the sideband round robin's mask bits, which are no state
+machine. The number of their states and their toggles stay in the report.
+
+A test can reach this
+  Remote that repeats a step of a sweep, 1     no row does it
+
+Claims, 102, of which formal is to prove the 23 exits
+  L1 and L2 of the Adapter, FDI and PHY, 21    not built
+  power_management_refused on RDI, 15                             our Adapter never asks RDI for PM
+  Exits that the spec doesn't have, 23         Reset to Retrain. LinkReset to
+                                               Active or Retrain. Disabled to
+                                               Active, LinkReset or Retrain.
+                                               LinkError to anything but Reset.
+  A remote's request on RDI that replaces      a die may have one open request
+  another one, 42                              on RDI, so there is an idle time
+                                               between any two
+  AdapterLSM from PMNAK to Reset, 1            only a reset does this. It copies
+                                               FDI's state on a wire, where the
+                                               simulator can't tell.
+
+Not explained, 40, for formal to show reachable or not
+  Our own requests on RDI, 20                  18 of the kind and 2 of the step
+  Mailbox controller, 7
+  Request and answer handshakes, 3             2>1 and 3>1
+  Stall handshake, 2                           2>1 and 3>1
+  Start of the Adapter's exchange, 3           0>3, 1>3 and 4>3
+  MBINIT's two sides, 2                        1>3
+  Trainer's job, 2                             2>1 and 3>1
+  Pattern reader, 1                            2>1

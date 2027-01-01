@@ -1,0 +1,374 @@
+# Open coverage holes and their reasons. These are proposals for review, and
+# no number excludes any of them. Items that the simulator finds constant aren't
+# listed. Its report calls them Unreachable and doesn't count them.
+#
+# reach  proven    The formal target of the block proves that the design can't
+#                  reach the item. The entry proof names the property in
+#                  never_reached_inv.sv, and never_reached.tcl contains the
+#                  assumptions on the Adapter for it.
+#        adapter   Only an Adapter or a PHY that violates the spec reaches the
+#                  item, or one that violates the contract of this design
+#                  where the reason says so.
+#        scope     The item isn't part of this build.
+#
+# robustness: reached means that the robustness tests of
+# protocol_layer_single_clock reach the item. They don't count for the coverage.
+
+areas:
+  - area: config path
+    modules: ProtocolSidebandChannel and all below it
+    kinds: line, condition, toggle, branch
+    reach: scope
+    why: >
+      It carries register requests, and no module in this build sends one.
+      So a legal Adapter has no completion to send either.
+    # Items that no Adapter reaches, not even in the robustness tests
+    also:
+      - {reach: proven, proof: never_even_last_word, signal: "lastBeat[0]"}
+      - reach: proven
+        proof: never_word_outside_packet
+        expression: inProgress & ((|beatCounter))
+        term: "0 1"
+
+# States of the requester were rewritten as a table. _GEN is state 0, _GEN_0
+# is state 1 and _GEN_1 is state 2. assert_wake_decoding and
+# assert_link_decoding next to the proofs fail if the generator uses these names
+# for other signals
+branches: []
+transitions: []
+conditions:
+  - module: ReqAckRequester
+    expression: "( ~ (_GEN | _GEN_0) ) & _GEN_1"
+    terms:
+      "0 1": {reach: proven, proof: never_wake_low_and_2}
+      "1 0": {reach: proven, proof: never_wake_state_3}
+  - module: ReqAckRequester
+    expression: "((~_GEN)) & (_GEN_0 | _GEN_1)"
+    terms:
+      "0 1": {reach: proven, proof: never_wake_0_and_above}
+      "1 0": {reach: proven, proof: never_wake_state_3}
+  - module: ReqAckRequester
+    expression: "(_GEN_1 | ( ~ (((&currentState)) & ((~io_ack_0))) )) ?
+      currentState : 2'b0"
+    terms:
+      "0": {reach: proven, proof: never_wake_state_3}
+  - module: ReqAckRequester
+    expression: "_GEN_1 | ( ~ (((&currentState)) & ((~io_ack_0))) )"
+    terms:
+      "0 0": {reach: proven, proof: never_wake_state_3}
+      "1 0": {reach: proven, proof: never_wake_2_and_3}
+  - module: ReqAckRequester
+    expression: "((&currentState)) & ((~io_ack_0))"
+    terms:
+      "1 0": {reach: proven, proof: never_wake_state_3}
+      "1 1": {reach: proven, proof: never_wake_state_3}
+  - module: ReqAckResponder
+    expression: "( ~ ((currentState == 3'b0) | (currentState == 3'b1)) ) &
+      ((currentState == 3'h2) | (currentState == 3'h3))"
+    terms:
+      "0 1": {reach: proven, proof: never_clock_low_and_high}
+  - module: FdiRxActiveResponder
+    expression: "( ~ ((currentState == 2'b0) | (currentState == 2'b1)) ) &
+      (currentState == 2'h2)"
+    terms:
+      "0 1": {reach: proven, proof: never_receiver_low_and_2}
+  - module: ProtocolStateController
+    expression: "_GEN_0 | ((~_GEN_1))"
+    terms:
+      "1 0": {reach: proven, proof: never_with_and_without_link}
+  - module: ProtocolStateController
+    expression: "((~_inTeardown_T_3)) & (sidebandFatalReg |
+      sidebandLinkErrorReg)"
+    terms:
+      "0 1": &badpacket
+        reach: adapter
+        robustness: reached
+        why: >
+          A bad packet on pl_cfg, where a legal Adapter has nothing to send.
+      "1 1": *badpacket
+  - module: ProtocolStateController
+    expression: "sidebandFatalReg | sidebandLinkErrorReg"
+    terms:
+      "0 1": *badpacket
+      "1 0": *badpacket
+  - module: ProtocolStateController
+    expression: "sidebandLinkErrorReg | sidebandFatalReg | requestLinkErrorReg"
+    terms:
+      "0 1 0": *badpacket
+      "1 0 0": *badpacket
+  - module: ProtocolStateController
+    expression: "io_fdi_plStateSts_0 == 4'h3"
+    terms:
+      "1": &pmnak
+        reach: adapter
+        robustness: reached
+        why: >
+          Active.PMNAK follows a request for L1 or L2, and this layer never
+          makes one.
+  - module: ProtocolStateController
+    expression: "inActive | inPmNak"
+    terms:
+      "0 1": *pmnak
+  - module: ProtocolStateRequestSM
+    expression: "io_plStateSts_0 == 4'h3"
+    terms:
+      "1": *pmnak
+  - module: ProtocolStateRequestSM
+    expression: "inActive | inPmNak"
+    terms:
+      "0 1": *pmnak
+  - module: ProtocolStateRequestSM
+    expression: "inActiveColumn & io_negotiatedValid_0 &
+      (io_negotiatedFlitFormat_0 == 4'b1)"
+    terms:
+      "1 1 0":
+        reach: scope
+        proof: never_other_format
+        robustness: reached
+        why: A format other than Raw.
+  - module: ProtocolStateRequestSM
+    expression: "io_negotiatedFlitFormat_0 == 4'b1"
+    terms:
+      "0":
+        reach: adapter
+        robustness: reached
+        why: >
+          Raw Format is the only offered format, and also the value of the register
+          after reset.
+  - module: ProtocolStateRequestSM
+    expression: "wantActive & (activeLegal | inActiveColumn)"
+    terms:
+      "1 0":
+        reach: scope
+        proof: never_wanted_in_other_state
+        why: >
+          All states of this design are in one of the two. Only L1, L2
+          and unused codes are left.
+  - module: ProtocolStateRequestSM
+    expression: "activeLegal | inActiveColumn"
+    terms:
+      "0 0": {reach: scope, proof: never_other_state, why: The same.}
+  - module: ProtocolLayer
+    expression: "_sidebandChannel_io_layer_status_sbParityErrEvent |
+      _sidebandChannel_io_layer_status_rxRefused"
+    terms:
+      "0 1": *badpacket
+      "1 0": *badpacket
+  - module: ProtocolLayer
+    target: protocol_layer_single_clock
+    expression: "io_fdi_plValid_0 & ((~io_fdi_plError_0)) & ((~rxShut))"
+    terms:
+      "1 1 0":
+        reach: adapter
+        robustness: reached
+        why: >
+          A word to a closed receiver. FDI-RXACT-014 names the states with an
+          open one, "if pl_state_sts is Reset, Retrain, or Active."
+
+# Names without the prefix of their bundle. Each one occurs several times, at
+# the ports and inside
+toggles:
+  - signals: [plCfg, plCfgVld]
+    reach: scope
+    robustness: reached
+    why: The pins of the config path, on which a legal Adapter sends nothing.
+  - signals: [plCfgCrd, lpCfg, lpCfgVld]
+    reach: scope
+    why: The pins of the config path.
+  - signals: [_sidebandChannel_io_layer_status_rxRefused, sidebandFatalEvent,
+              sidebandFatalReg, sidebandLinkErrorReg]
+    reach: adapter
+    robustness: reached
+    why: A bad packet on pl_cfg, where a legal Adapter has nothing to send.
+  - signals: [plPhyInL1, plPhyInL2, phyInL1, phyInL2]
+    reach: scope
+    why: The design refuses L1 and L2.
+  - signals: ["plLnkCfg[2]", "lnkCfg[2]"]
+    reach: scope
+    why: Set for more than one module only.
+  - signals: [negotiatedProtocol, negotiatedProtocolReg, negotiatedFlitFormat,
+              negotiatedFlitFormatReg]
+    reach: adapter
+    robustness: reached
+    why: >
+      Streaming in Raw Format is the only offer, and also the value that the
+      registers hold after reset.
+  - signals: [sidebandLinkErrorReg, sidebandFatalReg,
+              _sidebandChannel_io_layer_status_sbParityErrEvent]
+    reach: adapter
+    robustness: reached
+    why: A bad packet on pl_cfg, where a legal Adapter has nothing to send.
+  - signals: [inPmNak]
+    reach: adapter
+    robustness: reached
+    why: Active.PMNAK follows a request that this layer never sends.
+  - module: ReqAckRequester
+    signals: ["_GEN_2[0]"]
+    reach: proven
+    proof: never_wake_table_moves
+    why: The state after the first one is fixed in the table of next states.
+  - module: ReqAckResponder
+    signals: ["_GEN[1][0]", "_GEN[1][2]", "_GEN[2]", "_GEN[4]"]
+    reach: proven
+    proof: never_clock_table_moves
+    why: The same for two states here, and two bits of a third.
+  - module: FdiRxActiveResponder
+    signals: ["_GEN_0[1][0]", "_GEN_0[3][0]"]
+    reach: proven
+    proof: never_receiver_table_moves
+    why: The same for one bit each of two states.
+
+# Open bins of the covergroups. The names are patterns
+bins:
+  - group: layer_traffic_coverage::fdi_packets
+    bins: [".*"]
+    reach: scope
+    why: >
+      Packets of the config path. The robustness tests send completions, and
+      their runs have no covergroups.
+  - group: layer_rule_coverage::rules
+    bins: [exercised auto_Layer.*Config.*]
+    reach: scope
+    why: Rules of the config path.
+  - group: layer_rule_coverage::rules
+    bins: [exercised auto_LayerPm.*]
+    reach: scope
+    why: This layer never requests L1 or L2.
+  - group: layer_rule_coverage::rules
+    bins: [exercised auto_LayerWakeRequestFall.*,
+           exercised auto_LayerWakeAcknowledgeFall.*]
+    reach: proven
+    proof: never_wake_let_go
+  - group: layer_rule_coverage::rules
+    bins: [exercised auto_LayerNoRetimerCredit]
+    reach: scope
+    why: No Retimer in this build.
+  - group: layer_state_coverage::ways_to_reset
+    bins: ["way .states_a. .auto_ResetRequestOther."]
+    reach: proven
+    proof: never_other_request_in_linkerror
+    why: >
+      Only Active counts in LinkError, and this layer shows NOP for any other
+      request of the user. The bins of unasked_exits show the user's side.
+  - group: protocol_link_coverage::presence_ends
+    bins: [status states_0]
+    reach: adapter
+    why: >
+      The spec allows pl_inband_pres to fall in Reset too. The contract of this Adapter
+      has it low in every clock of LinkReset, Disabled and LinkError, so none
+      is left by then. The formal checks run this layer without that promise.
+  - group: protocol_link_coverage::late_offers
+    target: protocol_layer_single_clock
+    bins: [status states_0]
+    reach: proven
+    proof: never_ready_in_reset
+    why: With one clock lp_irdy is never up in Reset.
+  - group: protocol_link_coverage::late_offers
+    target: protocol_layer
+    bins: [status states_0]
+    reach: adapter
+    why: >
+      An offer reaches Reset through a LinkError in which the transmit clock
+      is stopped, see transmit_rests. With the clock it ends long before the
+      16 ms that LinkError lasts at least. The other way is LinkReset or
+      Disabled, where the spec allows the clock to stop. Only the contract with this
+      Adapter excludes that. The Adapter delays Reset until the offer has ended,
+      which assert_fst_reset_waits proves. Another Adapter has to do the same.
+  - group: layer_state_coverage::(transitions|requests|link_errors)
+    bins: [.*pmnak.*, .*states_3, .*l._in_active]
+    reach: scope
+    why: >
+      L1, L2 and Active.PMNAK. The robustness tests show the last one, without
+      covergroups.
+  - group: fdi_link_coverage::(closings|received_flits)
+    bins: [state states_3]
+    reach: scope
+    why: Active.PMNAK, as above.
+  - group: fdi_link_coverage::closings
+    bins: [state states_9, state states_c]
+    reach: adapter
+    why: >
+      The receiver has to be closed before, "both
+      pl_rx_active_req and lp_rx_active_sts must de-assert before pl_state_sts
+      transitions away from Active."
+  - group: fdi_link_coverage::openings
+    bins: [delay slow]
+    reach: proven
+    proof: never_receiver_opens_late
+    why: >
+      The spec sets no limit, and this layer opens its receiver within two
+      clocks.
+  - group: layer_handshake_coverage::acknowledges
+    bins:
+      - "delay_by_handshake .kinds_LayerEventStallAcknowledged. .next_clock."
+    reach: proven
+    proof: never_stall_answer_next
+    why: The spec permits it, and this layer needs one more clock.
+  - group: layer_handshake_coverage::acknowledges
+    bins: ["delay_by_handshake .kinds_LayerEventClockAcknowledged. .slow."]
+    reach: proven
+    proof: never_clock_answer_late
+    why: The spec sets no limit, and this layer answers within two clocks.
+  - group: protocol_link_coverage::freedoms
+    bins: [freedom auto_FreedomReadyWithoutWord]
+    reach: proven
+    proof: never_ready_alone
+    why: >
+      FDI-XFER-002 permits lp_irdy without lp_valid. This layer never does it.
+  - group: protocol_link_coverage::received_words
+    target: protocol_layer_single_clock
+    bins: [status states_a]
+    reach: adapter
+    robustness: reached
+    why: >
+      A word in LinkError. FDI-RXACT-014 names the states with an open receiver,
+      "if pl_state_sts is Reset, Retrain, or Active."
+  - group: protocol_link_coverage::transmit_rests
+    target: protocol_layer
+    bins: ["rest_in_state .states_a. .auto_ClockRest(Paused|Stopped).",
+           left_standing states_a, left_standing states_0]
+    reach: adapter
+    why: >
+      LinkError with a stopped transmit clock, which depends on the PHY here.
+      The spec says "clock gating is not permitted in LinkError states". An
+      offer reaches Reset through such a LinkError, or through LinkReset or
+      Disabled, where the clock may stop. The contract of this Adapter excludes the second
+      way, which is its contract and not the spec, see assert_fst_reset_waits
+      and late_offers. The runs with a clock that stops do all of this, without
+      covergroups.
+  - group: protocol_link_coverage::transmit_rests
+    target: protocol_layer
+    bins: ["rest_in_state .states_b. .auto_ClockRestStopped."]
+    reach: adapter
+    why: >
+      A whole Retrain without the clock. The spec names "Active, LinkError, or
+      Retrain" as the states "where clock gating is not permitted in the
+      Physical Layer". This PHY only pauses there for a new rate or phase, and
+      restarts the clock before the link continues. That pause is in the contract
+      of this PHY alone. The bins that it fills, Retrain with
+      ClockRestPaused and left_standing in Retrain, are no coverage of the spec.
+  - group: rule_id_coverage::rules
+    bins: [exercised auto_FDI_WAKE_025]
+    reach: proven
+    proof: never_wake_let_go
+  - group: rule_id_coverage::rules
+    bins: [exercised auto_FDI_PM_020]
+    reach: adapter
+    robustness: reached
+    why: >
+      Active.PMNAK without a request. In the spec the Adapter enters it on a PMNAK "in
+      response to a PM Request sideband message", and this layer never requests
+      L1 or L2.
+  - group: rule_id_coverage::rules
+    bins: [exercised auto_FDI_ERR_002]
+    reach: adapter
+    robustness: reached
+    why: >
+      A bad packet on pl_cfg. The sender has to set the parity right, "Control
+      Parity (CP) is the even parity of all the header bits excluding DP", and
+      the bus inside the chip has no bit errors.
+  - group: rule_id_coverage::rules
+    bins: [exercised auto_FDI_CFG_056, exercised auto_FDI_CFG_075,
+           exercised auto_FDI_CFG_086]
+    reach: scope
+    why: Rules of the config path.

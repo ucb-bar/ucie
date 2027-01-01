@@ -1,0 +1,102 @@
+// Testbench of the Protocol Layer, for a design with one clock or with
+// three
+package protocol_test_pkg;
+  timeunit 1ns;
+  timeprecision 1ps;
+
+  import uvm_pkg::*;
+  import agent_common_pkg::*;
+  import sideband_packet_pkg::*;
+  import layer_types_pkg::*;
+  import layer_agent_pkg::*;
+  import fdi_agent_pkg::*;
+  import test_common_pkg::*;
+  import protocol_user_types_pkg::*;
+  import protocol_fault_pkg::*;
+  import protocol_user_agent_pkg::*;
+  `include "uvm_macros.svh"
+  `include "agent_macros.svh"
+
+  `include "protocol_types.svh"
+  `include "protocol_env_config.svh"
+  `include "awaited_event.svh"
+  `include "crossing_event.svh"
+  `include "protocol_watcher.svh"
+  `include "protocol_checker.svh"
+  `include "protocol_monitor.svh"
+  `include "protocol_request_checker.svh"
+  `include "protocol_error_checker.svh"
+  `include "protocol_handshake_checker.svh"
+  `include "protocol_report_checker.svh"
+  `include "protocol_offer_checker.svh"
+  `include "protocol_reset_checker.svh"
+  `include "protocol_broken_header_checker.svh"
+  `include "protocol_word_scoreboard.svh"
+  `include "sleeping_word_scoreboard.svh"
+  `include "reset_entry_guard.svh"
+  `include "training_clock_checker.svh"
+  `include "protocol_coverage_types.svh"
+  `include "protocol_link_coverage.svh"
+  `include "protocol_rule_table.svh"
+  `include "rule_id_annotator.svh"
+  `include "rule_id_coverage.svh"
+  `include "rule_id_relay.svh"
+  `include "protocol_scene_watcher.svh"
+  `include "protocol_virtual_sequencer.svh"
+  `include "protocol_env.svh"
+
+  // Same files as in the Adapter testbench
+  `include "receive_clock_driver.svh"
+  `include "transmit_clock_driver.svh"
+  `include "clock_starter.svh"
+  `include "protocol_adapter_driver.svh"
+
+  `include "protocol_base_sequence.svh"
+  `include "protocol_thin_sequence.svh"
+  `include "protocol_random_sequence.svh"
+  `include "protocol_state_moves_sequence.svh"
+  `include "protocol_wish_sequence.svh"
+  `include "protocol_stall_sequence.svh"
+  `include "protocol_handshake_sequence.svh"
+  `include "protocol_error_sequence.svh"
+  `include "protocol_corner_sequence.svh"
+  `include "protocol_late_word_sequence.svh"
+  `include "protocol_rare_scene_sequence.svh"
+  `include "protocol_state_visit_sequence.svh"
+  `include "protocol_standing_clock_sequence.svh"
+  `include "protocol_other_format_sequence.svh"
+  `include "protocol_early_word_sequence.svh"
+  `include "protocol_quick_linkerror_sequence.svh"
+  `include "protocol_completion_sequence.svh"
+  `include "protocol_unexpected_packet_sequence.svh"
+  `include "protocol_refusal_sequence.svh"
+  `include "protocol_broken_header_sequence.svh"
+  `include "protocol_fault_sequence.svh"
+
+  `include "protocol_second_catch.svh"
+  `include "protocol_fault_key.svh"
+  `include "protocol_base_test.svh"
+  `include "protocol_thin_test.svh"
+  `include "protocol_random_test.svh"
+  `include "protocol_reset_test.svh"
+  `include "protocol_requests_test.svh"
+  `include "protocol_state_moves_test.svh"
+  `include "protocol_wish_test.svh"
+  `include "protocol_stall_test.svh"
+  `include "protocol_handshake_test.svh"
+  `include "protocol_error_test.svh"
+  `include "protocol_corner_test.svh"
+  `include "protocol_flushing_user_test.svh"
+  `include "protocol_rare_scene_test.svh"
+  `include "protocol_robustness_test.svh"
+  `include "protocol_early_word_test.svh"
+  `include "protocol_quick_linkerror_test.svh"
+  `include "protocol_completion_test.svh"
+  `include "protocol_unexpected_packet_test.svh"
+  `include "protocol_late_word_test.svh"
+  `include "protocol_other_format_test.svh"
+  `include "protocol_withdrawing_user_test.svh"
+  `include "protocol_refusal_test.svh"
+  `include "protocol_broken_header_test.svh"
+  `include "protocol_fault_test.svh"
+endpackage

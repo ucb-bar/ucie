@@ -1,0 +1,365 @@
+design: rdi_controller
+
+tests:
+  - rdi_controller_test
+  - rdi_message_checker_test
+  - rdi_unasked_response_test
+  - rdi_sleep_granted_test
+  - rdi_sleep_refused_test
+  - rdi_short_linkerror_test
+  - rdi_changed_entry_test
+  - rdi_refused_sleep_exit_test
+  - rdi_reset_test
+  - rdi_silent_remote_test
+  - rdi_undefined_answer_test
+  - rdi_reserved_info_test
+  - rdi_unanswered_request_test
+  - rdi_crossing_request_test
+  - rdi_remote_exit_test
+  - rdi_silent_adapter_test
+  - rdi_held_stall_test
+  - rdi_failed_exit_test
+  - rdi_overtaken_request_test
+  - rdi_hasty_linkerror_test
+  - rdi_unasked_stall_test
+  - rdi_repeated_request_test
+  - rdi_internal_reset_test
+  - rdi_late_exit_test
+  - rdi_foreign_packet_test
+  - rdi_changed_timers_test
+  - rdi_full_timeout_test
+  - rdi_full_silence_test
+  - rdi_full_drain_test
+  - rdi_refusal_time_test
+  - rdi_restless_sleeper_test
+  - rdi_unanswered_active_test
+  - rdi_request_behind_answer_test
+  - rdi_stalled_answer_test
+  - rdi_ordered_linkerror_test
+  - rdi_late_active_test
+  - rdi_active_in_refusal_test
+  - rdi_crowded_moment_test
+  - rdi_entry_moment_test
+  - rdi_outlived_answer_test
+  - rdi_crossing_retrain_test
+  - rdi_lost_training_test
+  - rdi_last_clock_test
+  - rdi_more_requests_test
+  - rdi_failure_moment_test
+  - rdi_full_reset_test
+  - rdi_timeout_in_active_test
+  - rdi_short_training_test
+
+# This test trains again with RDI still up, which is proven impossible for our
+# training state machine
+outside_coverage:
+  - rdi_held_stall_test
+
+faults:
+  rdi_short_training_test:
+    - name: hides_clock_of_short_training
+      caught_by: rdi_layer_clock_with_recenter
+  rdi_lost_training_test:
+    - name: leaves_train_error_soon
+      caught_by: training_order_train_error_holds_for_rdi
+    - name: skips_training_state
+      caught_by: training_order_states_follow_each_other
+    - name: trains_on_in_link_error
+      caught_by: training_order_link_error_stops_training
+    - name: hides_bring_up
+      caught_by: training_order_link_init_is_bring_up
+    - name: opens_dead_link
+      caught_by: training_order_link_init_needs_open_rdi
+      may_also_break:
+        - training_order_link_error_stops_training
+        - training_order_states_follow_each_other
+    - name: reports_timeout_early
+      caught_by: timeout_report_has_cause
+    - name: reports_behind_the_answer
+      caught_by: timeout_report_has_cause
+  rdi_foreign_packet_test:
+    - name: takes_foreign_packet
+      caught_by: lane_foreign_packet_left_alone
+  rdi_crossing_retrain_test:
+    - name: outcome_error_hides_next_retrain_requested
+      caught_by: request_outcome_exit_after_handshake
+  rdi_outlived_answer_test:
+    - name: takes_old_answer_as_request
+      caught_by: sideband_link_response_has_request
+    - name: counts_old_answer
+      caught_by: request_outcome_exit_after_handshake
+      may_also_break:
+        - packet_refused
+        - sideband_link_one_link_request_open
+    - name: counts_old_active
+      caught_by: rdi_message_active_after_handshake
+      may_also_break:
+        - packet_refused
+  rdi_refusal_time_test:
+    - name: talks_before_refusal
+      caught_by: rdi_message_pm_refusal_in_time
+      may_also_break:
+        - request_outcome_nothing_new_before_refusal
+    - name: offer_always
+      caught_by: request_outcome_nothing_new_before_refusal
+    - name: trains_before_refusal
+      caught_by: rdi_message_pm_refusal_in_time
+  rdi_active_in_refusal_test:
+    - name: loses_answer_to_active
+      caught_by: active_not_answered
+    - name: counts_stray_answer
+      caught_by: rdi_message_active_after_handshake
+  rdi_restless_sleeper_test:
+    - name: offer_taken_back
+      caught_by: request_outcome_own_request_after_one_refusal
+  rdi_held_stall_test:
+    - name: requests_late
+      caught_by: request_outcome_own_request_offered_soon
+    - name: trains_with_rdi_up
+      caught_by: training_order_reset_has_rdi_down
+      may_also_break:
+        - training_order_train_error_holds_for_rdi
+        - judge_off
+  rdi_unanswered_active_test:
+    - name: blames_overtaken_active
+      caught_by: timeout_report_overtaken_active_not_timed
+    - name: hides_link_error_told
+      caught_by: timeout_report_link_error_told_after_active
+  rdi_overtaken_request_test:
+    - name: outcome_error_follows_overtaken_request
+      caught_by: request_outcome_link_error_overtakes_request
+      may_also_break:
+        - request_outcome_remote_link_error_followed
+        - request_outcome_exit_after_handshake
+    - name: outcome_error_hides_link_error_answer
+      caught_by: request_outcome_link_error_request_answered
+    - name: outcome_error_ignores_remote_link_error
+      caught_by: request_outcome_remote_link_error_followed
+    - name: requests_gates_late
+      caught_by: request_outcome_remote_link_error_followed
+    - name: requests_ready_gate_late
+      caught_by: request_outcome_remote_link_error_followed
+    - name: report_error_hides_link_error_request
+      caught_by: phy_report_link_error_request_shown
+    - name: report_error_invents_link_error_request
+      caught_by: phy_report_shown_link_error_was_requested
+    - name: report_error_blames_itself
+      caught_by: phy_report_remote_failure_named
+  rdi_controller_test:
+    - name: stalls_in_link_error
+      caught_by: rdi_layer_no_stall_in_link_error
+    - name: keeps_sideband_judge_off
+      caught_by: judge_off
+    - name: report_error_passes_config_early
+      caught_by: phy_report_config_passes_with_clock
+    - name: report_error_holds_config_back
+      caught_by: phy_report_config_gets_clock
+    - name: report_error_drops_config_clock
+      caught_by: phy_report_config_keeps_clock
+      may_also_break:
+        - phy_report_config_gets_clock
+    - name: report_error_gates_awake_adapter
+      caught_by: phy_report_awake_adapter_has_clock
+    - name: report_error_blames_the_remote
+      caught_by: phy_report_own_failure_named
+    - name: report_error_keeps_queue_before_active
+      caught_by: phy_report_drop_until_active
+    - name: report_error_drops_at_retrain
+      caught_by: phy_report_no_drop_at_exit
+    - name: counts_when_given
+      caught_by: rdi_message_active_after_handshake
+      may_also_break:
+        - sideband_link_one_link_request_open
+    - name: waits_for_empty_queue
+      caught_by: rdi_message_active_once_agreed
+      may_also_break:
+        - timeout_report_has_cause
+        - rdi_message_active_after_handshake
+      plusargs: +training_talks
+    - name: report_error_invents_missed_edge
+      caught_by: phy_report_told_edge_was_missed
+    - name: invents_timeout_report
+      caught_by: timeout_report_has_cause
+  rdi_changed_entry_test:
+    - name: outcome_error_hides_new_exit_request
+      caught_by: request_outcome_exit_requested_in_place_of_active
+      may_also_break:
+        - request_outcome_exit_after_handshake
+    - name: outcome_error_stays_with_old_request
+      caught_by: request_outcome_exit_taken_in_place_of_active
+  rdi_failure_moment_test:
+    - name: outcome_error_takes_other_way_down
+      caught_by: request_outcome_exit_requested_in_place_of_active
+      may_also_break:
+        - request_outcome_exit_after_handshake
+  rdi_refused_sleep_exit_test:
+    - name: outcome_error_hides_refused_sleep
+      caught_by: request_outcome_pmnak_follows_refusal
+  rdi_hasty_linkerror_test:
+    - name: outcome_error_refuses_sleep_twice
+      caught_by: request_outcome_sleep_refused_once
+    - name: report_error_leaves_stall_waiting
+      caught_by: phy_report_stall_in_link_error_drains
+    - name: report_error_drains_without_stall
+      caught_by: phy_report_drain_has_stall
+  rdi_late_exit_test:
+    - name: outcome_error_ignores_late_exit
+      caught_by: request_outcome_remote_exit_followed
+  rdi_silent_remote_test:
+    - name: report_error_ignores_live_timeout
+      caught_by: phy_report_live_timeout_ends_link
+    - name: report_error_hides_stall
+      caught_by: phy_report_stall_told
+    - name: report_error_invents_stall
+      caught_by: phy_report_told_stall_was_one
+    - name: times_from_giving
+      caught_by: timeout_report_has_cause
+      may_also_break:
+        - rdi_message_active_after_handshake
+        - sideband_link_one_link_request_open
+      plusargs: +never_stalls
+    - name: hides_timeout_report
+      caught_by: timeout_report_given
+  rdi_silent_adapter_test:
+    - name: report_error_hides_missed_edge
+      caught_by: phy_report_missed_edge_told
+    - name: report_error_stays_up_after_missed_edge
+      caught_by: phy_report_missed_edge_ends_link
+      may_also_break:
+        - phy_report_drain_has_stall
+        - phy_report_drop_with_link_error
+  rdi_failed_exit_test:
+    - name: report_error_drops_late
+      caught_by: phy_report_drop_with_link_error
+    - name: misses_link_error_pin
+      caught_by: link_error_cause_adapter_request_followed
+      may_also_break:
+        - phy_report_drop_with_link_error
+    - name: misses_phy_failure
+      caught_by: link_error_cause_phy_failure_followed
+      may_also_break:
+        - phy_report_drop_with_link_error
+    - name: gate_never_shuts
+      caught_by: link_error_cause_phy_failure_followed
+  rdi_unasked_stall_test:
+    - name: takes_any_stall
+      caught_by: timeout
+  rdi_request_behind_answer_test:
+    - name: follows_late_request
+      caught_by: moved_by_late_request
+  rdi_timeout_in_active_test:
+    - name: misses_timeout_in_active
+      caught_by: phy_report_drop_with_link_error
+  rdi_repeated_request_test:
+    - name: waits_for_last_answer
+      caught_by: rdi_message_active_once_agreed
+      may_also_break:
+        - retrain_not_followed
+  rdi_ordered_linkerror_test:
+    - name: stays_in_reset
+      caught_by: training_order_link_error_ends_reset
+  rdi_message_checker_test:
+    - name: story_error_active_without_response
+      caught_by: rdi_message_active_after_handshake
+    - name: story_error_active_late
+      caught_by: rdi_message_active_once_agreed
+    - name: story_error_active_request_early
+      caught_by: rdi_message_active_request_has_cause
+    - name: story_error_active_request_on_old_link
+      caught_by: rdi_message_active_request_on_new_link
+    - name: story_error_active_response_early
+      caught_by: rdi_message_active_response_has_request
+    - name: story_error_pm_message_early
+      caught_by: rdi_message_pm_message_after_stall
+    - name: story_error_pmnak_without_message
+      caught_by: rdi_message_pmnak_after_message
+    - name: story_error_remote_sleep_granted
+      caught_by: rdi_message_pm_request_refused
+    - name: story_error_refusal_early
+      caught_by: rdi_message_pm_refusal_not_early
+    - name: story_error_refusal_late
+      caught_by: rdi_message_pm_refusal_in_time
+    - name: story_error_retry_early
+      caught_by: rdi_message_pm_retry_not_early
+    - name: story_error_link_error_unannounced
+      caught_by: rdi_message_link_error_announced
+    - name: story_error_retrain_unannounced
+      caught_by: rdi_message_state_change_announced
+    - name: story_error_answer_in_link_error
+      caught_by: rdi_message_link_error_ends_answers
+    - name: story_error_request_refused
+      caught_by: packet_refused
+    - name: story_error_refused_on_next_link
+      caught_by: packet_refused
+    - name: story_error_refused_on_way_to_link_error
+      caught_by: packet_refused
+    - name: story_error_refused_in_link_error
+      caught_by: packet_refused
+    - name: story_error_exit_unannounced
+      caught_by: rdi_message_state_change_announced
+    - name: story_error_exit_answered_before
+      caught_by: rdi_message_state_change_announced
+    - name: story_error_exit_requested_on_old_link
+      caught_by: rdi_message_state_change_announced
+
+rules_not_triggered:
+  - reason: the sideband bus of RDI isn't part of this block, checked in the Adapter testbenches
+    rules:
+      - rdi_layer_clock_before_config
+      - rdi_layer_config_credits_all_returned
+      - rdi_layer_config_credit_available
+      - rdi_layer_config_credits_within_advertised
+      - rdi_layer_config_phases_consecutive
+      - rdi_layer_wake_before_config
+  - reason: the error pins aren't part of this block, checked in the Adapter testbenches
+    rules:
+      - rdi_layer_clock_before_error_report
+      - rdi_receive_error_only_in_active
+      - rdi_receive_no_data_after_error_until_retrain
+      - rdi_layer_train_error_held_until_reset
+  - reason: the data isn't part of this block, checked in the Adapter testbenches
+    rules:
+      - rdi_receive_valid_only_in_active
+  - reason: the block handles link messages and no register accesses, checked in
+      tb_selftest_sideband
+    rules:
+      - sideband_packet_address_aligned
+      - sideband_link_completion_echoes_request
+      - sideband_link_completion_fits_request
+      - sideband_link_completion_has_request
+      - sideband_link_register_credit_available
+      - sideband_packet_status_legal
+      - sideband_packet_status_matches_opcode
+      - sideband_link_tag_unique
+      - sideband_packet_upper_data_zero
+  - reason: this is the link, checked in tb_selftest_fdi
+    rules:
+      - sideband_packet_allowed_on_fdi
+  - reason: the parity is added after this block, checked in tb_selftest_sideband
+    rules:
+      - sideband_packet_control_parity
+      - sideband_packet_data_parity
+  - reason: the messages arrive over a parallel bus, and the wires are checked
+      in tb_selftest_sideband
+    rules:
+      - sideband_link_gap_length
+      - sideband_link_low_when_idle
+      - sideband_link_word_length
+  - reason: no message of this block carries data, checked in tb_selftest_sideband
+    rules:
+      - sideband_packet_message_data_legal
+  - reason: needs L1 or L2, which assert_rsm_no_pm and assert_lt_no_pm prove unreachable, checked
+      in its place by adapter_message_pm_state_never_entered in d2d_adapter_no_regs
+    rules:
+      - rdi_layer_pm_requested
+
+variants:
+  design_neighbors:
+    plusargs: +adapter_never_sleeps +keeps_reset_up
+    leaves_out:
+      - rdi_active_in_refusal_test
+      - rdi_refused_sleep_exit_test
+      - rdi_message_checker_test
+      - rdi_held_stall_test
+      - rdi_internal_reset_test
+      - rdi_changed_entry_test

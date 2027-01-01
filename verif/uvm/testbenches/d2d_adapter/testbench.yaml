@@ -1,0 +1,872 @@
+design: d2d_adapter_regs
+random_start_values: true
+has_forwarded_clock: true
+
+one_clock_mode:
+  adapter_opening_error_test:
+    - free_running
+  adapter_lone_edge_test:
+    - gated
+
+judged_in_each_clock_mode:
+  - next_link_up_after_old_request
+
+fixed_seeds:
+  register_cut_by_reset_test:
+    - 4
+    - 5
+  adapter_exchange_exit_test:
+    - 202
+
+tests:
+  - adapter_bring_up_test
+  - adapter_random_test
+  - adapter_meeting_requests_test
+  - adapter_failed_training_test
+  - adapter_failed_link_test
+  - adapter_clocks_test
+  - adapter_reset_test
+  - adapter_requests_test
+  - adapter_remote_access_test
+  - adapter_held_exit_test
+  - adapter_local_exit_test
+  - adapter_changed_exit_test
+  - adapter_both_exits_test
+  - adapter_last_words_test
+  - adapter_framing_error_test
+  - adapter_opening_error_test
+  - adapter_lone_stall_test
+  - adapter_waiting_phy_test
+  - adapter_short_ready_test
+  - adapter_early_ready_test
+  - adapter_stalled_ready_test
+  - adapter_late_stop_test
+  - adapter_last_stall_test
+  - adapter_foreign_stall_test
+  - adapter_retrained_wait_test
+  - adapter_outlived_request_test
+  - adapter_retrained_entry_test
+  - adapter_shared_code_test
+  - adapter_slow_receiver_test
+  - adapter_queued_request_test
+  - adapter_withdrawn_disable_test
+  - adapter_late_disable_test
+  - adapter_second_exit_test
+  - adapter_early_training_test
+  - adapter_exchange_exit_test
+  - adapter_old_stall_test
+  - adapter_old_exit_test
+  - adapter_both_disabled_test
+  - adapter_resting_exit_test
+  - adapter_silent_exit_test
+  - adapter_granted_exit_test
+  - adapter_shut_receiver_test
+  - adapter_passed_active_test
+  - adapter_stalled_answer_test
+  - adapter_stalled_exit_test
+  - adapter_lone_edge_test
+  - adapter_led_exit_test
+  - adapter_overtaken_exit_test
+  - adapter_lost_retrain_test
+  - register_error_behind_fatal_test
+  - register_training_read_test
+  - adapter_awaited_answer_test
+  - adapter_held_request_test
+  - adapter_refusal_test
+  - adapter_refusal_moment_test
+  - adapter_refused_sleep_test
+  - adapter_both_sleep_test
+  - adapter_lost_exit_test
+  - adapter_disturbed_entry_test
+  - adapter_reset_moment_test
+  - adapter_spoiled_packet_test
+  - adapter_undefined_message_test
+  - adapter_undefined_info_test
+  - adapter_unknown_packet_test
+  - adapter_undefined_sender_test
+  - register_forged_answer_test
+  - register_phy_log_test
+  - register_overflow_test
+  - register_training_start_test
+  - register_state_access_test
+  - register_phy_setting_test
+  - register_link_change_test
+  - register_left_in_retrain_test
+  - register_cut_retrain_test
+  - register_slow_retrain_test
+  - register_failed_retrain_test
+  - adapter_management_packet_test
+  - adapter_queued_message_test
+  - adapter_queued_active_test
+  - adapter_late_message_test
+  - adapter_early_release_test
+  - adapter_broken_stall_test
+  - adapter_failed_exchange_test
+  - adapter_timeout_test
+  - adapter_endless_wait_test
+  - adapter_lost_presence_test
+  - adapter_stalled_exchange_test
+  - adapter_stalled_request_test
+  - adapter_close_stalls_test
+  - adapter_old_word_test
+  - adapter_unasked_link_test
+  - adapter_held_stall_test
+  - adapter_failed_again_test
+  - adapter_crossed_failure_test
+  - register_reset_value_test
+  - register_byte_enable_test
+  - register_traffic_test
+  - register_mailbox_test
+  - register_poisoned_answer_test
+  - register_mailbox_exit_test
+  - register_lost_request_test
+  - register_error_request_test
+  - adapter_reserved_info_test
+  - register_late_stop_test
+  - register_severity_race_test
+  - register_cut_exchange_test
+  - register_two_writers_test
+  - register_status_test
+  - register_failed_exchange_test
+  - register_late_error_test
+  - register_controller_reset_test
+  - register_held_access_test
+  - register_held_reset_test
+  - register_dead_remote_test
+  - register_reported_timeout_test
+  - register_fresh_reason_test
+  - register_withdrawn_request_test
+  - register_sideband_fault_test
+  - register_first_fatal_test
+  - register_exit_error_test
+  - register_error_signal_test
+  - register_part_capability_test
+  - register_link_capability_test
+  - register_target_default_test
+  - register_link_test_test
+  - register_vendor_test
+  - register_every_word_test
+  - register_both_ways_test
+  - register_interrupt_test
+  - register_reset_event_test
+  - register_cut_by_reset_test
+  - register_pause_test
+  - register_link_reset_test
+  - register_given_up_exchange_test
+  - register_failure_at_exit_test
+  - register_start_at_reset_test
+  - register_random_packet_test
+  - register_reset_in_error_test
+  - adapter_short_reset_test
+  - register_long_stall_test
+  - register_repeated_start_test
+  - adapter_mailbox_exit_test
+  - adapter_lost_request_test
+  - adapter_error_answer_test
+  - adapter_error_request_test
+  - adapter_cut_timeout_test
+  - adapter_unasked_answer_test
+  - adapter_dead_remote_test
+  - register_starved_mailbox_test
+  - adapter_open_tags_test
+  - adapter_early_answer_test
+  - adapter_broken_answer_test
+  - adapter_forged_answer_test
+  - adapter_held_reset_test
+  - adapter_changed_settings_test
+  - register_canceled_request_test
+  - adapter_request_burst_test
+  - adapter_early_stall_test
+  - adapter_own_way_out_test
+
+# Our own Protocol Layer and PHY are proven not to break the stall handshake,
+# and our PHY not to begin a training in LinkReset or Disabled. Our Protocol
+# Layer sends no messages and no completions over FDI
+outside_coverage:
+  - adapter_broken_stall_test
+  - adapter_early_training_test
+  - adapter_undefined_sender_test
+
+faults:
+  register_cut_by_reset_test:
+    - name: tells_status_into_reset
+      caught_by: link_condition_no_change_without_cause
+      may_also_break:
+        - link_condition_bandwidth_change_logged
+  register_error_test:
+    - name: register_fault_denies_bus_access
+      caught_by: register_value_bus_access_accepted
+    - name: register_fault_changes_bus_value
+      caught_by: register_value_bus_read_matches_model
+      may_also_break:
+        - register_value_bus_partial_write_takes_effect
+        - register_value_remote_partial_write_takes_effect
+        - register_value_protocol_partial_write_takes_effect
+    - name: register_fault_sets_trigger_again
+      caught_by: register_value_mailbox_trigger_stays_clear
+    - name: register_fault_keeps_part_of_field
+      caught_by: register_value_bus_partial_write_takes_effect
+    - name: register_fault_refuses_remote_access
+      caught_by: register_value_remote_access_accepted
+      may_also_break:
+        - register_value_bus_read_matches_model
+    - name: register_fault_refuses_one_register
+      caught_by: register_answer_answers_remote
+    - name: register_fault_refuses_one_from_protocol
+      caught_by: register_answer_answers_protocol
+    - name: register_fault_loses_remote_bytes
+      caught_by: register_value_remote_partial_write_takes_effect
+      may_also_break:
+        - register_value_bus_read_matches_model
+    - name: register_fault_changes_remote_value
+      caught_by: register_value_remote_read_matches_model
+      may_also_break:
+        - register_value_capability_shows_part
+        - register_value_remote_partial_write_takes_effect
+    - name: register_fault_refuses_protocol_access
+      caught_by: register_value_protocol_access_accepted
+      may_also_break:
+        - register_value_bus_read_matches_model
+    - name: register_fault_loses_protocol_bytes
+      caught_by: register_value_protocol_partial_write_takes_effect
+      may_also_break:
+        - register_value_bus_read_matches_model
+        - register_value_part_taken_from_protocol
+        - register_value_capability_taken_from_protocol
+    - name: register_fault_changes_protocol_value
+      caught_by: register_value_protocol_read_matches_model
+      may_also_break:
+        - register_value_capability_shows_part
+        - register_value_protocol_partial_write_takes_effect
+    - name: register_fault_changes_held_data
+      caught_by: mailbox_failed_access_keeps_data
+    - name: register_fault_shows_poisoned_data
+      caught_by: mailbox_poisoned_answer_refused
+    - name: register_fault_lowers_default_speed
+      caught_by: register_value_bus_defaults_fit_capability
+      may_also_break:
+        - register_value_target_follows_capability
+        - register_value_data_rate_sent
+        - register_value_half_width_sent
+    - name: register_fault_shows_other_write
+      caught_by: register_value_holds_sent_value
+    - name: register_fault_changes_default_format
+      caught_by: register_value_remote_defaults_fit_capability
+    - name: register_fault_changes_link_width
+      caught_by: link_condition_width_shown
+    - name: register_fault_changes_link_speed
+      caught_by: link_condition_speed_shown
+    - name: register_fault_inverts_training
+      caught_by: link_condition_training_shown
+    - name: register_fault_forgets_fdi_in_retrain
+      caught_by: link_condition_training_shown
+    - name: register_fault_shows_unused_feature
+      caught_by: link_condition_unused_features_clear
+    - name: register_fault_shows_retry_error
+      caught_by: link_condition_retry_errors_clear
+    - name: register_fault_hides_bandwidth_change
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_hides_change_in_retrain
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_hides_change_at_once
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_hides_change_of_cut_retrain
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_hides_change_to_target
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_counts_software_repair
+      caught_by: link_condition_no_change_without_cause
+    - name: register_fault_ignores_requested_width
+      caught_by: link_condition_no_change_without_cause
+    - name: register_fault_inverts_requested_width
+      caught_by: link_condition_bandwidth_change_logged
+      may_also_break:
+        - link_condition_no_change_without_cause
+    - name: register_fault_takes_requested_too_soon
+      caught_by: link_condition_no_change_without_cause
+      may_also_break:
+        - link_condition_bandwidth_change_logged
+    - name: register_fault_hides_change_after1
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_hides_change_after2
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_hides_change_after3
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_hides_end_of_worse_link
+      caught_by: link_condition_end_of_worse_link_logged
+    - name: register_fault_invents_change_of_cut_retrain
+      caught_by: link_condition_no_change_without_cause
+    - name: register_fault_invents_bandwidth_change
+      caught_by: link_condition_no_change_without_cause
+    - name: register_fault_changes_phy_status
+      caught_by: phy_log_report_shown
+    - name: register_fault_changes_adjustment
+      caught_by: phy_log_recalibration_shown
+    - name: register_fault_shows_faster_link
+      caught_by: phy_log_status_keeps_faster_bits_clear
+    - name: register_fault_changes_lanes
+      caught_by: phy_log_lanes_shown
+    - name: register_fault_changes_states
+      caught_by: phy_log_states_shown
+    - name: register_fault_changes_oldest_state
+      caught_by: phy_log_states_shown
+    - name: register_fault_hides_training_timeout
+      caught_by: phy_log_training_timeout_logged
+    - name: register_fault_hides_handshake_timeout
+      caught_by: phy_log_handshake_timeout_logged
+    - name: register_fault_hides_remote_link_error
+      caught_by: phy_log_remote_link_error_logged
+    - name: register_fault_hides_internal_error
+      caught_by: phy_log_internal_error_held
+    - name: register_fault_restores_phy_event
+      caught_by: phy_log_cleared_log_stays_clear
+    - name: register_fault_invents_phy_event
+      caught_by: phy_log_has_cause
+    - name: register_fault_hides_log
+      caught_by: link_status_change_logged
+      plusargs: +log=link_status_change_logged
+    - name: register_fault_hides_log
+      caught_by: link_status_retrain_logged
+      plusargs: +log=link_status_retrain_logged
+    - name: register_fault_hides_log
+      caught_by: link_status_correctable_internal_logged
+      plusargs: +log=link_status_correctable_internal_logged
+    - name: register_fault_hides_log
+      caught_by: link_status_correctable_message_logged
+      plusargs: +log=link_status_correctable_message_logged
+    - name: register_fault_hides_log
+      caught_by: link_status_nonfatal_message_logged
+      plusargs: +log=link_status_nonfatal_message_logged
+    - name: register_fault_hides_log
+      caught_by: link_status_fatal_message_logged
+      plusargs: +log=link_status_fatal_message_logged
+    - name: register_fault_hides_log
+      caught_by: link_status_timeout_logged
+      plusargs: +log=link_status_timeout_logged
+    - name: register_fault_hides_log
+      caught_by: link_status_internal_error_logged
+      plusargs: +log=link_status_internal_error_logged
+    - name: register_fault_hides_log
+      caught_by: link_status_invalid_exchange_logged
+      plusargs: +log=link_status_invalid_exchange_logged
+    - name: register_fault_loses_training_start
+      caught_by: training_start_shown_until_trained
+    - name: register_fault_hides_training_start
+      caught_by: training_start_sent_until_trained
+    - name: register_fault_takes_start_in_training
+      caught_by: training_start_ignored_in_training
+    - name: register_fault_keeps_start_after_training
+      caught_by: training_start_over_after_training
+    - name: register_fault_keeps_unknown_start
+      caught_by: training_start_over_after_training
+      may_also_break:
+        - training_start_ignored_in_training
+        - training_start_over_after_error
+    - name: register_fault_keeps_start_after_error
+      caught_by: training_start_over_after_error
+    - name: register_fault_changes_phy_setting
+      caught_by: phy_setting_reaches_phy
+      may_also_break:
+        - phy_setting_width_within_maximum
+    - name: register_fault_swaps_report_enables
+      caught_by: phy_setting_reaches_phy
+    - name: register_fault_exceeds_max_width
+      caught_by: phy_setting_width_within_maximum
+      may_also_break:
+        - phy_setting_reaches_phy
+    - name: register_fault_hides_trainer_flag
+      caught_by: trainer_flag_shown
+    - name: register_fault_keeps_trainer_flag
+      caught_by: trainer_flag_not_shown_without_cause
+    - name: register_fault_changes_chip_choice
+      caught_by: phy_setting_chip_choice_reaches_phy
+    - name: register_fault_takes_test_as_aggregate
+      caught_by: phy_setting_aggregate_threshold_given
+    - name: register_fault_changes_threshold
+      caught_by: phy_setting_thresholds_read_back
+    - name: register_fault_changes_lane_map
+      caught_by: phy_setting_working_lanes_shown
+    - name: register_fault_changes_termination
+      caught_by: phy_setting_termination_by_registers
+    - name: register_fault_loses_resume
+      caught_by: phy_setting_resume_reaches_phy
+    - name: register_fault_keeps_resume
+      caught_by: phy_setting_resume_over_once_done
+      may_also_break:
+        - phy_setting_resume_counts_in_pause_only
+        - phy_setting_resume_has_cause
+    - name: register_fault_invents_resume
+      caught_by: phy_setting_resume_has_cause
+      may_also_break:
+        - phy_setting_resume_counts_in_pause_only
+    - name: register_fault_keeps_resume_for_next_pause
+      caught_by: phy_setting_resume_counts_in_pause_only
+      may_also_break:
+        - phy_setting_resume_has_cause
+    - name: register_fault_shows_old_resume
+      caught_by: phy_setting_resume_reads0_in_new_pause
+    - name: register_fault_invents_training_start
+      caught_by: training_start_not_sent_without_cause
+    - name: register_fault_hides_log
+      caught_by: link_status_overflow_logged
+      plusargs: +log=link_status_overflow_logged
+    - name: register_fault_keeps_link_after_overflow
+      caught_by: receiver_overflow_ends_link
+    - name: register_fault_hides_overflow_signal
+      caught_by: receiver_overflow_signaled
+    - name: register_fault_changes_overflow_kind
+      caught_by: receiver_overflow_kind_named
+    - name: register_fault_hides_log
+      caught_by: link_status_correctable_error_shown
+      plusargs: +log=link_status_correctable_error_shown
+    - name: register_fault_hides_log
+      caught_by: link_status_nonfatal_error_shown
+      plusargs: +log=link_status_nonfatal_error_shown
+    - name: register_fault_hides_log
+      caught_by: link_status_fatal_error_shown
+      plusargs: +log=link_status_fatal_error_shown
+    - name: register_fault_invents_log
+      caught_by: link_status_no_log_without_cause
+    - name: register_fault_shows_reported_errors_only
+      caught_by: link_status_correctable_error_shown
+    - name: register_fault_logs_long_pulse_twice
+      caught_by: link_status_no_log_without_cause
+    - name: register_fault_logs_open_wait_twice
+      caught_by: link_status_no_log_without_cause
+    - name: register_fault_logs_lasting_error_twice
+      caught_by: link_status_no_log_without_cause
+    - name: register_fault_logs_error_at_reset
+      caught_by: link_status_no_log_without_cause
+    - name: register_fault_inverts_link_state
+      caught_by: link_status_state_shown
+      may_also_break:
+        - link_status_raw_format_shown
+    - name: register_fault_changes_format
+      caught_by: link_status_raw_format_shown
+    - name: register_fault_hides_exchange
+      caught_by: link_status_exchange_success_shown
+    - name: register_fault_hides_change_before_link_reset
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_hides_change_before_controller_reset
+      caught_by: link_condition_bandwidth_change_logged
+    - name: register_fault_shows_no_severity
+      caught_by: link_status_one_severity_shown
+    - name: register_fault_shows_both_severities
+      caught_by: link_status_one_severity_shown
+    - name: register_fault_hides_exchange_after_retrain
+      caught_by: link_status_exchange_success_shown
+    - name: register_fault_shows_failed_exchange
+      caught_by: link_status_exchange_success_of_this_link
+    - name: register_fault_counts_late_advertisement
+      caught_by: link_status_exchange_success_of_this_link
+    - name: register_fault_shows_old_exchange
+      caught_by: link_status_exchange_success_of_this_link
+    - name: register_fault_names_second_stack
+      caught_by: link_status_timeout_reason_logged
+    - name: register_fault_keeps_old_reason
+      caught_by: link_status_timeout_reason_logged
+    - name: register_fault_keeps_old_first_fatal
+      caught_by: link_status_first_fatal_named
+    - name: register_fault_keeps_old_overflow_kind
+      caught_by: receiver_overflow_kind_named
+    - name: register_fault_changes_reason
+      caught_by: link_status_timeout_reason_logged
+    - name: register_fault_changes_first_fatal
+      caught_by: link_status_first_fatal_named
+    - name: register_fault_inverts_severity
+      caught_by: error_signal_sent_for_unmasked_error
+      may_also_break:
+        - error_signal_sent_once
+        - error_signal_has_cause
+        - error_signal_phy_nonfatal_passed_up
+        - error_signal_not_sent_for_masked_error
+    - name: register_fault_signals_twice
+      caught_by: error_signal_sent_once
+      may_also_break:
+        - error_signal_has_cause
+        - error_signal_not_sent_for_masked_error
+    - name: register_fault_ignores_mask
+      caught_by: error_signal_not_sent_for_masked_error
+      may_also_break:
+        - error_signal_has_cause
+        - error_signal_sent_once
+    - name: register_fault_masks_status
+      caught_by: link_status_nonfatal_message_logged
+      may_also_break:
+        - link_status_fatal_message_logged
+        - link_status_internal_error_logged
+        - link_status_first_fatal_named
+    - name: register_fault_invents_signal
+      caught_by: error_signal_has_cause
+      may_also_break:
+        - error_signal_sent_once
+        - error_signal_not_sent_for_masked_error
+    - name: register_fault_hides_phy_error
+      caught_by: error_signal_phy_nonfatal_passed_up
+      may_also_break:
+        - error_signal_sent_for_unmasked_error
+    - name: register_fault_raises_fatal_with_other
+      caught_by: error_signal_sent_once
+      may_also_break:
+        - error_signal_has_cause
+        - error_signal_not_sent_for_masked_error
+    - name: register_fault_raises_fatal_when_masked
+      caught_by: error_signal_not_sent_for_masked_error
+      may_also_break:
+        - error_signal_has_cause
+    - name: register_fault_keeps_fatal_signal
+      caught_by: error_signal_fatal_ends
+    - name: register_fault_loses_fatal_at_exit
+      caught_by: error_signal_fatal_returns
+      may_also_break:
+        - error_signal_sent_for_unmasked_error
+    - name: register_fault_loses_fatal_after_exit
+      caught_by: error_signal_sent_for_unmasked_error
+    - name: register_fault_loses_error_at_exit
+      caught_by: error_signal_sent_for_unmasked_error
+    - name: register_fault_keeps_link_after_fatal
+      caught_by: error_signal_fatal_error_ends_link
+    - name: register_fault_takes_refused_write
+      caught_by: register_value_refused_write_changes_nothing
+      may_also_break:
+        - register_value_capability_shows_part
+        - register_value_bus_read_matches_model
+        - register_value_part_held_from_remote
+    - name: register_fault_refuses_less
+      caught_by: register_value_absent_register_refused
+      may_also_break:
+        - register_value_part_taken_from_protocol
+        - register_value_capability_shows_part
+        - register_value_bus_read_matches_model
+    - name: register_fault_changes_neighbor
+      caught_by: vendor_unwritten_word_held
+    - name: register_fault_loses_bus_write
+      caught_by: vendor_bus_write_held
+    - name: register_fault_loses_remote_write
+      caught_by: vendor_remote_write_held
+    - name: register_fault_loses_protocol_write
+      caught_by: vendor_protocol_write_held
+    - name: register_fault_keeps_over_link_reset
+      caught_by: vendor_cleared_by_link_reset
+    - name: register_fault_forgets_controller_reset
+      caught_by: vendor_held_in_controller_reset
+    - name: register_fault_fills_empty_word
+      caught_by: vendor_empty_word_reads0
+    - name: register_fault_hides_status
+      caught_by: vendor_status_shown
+    - name: register_fault_hides_logged_error
+      caught_by: vendor_error_logged
+    - name: register_fault_keeps_taken_job
+      caught_by: vendor_job_reads1_until_taken
+    - name: register_fault_loses_command
+      caught_by: vendor_command_given_once
+    - name: register_fault_merges_pops
+      caught_by: vendor_result_taken_by_each_write
+      may_also_break:
+        - vendor_command_given_once
+    - name: register_fault_takes_refused_words
+      caught_by: vendor_remote_write_dropped
+    - name: register_fault_keeps_old_vendor_id
+      caught_by: vendor_header_shows_vendor_id
+    - name: register_fault_swaps_words_in_phy
+      caught_by: vendor_choices_reach_phy
+    - name: register_fault_hides_choice
+      caught_by: vendor_choices_reach_phy
+    - name: register_fault_link_reset_ends_timer
+      caught_by: vendor_held_in_link_reset
+    - name: register_fault_takes_write_in_reset
+      caught_by: vendor_write_dropped_in_link_reset
+    - name: register_fault_loses_sticky_write
+      caught_by: vendor_sticky_write_held_in_link_reset
+    - name: register_fault_silent_in_reset
+      caught_by: register_access_answered_in_reset
+      may_also_break:
+        - register_access_completed
+    - name: register_fault_changes_other_bytes
+      caught_by: vendor_bus_other_bytes_held
+    - name: register_fault_loses_part_of_field
+      caught_by: vendor_bus_writes_part_of_field
+    - name: register_fault_changes_timer_reset
+      caught_by: vendor_reset_as_described
+    - name: register_fault_hides_link_event_interrupt
+      caught_by: interrupt_link_event_correct
+    - name: register_fault_hides_link_error_interrupt
+      caught_by: interrupt_link_error_correct
+    - name: register_fault_hides_training_interrupt
+      caught_by: interrupt_training_correct
+    - name: register_fault_hides_word_error_interrupt
+      caught_by: interrupt_word_error_correct
+    - name: register_fault_forces_link_event_interrupt
+      caught_by: interrupt_link_event_correct
+    - name: register_fault_forces_link_error_interrupt
+      caught_by: interrupt_link_error_correct
+    - name: register_fault_forces_training_interrupt
+      caught_by: interrupt_training_correct
+    - name: register_fault_forces_word_error_interrupt
+      caught_by: interrupt_word_error_correct
+    - name: register_fault_hides_busy
+      caught_by: link_test_busy_from_start
+      may_also_break:
+        - link_test_busy_reaches_phy
+    - name: register_fault_keeps_busy
+      caught_by: link_test_busy_over_after_retrain
+      may_also_break:
+        - link_test_busy_reaches_phy
+        - link_test_busy_over_once_tried
+    - name: register_fault_keeps_start
+      caught_by: link_test_start_cleared
+    - name: register_fault_keeps_busy_once_tried
+      caught_by: link_test_busy_over_once_tried
+      may_also_break:
+        - link_test_busy_over_after_retrain
+        - link_test_busy_reaches_phy
+    - name: register_fault_misses_change
+      caught_by: link_test_change_reaches_phy
+    - name: register_fault_hides_busy_from_phy
+      caught_by: link_test_busy_reaches_phy
+    - name: register_fault_keeps_busy_in_train_error
+      caught_by: link_test_busy_over_after_retrain
+      may_also_break:
+        - link_test_busy_reaches_phy
+        - link_test_busy_over_once_tried
+    - name: register_fault_hides_busy_once_taken
+      caught_by: link_test_busy_until_tried
+    - name: register_fault_link_reset_keeps_value
+      caught_by: register_value_default_after_link_reset
+    - name: register_fault_link_reset_clears_sticky
+      caught_by: register_value_sticky_held_in_link_reset
+    - name: register_fault_takes_remote_part
+      caught_by: register_value_part_held_from_remote
+      may_also_break:
+        - register_value_capability_shows_part
+        - register_value_bus_read_matches_model
+        - register_value_bus_partial_write_takes_effect
+        - register_value_protocol_partial_write_takes_effect
+    - name: register_fault_leaves_protocol_part
+      caught_by: register_value_part_taken_from_protocol
+      may_also_break:
+        - register_value_capability_shows_part
+        - register_value_bus_read_matches_model
+        - register_value_protocol_partial_write_takes_effect
+    - name: register_fault_link_reset_changes_part
+      caught_by: register_value_part_held_in_link_reset
+      may_also_break:
+        - register_value_capability_shows_part
+        - register_value_bus_read_matches_model
+    - name: register_fault_reset_keeps_part
+      caught_by: register_value_part_restored_by_reset
+      may_also_break:
+        - register_value_capability_shows_part
+        - register_value_bus_read_matches_model
+    - name: register_fault_hides_part
+      caught_by: register_value_capability_shows_part
+      may_also_break:
+        - register_value_bus_read_matches_model
+        - register_value_voltage_swing_sent
+    - name: register_fault_changes_phy_defaults
+      caught_by: register_value_phy_defaults_fit_capability
+      may_also_break:
+        - register_value_bus_read_matches_model
+        - register_value_remote_read_matches_model
+        - register_value_protocol_read_matches_model
+    - name: register_fault_keeps_phy_defaults
+      caught_by: register_value_phy_defaults_fit_capability
+      may_also_break:
+        - register_value_bus_read_matches_model
+        - register_value_remote_read_matches_model
+        - register_value_protocol_read_matches_model
+        - register_value_clock_mode_sent
+    - name: register_fault_changes_voltage_swing
+      caught_by: register_value_voltage_swing_sent
+    - name: register_fault_changes_clock_mode
+      caught_by: register_value_clock_mode_sent
+    - name: register_fault_takes_remote_capability
+      caught_by: register_value_capability_held_from_remote
+      may_also_break:
+        - register_value_bus_read_matches_model
+        - register_value_capability_taken_from_protocol
+        - register_value_faster_speed_dropped
+        - register_value_other_width_dropped
+        - register_value_data_rate_sent
+        - register_value_half_width_sent
+    - name: register_fault_leaves_protocol_capability
+      caught_by: register_value_capability_taken_from_protocol
+      may_also_break:
+        - register_value_bus_read_matches_model
+        - register_value_capability_held_from_remote
+        - register_value_faster_speed_dropped
+        - register_value_other_width_dropped
+        - register_value_data_rate_sent
+        - register_value_half_width_sent
+        - register_value_remote_read_matches_model
+    - name: register_fault_takes_faster_speed
+      caught_by: register_value_faster_speed_dropped
+      may_also_break:
+        - register_value_bus_read_matches_model
+        - register_value_capability_held_from_remote
+        - register_value_capability_taken_from_protocol
+        - register_value_data_rate_sent
+        - register_value_half_width_sent
+    - name: register_fault_takes_other_width
+      caught_by: register_value_other_width_dropped
+      may_also_break:
+        - register_value_bus_read_matches_model
+        - register_value_capability_held_from_remote
+        - register_value_capability_taken_from_protocol
+        - register_value_data_rate_sent
+        - register_value_half_width_sent
+    - name: register_fault_freezes_target
+      caught_by: register_value_target_follows_capability
+      may_also_break:
+        - register_value_data_rate_sent
+    - name: register_fault_changes_written_target
+      caught_by: register_value_target_held_once_written
+      may_also_break:
+        - register_value_data_rate_sent
+    - name: register_fault_changes_data_rate
+      caught_by: register_value_data_rate_sent
+    - name: register_fault_changes_clock_phase
+      caught_by: register_value_clock_phase_sent
+    - name: register_fault_changes_recalibration
+      caught_by: register_value_recalibration_sent
+    - name: register_fault_changes_half_width
+      caught_by: register_value_half_width_sent
+    - name: register_fault_sends_other_module
+      caught_by: register_value_single_module_sent
+    - name: register_fault_hides_error_from_phy
+      caught_by: phy_log_remote_link_error_reaches_phy
+    - name: register_fault_hides_start_from_protocol
+      caught_by: training_start_reaches_protocol
+    - name: register_fault_hides_retrain_from_protocol
+      caught_by: training_start_retrain_reaches_protocol
+    - name: register_fault_hides_advertisement
+      caught_by: capability_log_shows_sent_capability
+    - name: register_fault_invents_advertisement
+      caught_by: capability_log_has_cause
+    - name: register_fault_succeeds_after_reset
+      caught_by: mailbox_access_without_link_refused
+    - name: register_fault_sends_canceled_request
+      caught_by: mailbox_request_sent_once
+    - name: register_fault_answers_after_link_reset
+      caught_by: mailbox_result_fits_completion
+    - name: register_fault_succeeds_after_link_reset
+      caught_by: mailbox_link_reset_ends_access
+    - name: register_fault_loses_trigger_after_link_reset
+      caught_by: mailbox_timeout_not_early
+      may_also_break:
+        - mailbox_timeout_is_unsupported
+        - mailbox_lost_accesses_end_link
+    - name: register_fault_changes_overwritten_data
+      caught_by: mailbox_result_carries_data
+    - name: register_fault_repeats_retrain
+      caught_by: link_hierarchy_canceled_retrain_not_repeated
+      may_also_break:
+        - link_hierarchy_retrain_request_has_cause
+
+rules_not_triggered:
+  - reason: a rule of our own RDI controller, checked in rdi_controller
+    rules:
+      - rdi_layer_no_stall_in_link_error
+  - reason: the pins it needs end inside this design, checked in d2d_adapter_no_regs
+    rules:
+      - register_access_answer_comes_from_registers
+      - register_access_answer_passed_on
+      - spoiled_packet_bad_parity_reported
+      - parameter_exchange_timeout_not_early
+      - parameter_exchange_timeout_has_cause
+      - parameter_exchange_failure_reported_once
+      - parameter_exchange_failure_takes_link_down
+      - parameter_exchange_invalid_report_has_cause
+      - spoiled_packet_lost_message_reported
+      - parameter_exchange_pass_report_given
+      - parameter_exchange_pass_report_of_this_link
+      - parameter_exchange_pass_report_has_cause
+      - register_access_protocol_access_answered
+      - adapter_message_response_timeout_not_early
+      - adapter_message_response_timeout_has_cause
+      - register_access_target_access_has_request
+      - register_access_target_sender_named
+      - parameter_exchange_timeout_ends_in_link_error
+  - reason: checked in d2d_adapter_no_regs
+    rules:
+      - adapter_message_no_timeout_after_exit_answer
+      - adapter_message_one_pass_through_active
+      - mailbox_earliest_answer_taken
+      - mailbox_lost_accesses_not_early
+      - mailbox_broken_answer_dropped
+      - mailbox_lost_accesses_reported
+      - mailbox_unrequested_answer_dropped
+  - reason: the Adapter keeps pl_clk_req up, checked in tb_selftest_fdi
+    rules:
+      - fdi_layer_clock_acknowledge_fall_after_request
+      - fdi_layer_clock_request_fall_after_acknowledge
+  - reason: the design has no pins for Retimer credits
+    rules:
+      - fdi_layer_no_retimer_credit
+      - rdi_layer_no_retimer_credit
+  - reason: the refusal comes at the next clock, so no request waits in Active,
+      checked in tb_selftest_fdi
+    rules:
+      - fdi_layer_pm_request_held
+  - reason: the registers have no result to take, checked in d2d_adapter_no_regs
+    rules:
+      - mailbox_result_stays
+  - reason: the register for the threshold of an aggregate test belongs to the
+      optional test registers,
+      which this design doesn't have, so it starts no such test
+    rules:
+      - phy_setting_aggregate_threshold_given
+  - reason: the Adapter refuses sleep itself and never asks the PHY for it
+    rules:
+      - rdi_layer_pmnak_answered_with_active
+      - rdi_layer_pmnak_requested
+      - rdi_layer_pmnak_exit_requested
+      - rdi_layer_pm_request_held
+  - reason: the Adapter keeps lp_wake_req up, checked in tb_selftest_rdi
+    rules:
+      - rdi_layer_wake_acknowledge_fall_after_request
+      - rdi_layer_wake_request_fall_after_acknowledge
+  - reason: the packets come over a parallel bus, and the wires are checked in tb_selftest_sideband
+    rules:
+      - sideband_link_gap_length
+      - sideband_link_low_when_idle
+      - sideband_link_word_length
+  - reason: needs L1 or L2, which this design always refuses, checked in its
+      place by adapter_message_pm_state_never_entered
+      in d2d_adapter_no_regs, proof still open
+    rules:
+      - fdi_layer_pm_requested
+  - reason: FDI has no serial wires for its packets, checked on the link by sideband_link_gap_length
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_gap_length
+  - reason: FDI has no serial wires for its packets, checked on the link by
+      sideband_link_low_when_idle
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_low_when_idle
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_one_link_request_open in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_one_link_request_open
+  - reason: counts credits between two Adapters, which FDI doesn't have, FDI's own are checked
+      by fdi_layer_config_credit_available in tb_selftest_fdi
+    rules:
+      - fdi_sideband_link_register_credit_available
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_response_has_request in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_response_has_request
+  - reason: needs a link message, which sideband_packet_allowed_on_fdi refuses on FDI, checked
+      on the link by sideband_link_response_in_time in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_response_in_time
+  - reason: FDI has no serial wires for its packets, checked on the link by
+      sideband_link_word_length
+      in tb_selftest_sideband
+    rules:
+      - fdi_sideband_link_word_length
+  - reason: needs L1 or L2, which assert_rsm_no_pm and assert_lt_no_pm prove unreachable, checked
+      in its place by adapter_message_pm_state_never_entered in d2d_adapter_no_regs
+    rules:
+      - rdi_layer_pm_requested

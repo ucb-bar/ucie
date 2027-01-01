@@ -1,0 +1,325 @@
+top: tb_fdi
+
+tests:
+  - fdi_selftest_random_test
+  - fdi_selftest_directed_test
+  - fdi_selftest_packet_test
+  - fdi_selftest_reset_test
+  - fdi_selftest_clocks_test
+
+faults:
+  fdi_selftest_error_test:
+    - name: layer_error_undefined_request
+      caught_by: fdi_layer_request_defined
+    - name: layer_error_request_skips_nop
+      caught_by: fdi_layer_reset_request_from_nop
+    - name: layer_error_data_after_active
+      caught_by: fdi_layer_data_ends_with_active
+    - name: layer_error_pm_request_withdrawn
+      caught_by: fdi_layer_pm_request_held
+    - name: layer_error_pmnak_not_answered
+      caught_by: fdi_layer_pmnak_answered_with_active
+    - name: layer_error_stall_acknowledge_unrequested
+      caught_by: fdi_layer_stall_acknowledge_rise_after_request
+    - name: layer_error_stall_acknowledge_dropped
+      caught_by: fdi_layer_stall_acknowledge_fall_after_request
+    - name: layer_error_stall_acknowledge_in_flit
+      caught_by: fdi_layer_stall_acknowledge_at_flit_end
+      may_also_break:
+        - fdi_layer_flit_without_bubble
+    - name: layer_error_data_while_stalled
+      caught_by: fdi_layer_stall_stops_data
+    - name: layer_error_flit_with_bubble
+      caught_by: fdi_layer_flit_without_bubble
+    - name: layer_error_ready_for_data_in_reset
+      caught_by: fdi_layer_no_data_in_reset
+    - name: layer_error_ready_long_after_link_error
+      caught_by: fdi_layer_no_data_in_reset
+    - name: layer_error_wake_request_dropped
+      caught_by: fdi_layer_wake_request_fall_after_acknowledge
+    - name: layer_error_wake_request_too_early
+      caught_by: fdi_layer_wake_request_rise_without_acknowledge
+    - name: layer_error_clock_acknowledge_unrequested
+      caught_by: fdi_layer_clock_acknowledge_rise_after_request
+    - name: layer_error_clock_acknowledge_dropped
+      caught_by: fdi_layer_clock_acknowledge_fall_after_request
+      may_also_break:
+        - fdi_layer_clock_before_config
+    - name: layer_error_request_without_wake
+      caught_by: fdi_layer_wake_with_request
+    - name: layer_error_link_error_without_wake
+      caught_by: fdi_layer_wake_with_link_error
+    - name: layer_error_unknown_pin
+      caught_by: fdi_layer_pins_known
+    - name: layer_error_unknown_data_bit
+      caught_by: fdi_layer_data_known
+    - name: layer_error_unknown_data_bit
+      caught_by: fdi_layer_data_known
+      plusargs: +by_lower
+    - name: layer_error_pin_high_out_of_reset
+      caught_by: fdi_layer_pins_low_out_of_reset
+    - name: layer_error_config_without_clock
+      caught_by: fdi_layer_wake_before_config
+    - name: layer_error_config_phase_missing
+      caught_by: fdi_layer_config_phases_consecutive
+    - name: layer_error_config_credit_surplus
+      caught_by: fdi_layer_config_credits_within_advertised
+    - name: layer_error_config_without_credit
+      caught_by: fdi_layer_config_credit_available
+    - name: layer_error_retimer_credit
+      caught_by: fdi_layer_no_retimer_credit
+    - name: layer_error_undefined_status
+      caught_by: fdi_layer_status_defined
+      may_also_break:
+        - fdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_illegal_transition
+      caught_by: fdi_layer_transition_legal
+      may_also_break:
+        - fdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_active_without_presence
+      caught_by: fdi_layer_active_has_presence
+      may_also_break:
+        - fdi_receiver_open_for_active
+        - fdi_bring_up_protocol_valid_before_active
+      plusargs: +by_lower
+    - name: layer_error_active_unrequested
+      caught_by: fdi_layer_reset_exit_requested
+      may_also_break:
+        - fdi_receiver_open_for_active
+        - fdi_bring_up_protocol_valid_before_active
+      plusargs: +by_lower
+    - name: layer_error_retrain_exit_unrequested
+      caught_by: fdi_layer_retrain_exit_requested
+      may_also_break:
+        - fdi_receiver_open_for_active
+        - fdi_receiver_closed_for_exit
+        - fdi_layer_stall_before_active_exit
+        - fdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_pmnak_unrequested
+      caught_by: fdi_layer_pmnak_requested
+      plusargs: +by_lower
+    - name: layer_error_pmnak_exit_unrequested
+      caught_by: fdi_layer_pmnak_exit_requested
+      may_also_break:
+        - fdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_pm_unrequested
+      caught_by: fdi_layer_pm_requested
+      may_also_break:
+        - fdi_receiver_closed_for_exit
+      plusargs: +by_lower
+    - name: layer_error_link_error_left_while_requested
+      caught_by: fdi_layer_link_error_held_while_requested
+      may_also_break:
+        - fdi_receiver_closed_after_link_error
+        - fdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_link_error_left_early
+      caught_by: fdi_layer_link_error_min_residency
+      may_also_break:
+        - fdi_layer_clock_with_link_error
+        - fdi_receiver_closed_after_link_error
+        - fdi_layer_stall_ends_between_state_changes
+      plusargs: +by_lower
+    - name: layer_error_stall_request_dropped
+      caught_by: fdi_layer_stall_request_fall_after_acknowledge
+      plusargs: +by_lower
+    - name: layer_error_stall_request_too_early
+      caught_by: fdi_layer_stall_request_rise_without_acknowledge
+      may_also_break:
+        - fdi_layer_stall_request_from_active
+      plusargs: +by_lower
+    - name: layer_error_stall_request_out_of_active
+      caught_by: fdi_layer_stall_request_from_active
+      plusargs: +by_lower
+    - name: layer_error_active_left_without_stall
+      caught_by: fdi_layer_stall_before_active_exit
+      may_also_break:
+        - fdi_receiver_closed_for_exit
+      plusargs: +by_lower
+    - name: layer_error_data_refused_in_stall
+      caught_by: fdi_layer_stall_pending_word_accepted
+      plusargs: +by_lower
+    - name: layer_error_state_changed_twice_in_stall
+      caught_by: fdi_layer_stall_ends_between_state_changes
+      may_also_break:
+        - fdi_receiver_closed_when_down
+      plusargs: +by_lower
+    - name: layer_error_ready_outside_active
+      caught_by: fdi_layer_ready_only_in_active
+      plusargs: +by_lower
+    - name: layer_error_train_error_dropped
+      caught_by: fdi_layer_train_error_held_until_reset
+      plusargs: +by_lower
+    - name: layer_error_train_error_without_link_error
+      caught_by: fdi_layer_train_error_held_until_reset
+      plusargs: +by_lower
+    - name: layer_error_presence_dropped
+      caught_by: fdi_bring_up_presence_held_while_link_up
+      plusargs: +by_lower
+    - name: layer_error_maximum_speed_changed
+      caught_by: fdi_layer_max_speed_changes_only_in_reset
+      plusargs: +by_lower
+    - name: layer_error_undefined_link_width
+      caught_by: fdi_layer_link_width_defined
+      plusargs: +by_lower
+    - name: layer_error_clock_request_dropped
+      caught_by: fdi_layer_clock_request_fall_after_acknowledge
+      plusargs: +by_lower
+    - name: layer_error_clock_request_too_early
+      caught_by: fdi_layer_clock_request_rise_without_acknowledge
+      plusargs: +by_lower
+    - name: layer_error_wake_acknowledge_unrequested
+      caught_by: fdi_layer_wake_acknowledge_rise_after_request
+      plusargs: +by_lower
+    - name: layer_error_wake_acknowledge_dropped
+      caught_by: fdi_layer_wake_acknowledge_fall_after_request
+      may_also_break:
+        - fdi_layer_wake_before_config
+      plusargs: +by_lower
+    - name: layer_error_reset_left_without_clock
+      caught_by: fdi_layer_clock_before_exit
+      plusargs: +by_lower
+    - name: layer_error_report_without_clock
+      caught_by: fdi_layer_clock_before_error_report
+      plusargs: +by_lower
+    - name: layer_error_presence_without_clock
+      caught_by: fdi_layer_clock_with_presence
+      may_also_break:
+        - fdi_layer_transition_legal
+        - fdi_receiver_open_for_active
+        - fdi_bring_up_protocol_valid_before_active
+        - fdi_bring_up_presence_held_while_link_up
+      plusargs: +by_lower
+    - name: layer_error_recenter_without_clock
+      caught_by: fdi_layer_clock_with_recenter
+      plusargs: +by_lower
+    - name: layer_error_recenter_loses_clock
+      caught_by: fdi_layer_clock_with_recenter
+      plusargs: +by_lower
+    - name: layer_error_recenter_too_short
+      caught_by: fdi_layer_clock_with_recenter
+      plusargs: +by_lower
+    - name: layer_error_link_error_without_clock
+      caught_by: fdi_layer_clock_with_link_error
+      plusargs: +by_lower
+    - name: layer_error_config_without_clock
+      caught_by: fdi_layer_clock_before_config
+      plusargs: +by_lower
+    - name: layer_error_config_phase_missing
+      caught_by: fdi_layer_config_phases_consecutive
+      plusargs: +by_lower
+    - name: layer_error_config_credit_not_returned
+      caught_by: fdi_layer_config_credits_all_returned
+      plusargs: +by_lower
+    - name: layer_error_config_credit_surplus
+      caught_by: fdi_layer_config_credits_within_advertised
+      plusargs: +by_lower
+    - name: layer_error_receiver_status_unrequested
+      caught_by: fdi_receiver_status_rise
+    - name: layer_error_receiver_status_dropped
+      caught_by: fdi_receiver_status_fall
+      may_also_break:
+        - fdi_receiver_valid_to_open_receiver
+    - name: layer_error_receiver_request_dropped
+      caught_by: fdi_receiver_request_fall
+      may_also_break:
+        - fdi_receiver_clock_with_receiver
+      plusargs: +by_lower
+    - name: layer_error_receiver_request_too_early
+      caught_by: fdi_receiver_request_rise
+      plusargs: +by_lower
+    - name: layer_error_receiver_opened_when_down
+      caught_by: fdi_receiver_request_state
+      may_also_break:
+        - fdi_receiver_clock_with_receiver
+      plusargs: +by_lower
+    - name: layer_error_receiver_without_clock
+      caught_by: fdi_receiver_clock_with_receiver
+      may_also_break:
+        - fdi_receiver_request_fall
+      plusargs: +by_lower
+    - name: layer_error_active_with_closed_receiver
+      caught_by: fdi_receiver_open_for_active
+      plusargs: +by_lower
+    - name: layer_error_active_left_with_open_receiver
+      caught_by: fdi_receiver_closed_for_exit
+      plusargs: +by_lower
+    - name: layer_error_down_with_open_receiver
+      caught_by: fdi_receiver_closed_when_down
+      plusargs: +by_lower
+    - name: layer_error_link_error_left_with_open_receiver
+      caught_by: fdi_receiver_closed_after_link_error
+      plusargs: +by_lower
+    - name: layer_error_valid_to_closed_receiver
+      caught_by: fdi_receiver_valid_to_open_receiver
+      plusargs: +by_lower
+    - name: layer_error_pl_error_to_closed_receiver
+      caught_by: fdi_receiver_error_to_open_receiver
+      plusargs: +by_lower
+    - name: layer_error_presence_held_when_down
+      caught_by: fdi_bring_up_presence_falls_between_links
+      may_also_break:
+        - fdi_bring_up_training_shown_until_active
+        - fdi_bring_up_presence_low_while_link_down
+      plusargs: +by_lower
+    - name: layer_error_presence_held_when_down
+      caught_by: fdi_bring_up_presence_low_while_link_down
+      may_also_break:
+        - fdi_bring_up_training_shown_until_active
+        - fdi_bring_up_presence_falls_between_links
+      plusargs: +by_lower
+    - name: layer_error_protocol_valid_dropped
+      caught_by: fdi_bring_up_protocol_valid_held_while_link_up
+      plusargs: +by_lower
+    - name: layer_error_wrong_protocol
+      caught_by: fdi_bring_up_protocol_is_streaming_raw
+      plusargs: +by_lower
+    - name: layer_error_active_without_protocol
+      caught_by: fdi_bring_up_protocol_valid_before_active
+      plusargs: +by_lower
+    - name: layer_error_training_hidden
+      caught_by: fdi_bring_up_training_shown_until_active
+      plusargs: +by_lower
+    - name: layer_error_request_from_adapter
+      caught_by: sideband_packet_allowed_on_fdi
+      plusargs: +by_lower
+    - name: layer_error_wrong_stream
+      caught_by: fdi_format_stream_down_legal
+    - name: layer_error_wrong_stream
+      caught_by: fdi_format_stream_up_legal
+      plusargs: +by_lower
+    - name: layer_error_unused_pin_high
+      caught_by: fdi_format_unused_pins_low
+    - name: layer_error_unused_pin_high
+      caught_by: fdi_format_unused_pins_low
+      plusargs: +by_lower
+
+rules_not_triggered:
+  - reason: a rule of this design's Adapter, checked in d2d_adapter_no_regs
+    rules:
+      - fdi_layer_no_stall_in_link_error
+  - reason: the packets arrive over a parallel bus, and the wires are checked in
+      tb_selftest_sideband
+    rules:
+      - sideband_link_gap_length
+      - sideband_link_low_when_idle
+      - sideband_link_word_length
+  - reason: this bus carries register accesses, and no link messages or credits
+    rules:
+      - sideband_packet_message_data_legal
+      - sideband_packet_message_defined
+      - sideband_packet_message_info_legal
+      - sideband_packet_message_supported
+      - sideband_link_one_link_request_open
+      - sideband_link_register_credit_available
+      - sideband_link_response_has_request
+      - sideband_link_response_in_time
+  - reason: this model refuses L1 and L2 as the design does, checked in its
+      place by adapter_message_pm_state_never_entered
+      in d2d_adapter_no_regs
+    rules:
+      - fdi_layer_pm_requested
