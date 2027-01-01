@@ -1,13 +1,12 @@
-/*
-  The standard package logical Lane map
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
 import chisel3.util._
 import edu.berkeley.cs.uciedigital.common.LinkWidth
 
+/** Lanes that a width code selects on a module with 16 or 8 Lanes, and the code
+  * that remains after a fault.
+  */
 object PatternLaneMap {
 
   case class LaneSpan(code: String, active: Int, firstLane: Int) {
@@ -34,10 +33,25 @@ object PatternLaneMap {
         )
       )
 
-  // 011b means all Lanes of this module, so UCIe-S x8 reads it as 001b.
-  // This is for the datapath only, as the wire keeps 011b.
+  // 011b means all Lanes of the module, so for UCIe-S x8 it is converted to
+  // 001b. Only the datapath uses this, and the messages keep 011b.
   def datapathCode(code: UInt, ucieSx8: Bool): UInt =
     Mux(ucieSx8 && code === "b011".U, "b001".U(3.W), code)
+
+  // Lanes 0 to 7 are all Lanes of UCIe-S x8, so the remote may send 001b or
+  // 011b. Both are converted to 011b, or a change between them would look like
+  // a change of the width.
+  def remoteCode(wireCode: UInt, ucieSx8: Bool): UInt =
+    Mux(ucieSx8 && wireCode === "b001".U, "b011".U(3.W), wireCode)
+
+  // Code from `remoteCode` that this module can have, so not 000b, an
+  // undefined code or one of the other module size
+  def isWidth(code: UInt, ucieSx8: Bool): Bool =
+    code === "b011".U || Mux(
+      ucieSx8,
+      code === "b100".U || code === "b101".U,
+      code === "b001".U || code === "b010".U
+    )
 
   def decodeLaneMap(code: UInt, nLanes: Int): UInt = {
     require(nLanes <= 16, "PatternLaneMap only supports up to 16 lanes")
@@ -49,14 +63,7 @@ object PatternLaneMap {
     fullMask(nLanes - 1, 0)
   }
 
-  def activeLaneCount(code: UInt, nLanes: Int): UInt = {
-    val width = log2Ceil(nLanes + 1)
-    MuxLookup(code, 0.U(width.W))(
-      spans(nLanes).map(w => w.code.U -> w.active.U(width.W))
-    )
-  }
-
-  // Reserved codes give x4, because claiming extra Lanes loses data
+  // Reserved codes result in x4, as a width that is too large would lose data
   def linkWidth(code: UInt, ucieSx8: Bool): LinkWidth.Type = {
     val width = WireDefault(LinkWidth.x4)
     switch(code) {
@@ -71,11 +78,29 @@ object PatternLaneMap {
     width
   }
 
-  // A remote 011b keeps this side's Transmitter code
+  // If the remote sends 011b, our Receiver uses the code of our Transmitter
   def receiverLaneMap(remoteCode: UInt, localTxCode: UInt): UInt =
-    Mux(remoteCode === "b011".U, localTxCode, remoteCode)
+    Mux(followsTransmitter(remoteCode), localTxCode, remoteCode)
+  def followsTransmitter(remoteCode: UInt): Bool = remoteCode === "b011".U
 
-  // An id outside the module is not relevant, so no repair
+  // Remote's Receiver uses the Lanes that we sent it or, for 011b, those of
+  // its Transmitter, which are also our Receiver's. A Lane that is off can't be
+  // used, whatever result it reports.
+  def usableResults(
+      txCode: UInt,
+      rxCode: UInt,
+      perLaneResults: Seq[Bool],
+      nLanes: Int,
+      ucieSx8: Bool
+  ): Seq[Bool] = {
+    val remoteRx = decodeLaneMap(
+      datapathCode(receiverLaneMap(txCode, rxCode), ucieSx8),
+      nLanes
+    )
+    perLaneResults.zipWithIndex.map { case (pass, i) => pass && remoteRx(i) }
+  }
+
+  // ID outside the module isn't relevant, so there is no repair
   case class LaneHalf(relevant: Bool, lower: Bool, upper: Bool)
 
   def laneHalf(laneId: UInt, ucieSx8: Bool, nLanes: Int): LaneHalf = {
@@ -89,14 +114,14 @@ object PatternLaneMap {
     )
   }
 
-  // One step only, x16 to x8 or x8 to x4, else 000b
+  // Only one step, from x16 to x8 or from x8 to x4, otherwise 000b
   def degradeTarget(
       code: UInt,
       faultLower: Bool,
       faultUpper: Bool,
       ucieSx8: Bool
   ): UInt = {
-    // No fault keeps the code. Tri-stated Lanes were not tested.
+    // Without a fault the code stays. Lanes in high impedance weren't tested.
     val target = WireDefault(code)
     switch(code) {
       is("b011".U) {
@@ -117,7 +142,7 @@ object PatternLaneMap {
     target
   }
 
-  // Only kept Lanes count, because the rest are tri-stated
+  // Only the Lanes in use count, as the others are in high impedance
   def faultHalves(
       code: UInt,
       perLaneResults: Seq[Bool],
@@ -126,7 +151,7 @@ object PatternLaneMap {
   ): (Bool, Bool) = {
     val kept = decodeLaneMap(datapathCode(code, ucieSx8), nLanes)
 
-    // A UCIe-S x8 Link is Lanes 0-7, so its halves are 0-3 and 4-7
+    // UCIe-S x8 Link uses Lanes 0 to 7, so its halves are 0 to 3 and 4 to 7
     val half = Mux(ucieSx8, 4.U, (nLanes / 2).U)
     def failIn(inRange: Int => Bool): Bool =
       perLaneResults.zipWithIndex
