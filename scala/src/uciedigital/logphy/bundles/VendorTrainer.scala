@@ -1,22 +1,22 @@
-/*
-  The software training surface at the register boundary
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
 import chisel3.util._
 import edu.berkeley.cs.uciedigital.common._
+import edu.berkeley.cs.uciedigital.config.UcieTiming
 
-// TRAIN_MODE's ts_override_en travels in another bundle
-class VendorTrainerCtrl(afeParams: AfeParams) extends Bundle {
+/** Software's settings and requests. `ts_override_en` of TRAIN_MODE is in
+  * another bundle.
+  */
+class VendorTrainerCtrl extends Bundle {
   val swJobsEn = Bool()
-  // The hardware side advertises Target Link Speed, not 4 GT/s
+
+  // DefaultTuner advertises the Target Link Speed instead of 4 GT/s
   val hwFullRate = Bool()
   val autoFinishEn = Bool()
   val finishWatermark = UInt(LogPhyTrainerParams.residencyWidth.W)
 
-  // The residency timeout in cycles, and 0 means none
+  // Timeout of a training state in cycles, 0 for none
   val timeoutCycles = UInt(LogPhyTrainerParams.residencyWidth.W)
 
   val job = Valid(new PhyTrainJob)
@@ -33,7 +33,8 @@ class VendorTrainerCtrl(afeParams: AfeParams) extends Bundle {
   val ourEdges = new EyeEdges
 }
 
-class VendorTrainerStatus(afeParams: AfeParams) extends Bundle {
+/** Status that software reads while it trains the Link. */
+class VendorTrainerStatus(laneSlots: PhySlots) extends Bundle {
   val jobTaken = Bool()
 
   val jobBusy = Bool()
@@ -57,12 +58,13 @@ class VendorTrainerStatus(afeParams: AfeParams) extends Bundle {
   val remoteEdges = Valid(new EyeEdges)
   val remoteSwing = Valid(UInt(5.W))
 
-  val result = Valid(new PhyTrainResultEntry(afeParams))
+  val result = Valid(new PhyTrainResultEntry(laneSlots))
 }
 
+/** Inputs for a build without training by software. */
 object VendorTrainerCtrl {
 
-  // One tie-off for every harness. With it the hardware side tunes.
+  // Hardware tuner trains the Link
   def tieOff(c: VendorTrainerCtrl): Unit = {
     c.swJobsEn := false.B
     c.hwFullRate := false.B
@@ -79,7 +81,8 @@ object VendorTrainerCtrl {
     c.timeoutCycles := UcieTiming.trainingTimeoutCycles.U
     c.fifoPop := false.B
 
-    // With no vendor block nothing answers a calibration, so MBINIT.CAL waits
+    // Without a vendor block nothing completes a calibration, so MBINIT.CAL
+    // waits
     c.swCalDone := false.B
     c.ourEdges := 0.U.asTypeOf(new EyeEdges)
   }

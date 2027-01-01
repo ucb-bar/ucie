@@ -1,22 +1,21 @@
-/*
-  The job and result that software exchanges with the trainer
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
-import chisel3.util._
 import edu.berkeley.cs.uciedigital.common._
 
-// No direction field, because each sub-state fixes it
+/** Test that software requests. The training state determines its direction.
+  */
 class PhyTrainJob extends Bundle {
   val testKind = TrainingTestType()
   val clockPhase = TxClockPhase()
   val substate = LTSMState()
 }
 
-class PhyTrainResultEntry(afeParams: AfeParams) extends Bundle {
-  val slots = afeParams.slots
+/** Result of one test for software. `seq` distinguishes the results, and
+  * `isRemote` means that the remote measured it.
+  */
+class PhyTrainResultEntry(laneSlots: PhySlots) extends Bundle {
+  val slots = laneSlots
 
   val passVec = UInt(slots.count.W)
   val aggregatePass = Bool()
