@@ -1,25 +1,29 @@
-/*
-  The top level of the UCIe digital stack
- */
 package edu.berkeley.cs.uciedigital.top
 
-import edu.berkeley.cs.uciedigital.sideband._
 import chisel3._
 import chisel3.util.{Decoupled, Valid}
-import org.chipsalliance.cde.config.Parameters
-import org.chipsalliance.diplomacy.lazymodule._
-import freechips.rocketchip.prci.{ClockSourceNode, ClockSourceParameters}
-import edu.berkeley.cs.uciedigital.d2dadapter.D2DAdapter
 import edu.berkeley.cs.uciedigital.common.{
   MainbandClkRstIO,
   MainbandDivClkIO,
   MainbandResets
 }
+import edu.berkeley.cs.uciedigital.config.{
+  AfeParams,
+  ProtocolTopParams,
+  SidebandParams,
+  UcieDigitalTopParams
+}
+import edu.berkeley.cs.uciedigital.d2dadapter.D2DAdapter
 import edu.berkeley.cs.uciedigital.logphy._
 import edu.berkeley.cs.uciedigital.protocollayer._
+import edu.berkeley.cs.uciedigital.rdi.RDIState
 import edu.berkeley.cs.uciedigital.regs._
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
+import edu.berkeley.cs.uciedigital.sideband._
+import freechips.rocketchip.prci.{ClockSourceNode, ClockSourceParameters}
+import org.chipsalliance.cde.config.Parameters
+import org.chipsalliance.diplomacy.lazymodule._
 
+/** Chip's words, and their clocks. */
 class UcieDigitalTopChipIO(protocolParams: ProtocolTopParams) extends Bundle {
   val mainbandTx = Flipped(
     Decoupled(new ProtocolRawBeat(protocolParams.fdi.nBytes))
@@ -28,23 +32,32 @@ class UcieDigitalTopChipIO(protocolParams: ProtocolTopParams) extends Bundle {
   val clkRst = Output(new MainbandClkRstIO)
 
   val rxOverflow = Input(Bool())
+
+  // For the chip's receive queue, as LinkError can corrupt a word. It takes no
+  // words while `rxDrop` is high, which falls in RDI's next Active before the
+  // first word. It restarts with `rxClear`, which rises once no more words come
+  // and falls before the next training. Both are flops of the control clock.
+  val rxDrop = Output(Bool())
+  val rxClear = Output(Bool())
 }
 
+/** Lanes, sideband and controls of the PHY. */
 class UcieDigitalTopPhyIO(
     afeParams: AfeParams,
     sbParams: SidebandParams,
-    separateDivClocks: Boolean = false
+    separateDivClocks: Boolean
 ) extends Bundle {
   val mainbandLink = new MainbandLaneIO(afeParams)
   val sidebandLink = new SidebandPhyLinkIO(sbParams.sbLinkWidth)
   val phy = new AnalogSignalIO(afeParams)
 
-  // The hardware tuner, picked while train_sw_jobs_en reads 0 in RESET
+  // Hardware tuner, selected if train_sw_jobs_en is 0 in RESET
   val tuner = Flipped(new TunerIO(afeParams))
   val clkRst =
     if (separateDivClocks) Some(new MainbandDivClkIO) else None
 }
 
+/** Ports of the controller, by the side they face. */
 class UcieDigitalTopIO(params: UcieDigitalTopParams) extends Bundle {
   val chipFacingIo = new UcieDigitalTopChipIO(params.protocol)
   val phyFacingIo =
@@ -60,9 +73,18 @@ class UcieDigitalTopIO(params: UcieDigitalTopParams) extends Bundle {
   val ctrl = new UcieRegBridgeCtrlIO(params.logPhy.retryW)
 }
 
-class UcieDigitalTop(
-    params: UcieDigitalTopParams = UcieDigitalTopParams.default()
-)(implicit p: Parameters)
+/** Whole controller, with its three layers and its registers. The chip can
+  * connect its own register block to `regBlockIo`.
+  *
+  * With separate clocks, transmit words run on txDivClk, received words on
+  * rxDivClk and everything else on the control clock. The chip's word queues
+  * take these clocks and their resets from `clkRst`.
+  *
+  * Received words can't be stalled, so the chip needs enough room. It reports a
+  * lost word on `rxOverflow` as a level, as a pulse of a fast word clock can be
+  * missed.
+  */
+class UcieDigitalTop(params: UcieDigitalTopParams)(implicit p: Parameters)
     extends LazyModule {
   val validatedParams = params.validate()
   require(
@@ -72,8 +94,6 @@ class UcieDigitalTop(
   )
   override lazy val desiredName = "UcieDigitalTop"
 
-  // With no node, an outer TLRegisterNode takes the map and sizes it from this.
-  val ucieRegAllocation = validatedParams.regs.allocation
   val regs: Option[UcieRegTop] =
     if (
       validatedParams.regs.includeRegNode || validatedParams.regs.includeInterruptNode
@@ -90,6 +110,12 @@ class UcieDigitalTop(
 
   override lazy val module = new UcieDigitalTopImpl
   class UcieDigitalTopImpl extends LazyModuleImp(this) {
+    // Asynchronous like the word clock domains, or the registers could log a
+    // mix of old and new states. The release has to be synchronous to the
+    // clock.
+    override protected def implicitClock = clock
+    override protected def implicitReset = reset.asAsyncReset
+
     val io = IO(new UcieDigitalTopIO(validatedParams))
 
     regClockSource.foreach { src =>
@@ -98,14 +124,12 @@ class UcieDigitalTop(
       regClk.reset := reset
     }
 
-    // =========================================================================
-    // Modules
-    // =========================================================================
     val separateDivClocks = validatedParams.logPhy.separateDivClocks
     val protocolLayer = Module(
       new ProtocolLayer(
         fdiParams = validatedParams.protocol.fdi,
         sbParams = validatedParams.adapter.sideband,
+        queueDepths = validatedParams.logPhy.queueDepths,
         separateDivClocks = separateDivClocks
       )
     )
@@ -114,10 +138,12 @@ class UcieDigitalTop(
         fdiParams = validatedParams.adapter.fdi,
         rdiParams = validatedParams.adapter.rdi,
         sbParams = validatedParams.adapter.sideband,
+        queueDepths = validatedParams.logPhy.queueDepths,
         regLocators = validatedParams.regs.allocation.locators.map {
           case (_, base, size) => (base, size)
         },
-        separateDivClocks = separateDivClocks
+        separateDivClocks = separateDivClocks,
+        mbSerializerRatio = validatedParams.logPhy.afe.mbSerializerRatio
       )
     )
     val logicalPhy = Module(
@@ -126,16 +152,12 @@ class UcieDigitalTop(
         sbParams = validatedParams.logPhy.sideband,
         rdiParams = validatedParams.logPhy.rdi,
         retryW = validatedParams.logPhy.retryW,
-        desTimeoutCycles = validatedParams.logPhy.desTimeoutCycles,
         queueDepths = validatedParams.logPhy.queueDepths,
         separateDivClocks = separateDivClocks
       )
     )
 
-    // =========================================================================
-    // Clocks and resets
-    // =========================================================================
-    // The chip's mainband queue ends take these too
+    // Also for the chip's word queues
     val mainbandResets = Module(
       new MainbandResets(validatedParams.logPhy.separateDivClocks)
     )
@@ -151,23 +173,24 @@ class UcieDigitalTop(
     protocolLayer.io.clkRst := clkRst
     d2dAdapter.io.clkRst := clkRst
 
-    // =========================================================================
-    // Connections
-    // =========================================================================
     protocolLayer.io.fdi <> d2dAdapter.io.fdi
     d2dAdapter.io.rdi <> logicalPhy.io.rdi
 
     protocolLayer.io.mainbandTx <> io.chipFacingIo.mainbandTx
     io.chipFacingIo.mainbandRx <> protocolLayer.io.mainbandRx
+    io.chipFacingIo.rxDrop := logicalPhy.io.rxDrop
+
+    // RDI enters LinkError only once its receive path is shut
+    io.chipFacingIo.rxClear := RegNext(
+      logicalPhy.io.rdi.plStateSts === RDIState.linkError,
+      false.B
+    )
 
     io.phyFacingIo.mainbandLink <> logicalPhy.io.analog.mainband
     io.phyFacingIo.sidebandLink <> logicalPhy.io.analog.sidebandLink
     io.phyFacingIo.phy <> logicalPhy.io.analog.phy
     io.phyFacingIo.tuner <> logicalPhy.io.hwTuner
 
-    // =========================================================================
-    // Register bridge
-    // =========================================================================
     val regBridge = Module(
       new UcieRegBridge(
         params = validatedParams.regs,
@@ -177,8 +200,7 @@ class UcieDigitalTop(
     )
     regBridge.io.ctrl <> io.ctrl
 
-    // FDI has no receive buffer, so the chip reports its own overflow. A level,
-    // because a one-rxDivClk pulse can fall between two control edges.
+    // FDI has no receive buffer, so the chip reports its own overflow
     regBridge.io.chip.rxOverflow := io.chipFacingIo.rxOverflow
     regBridge.io.phyCtrl <> logicalPhy.io.ctrl
     regBridge.io.phyStatus <> logicalPhy.io.status
@@ -186,7 +208,6 @@ class UcieDigitalTop(
     regBridge.io.protoStatus <> protocolLayer.io.status
     regBridge.io.adapter <> d2dAdapter.io.regs
 
-    // The register block and the splice port are mutually exclusive.
     regs match {
       case Some(r) => UcieRegBridge.attach(r.module.io, regBridge.io.regs)
       case None =>

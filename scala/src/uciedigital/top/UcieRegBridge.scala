@@ -1,31 +1,41 @@
-/*
-  The bridge between the UCIe register block and the three layers. It also
-  owns the Busy bit of the runtime link test.
- */
 package edu.berkeley.cs.uciedigital.top
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.common._
+import edu.berkeley.cs.uciedigital.config.AfeParams
 import edu.berkeley.cs.uciedigital.d2dadapter.AdapterRegIO
 import edu.berkeley.cs.uciedigital.fdi._
-import edu.berkeley.cs.uciedigital.common._
 import edu.berkeley.cs.uciedigital.logphy._
 import edu.berkeley.cs.uciedigital.rdi._
 import edu.berkeley.cs.uciedigital.regs._
 
+/** Chip's settings for the Link. */
 class UcieRegBridgeCtrlIO(retryW: Int) extends Bundle {
   val linkReset = Input(Bool())
   val pwrGood = Input(Bool())
   val retryTrainingAmt = Input(UInt(retryW.W))
-  // MBINIT.REPAIRCLK passes without checking the clock lanes; see
-  // `LogicalPhyCtrlIO`
+
+  // Skips the check of the clock Lanes in MBINIT.REPAIRCLK
   val repairClkBypass = Input(Bool())
 }
 
+/** Status that the chip reports. */
 class UcieRegBridgeChipIO extends Bundle {
   val rxOverflow = Input(Bool())
 }
 
+/** Connects the registers to the three layers. States and errors set status
+  * bits, and software's bits become requests.
+  *
+  *   - Start of the Link holds until the training that it began is over.
+  *   - Timeouts, overflows, internal errors and a failed parameter exchange
+  *     take the Link down whatever their masks say.
+  *   - `rxOverflow` has to be a level, or it can be missed.
+  *
+  * It is reset with the controller, so requests that must survive are in the
+  * registers.
+  */
 class UcieRegBridge(
     params: UcieRegParams,
     afeParams: AfeParams,
@@ -56,6 +66,7 @@ class UcieRegBridge(
   val adapterToRegs = io.regs.adapterToRegs
 
   io.regs.linkReset := io.ctrl.linkReset
+  io.regs.controllerUp := RegNext(true.B, false.B)
 
   def rose(x: Bool): Bool = {
     val prev = RegInit(false.B)
@@ -63,25 +74,18 @@ class UcieRegBridge(
     x && !prev
   }
 
-  def changed(x: UInt): Bool = {
-    val prev = RegInit(0.U(x.getWidth.W))
-    prev := x
-    prev =/= x
-  }
-
   // ===========================================================================
   // Link state and status
   // ===========================================================================
   val ltState = io.phyStatus.ltState
   val linkUp = io.protoStatus.linkState === FDIState.active
-  val linkTraining = (ltState === LTState.sSBINIT) ||
+  val phyTraining = (ltState === LTState.sSBINIT) ||
     (ltState === LTState.sMBINIT) ||
     (ltState === LTState.sMBTRAIN) ||
     (ltState === LTState.sLINKINIT) ||
     (ltState === LTState.sPHYRETRAIN)
 
-  // Link Status bit 0 reports what was negotiated, so the Link Control request
-  // bit is not a term here
+  // Bit 0 shows what was negotiated, not what Link Control asks for
   val rawFormatEnabled = io.protoStatus.negotiatedProtocolValid &&
     (io.protoStatus.negotiatedFlitFormat === FDIFlitFormat.rawFormat)
 
@@ -96,66 +100,51 @@ class UcieRegBridge(
   }
   val retrainDone = retrainInFlight && (ltState === LTState.sACTIVE)
 
-  // The Link is up from the Protocol Layer side in Active, Active.PMNAK,
-  // Retrain, L1 and L2, so Link Status bit 15 reads up there
+  // Link Status bit 15 needs both FDI and RDI up
   val fdiState = io.protoStatus.linkState
   val fdiUp = linkUp || fdiState === FDIState.activePmNak ||
     fdiState === FDIState.retrain || fdiState === FDIState.l1 ||
     fdiState === FDIState.l2
 
-  // Bit 15 also needs RDI up. This Adapter never asks RDI for PM, so that means
-  // Active and Retrain.
+  // Without L1 and L2, as RDI is never asked for them
   val rdiUp = io.adapter.rdiState === RDIState.active ||
+    io.adapter.rdiState === RDIState.activePmNak ||
     io.adapter.rdiState === RDIState.retrain
   val linkStatusUp = fdiUp && rdiUp
   linkToRegs.linkStatusUp := linkStatusUp
-  linkToRegs.linkTraining := linkTraining
+
+  // Software waits for this to fall at the end of a Retrain, so it covers RDI
+  // and FDI. The first training ends with bit 10 instead, as FDI may stay in
+  // Reset after it.
+  linkToRegs.linkTraining := phyTraining ||
+    io.adapter.rdiState === RDIState.retrain || fdiState === FDIState.retrain
+  linkToRegs.phyTraining := phyTraining
   linkToRegs.rawFormatEnabled := rawFormatEnabled
 
-  // Standard Package is x16, so x32 Advanced Package Module mode never runs
+  // Standard Package has at most 16 Lanes
   linkToRegs.x32AdvPkgEnabled := false.B
   linkToRegs.linkWidthEnabled := widthEnabled
   linkToRegs.linkSpeedEnabled := speedEnabled
   linkToRegs.flitFormat := io.protoStatus.negotiatedFlitFormat.asUInt
 
-  linkToRegs.statusChanged := changed(linkStatusUp)
-
-  // Link Status bit 18 is a change that hardware chose. At each ACTIVE entry,
-  // compare width and speed with the last entry. Skip it if bit 15 fell, or if
-  // it lands on the start width or the target speed.
-  val activeEntry = rose(ltState === LTState.sACTIVE)
-  val activeWidth = RegEnable(widthEnabled, 0.U, activeEntry)
-  val activeSpeed = RegEnable(speedEnabled, 0.U, activeEntry)
-  val linkFell = RegInit(false.B)
-  when(activeEntry) {
-    linkFell := false.B
-  }.elsewhen(linkToRegs.statusChanged && !linkStatusUp) {
-    linkFell := true.B
-  }
-  val hwBwChanged =
-    (widthEnabled =/= activeWidth &&
-      widthEnabled =/= io.phyStatus.initLinkWidth.asUInt) ||
-      (speedEnabled =/= activeSpeed && speedEnabled =/= regsToLink.targetSpeed)
-  linkToRegs.bwChanged :=
-    activeEntry && linkStatusUp && !linkFell && hwBwChanged
-
-  // Both Link Control bits clear when training ends in success or error, so the
-  // error path must clear them too
+  // Both Link Control bits clear when training ends, successful or not
   val trainingFailed = io.phyStatus.trainingTimedout ||
     io.phyStatus.fatalTrainingError ||
     (ltState === LTState.sTRAINERROR)
 
-  // Start clears once RDI is Active, which is when the LTSM enters sACTIVE. FDI
-  // Active is later and may never come.
+  // RDI is Active by then. FDI may follow much later or never.
   val phyTrainingComplete = ltState === LTState.sACTIVE
 
-  // Link Control bit 10. A Start completes only on a training that began in
-  // RESET, never on the TRAINERROR it caused or on the Link it found up.
+  // Start completes only with a training that it began. An earlier
+  // TRAINERROR, a Link that is already up or a LinkError without a training
+  // doesn't count.
   val startArmed = RegInit(false.B)
   val startDone = startArmed && regsToLink.startTrainingPending &&
     (phyTrainingComplete || trainingFailed)
-  when(ltState === LTState.sRESET) {
-    startArmed := true.B
+  when(rose(ltState === LTState.sSBINIT)) {
+    // Start from the last cycle of RESET shows here and also began this
+    // training
+    startArmed := regsToLink.startTrainingPending
   }.elsewhen(startDone || !regsToLink.startTrainingPending) {
     startArmed := false.B
   }
@@ -170,8 +159,8 @@ class UcieRegBridge(
   val adapterRetrainEntry = (io.adapter.linkState === FDIState.retrain) &&
     (adapterStatePrev =/= FDIState.retrain)
 
-  // Uncorrectable Error Status bit 2 covers any LinkError on the RDI. An
-  // Adapter cause logs its own bit earlier, so First Fatal still names it.
+  // Bit 2 covers every LinkError on RDI. A cause in the Adapter sets its own
+  // bit earlier, so First Fatal still names it.
   val rdiStatePrev = RegInit(RDIState.reset)
   rdiStatePrev := io.adapter.rdiState
   val rdiLinkErrorEntry = (io.adapter.rdiState === RDIState.linkError) &&
@@ -181,18 +170,16 @@ class UcieRegBridge(
   val uncorrSet = Wire(Vec(6, Bool()))
   val corrSet = Wire(Vec(5, Bool()))
 
-  // Every Adapter timeout is an Adapter Timeout in the Uncorrectable Error
-  // Status register, a register access among them
+  // Bit 0 covers every timeout of the Adapter, including register accesses
   uncorrSet(0) := io.adapter.remoteRegAccessTimeout ||
     io.adapter.adapterTimeout.valid
 
-  // Header Log 2 [6:4] encodes only the sideband queues here, so only their
-  // drops set Uncorrectable Error Status bit 1
+  // Only the sideband queues, as Header Log 2 has no other codes
   uncorrSet(1) := io.adapter.sideband.fdiRxQueuesFull ||
     io.adapter.sideband.rdiRxQueuesFull
 
-  // The chip's mainband receive overflow has no Header Log 2 encoding, so it is
-  // an Uncorrectable Error Status bit 2 data path error
+  // Chip's queue has no code in Header Log 2, so its overflow is a data
+  // path error.
   uncorrSet(2) := io.adapter.sideband.invalidRoute ||
     io.chip.rxOverflow ||
     io.adapter.sideband.parityErrEvent ||
@@ -200,18 +187,16 @@ class UcieRegBridge(
     phyFatalErrorEntry
   uncorrSet(3) := io.adapter.sideband.errMsgFatal
 
-  // RDI pl_nferror counts like a Sideband Non-Fatal {ErrMsg}
+  // Like a non-fatal {ErrMsg}
   uncorrSet(4) := io.adapter.sideband.errMsgNonFatal ||
     io.adapter.phyNonFatalError
   uncorrSet(5) := io.adapter.invalidParamExchange
 
-  // Streaming Raw has no CRC or retry and the parity feature is off, so bits 0
-  // and 4 stay clear
+  // Always 0, as Raw Format has no CRC and no parity
   corrSet(0) := false.B
   corrSet(1) := adapterRetrainEntry
 
-  // In Raw Format pl_cerror is used only for Correctable Error Status bit 2.
-  // The Protocol Layer logs its own pl_error elsewhere.
+  // Protocol Layer logs its pl_error elsewhere
   corrSet(2) := io.adapter.phyCorrError
   corrSet(3) := io.adapter.sideband.errMsgCorrectable
   corrSet(4) := false.B
@@ -223,16 +208,15 @@ class UcieRegBridge(
   adapterToRegs.headerLog1.bits := 0.U
   adapterToRegs.headerLog1Rearm := false.B
 
-  // The register block latches these on the first Adapter Timeout, so the
-  // priority here only decides which reason wins a genuine tie.
+  // Register block keeps the first timeout, so the order matters only
+  // within a cycle
   adapterToRegs.headerLog2.timeoutEnc := Mux(
     io.adapter.adapterTimeout.valid,
     io.adapter.adapterTimeout.bits.enc,
     Mux(io.adapter.remoteRegAccessTimeout, 7.U, 0.U)
   )
 
-  // Header Log 2 [6:4] is 011b for FDI and 100b for RDI. The register block
-  // keeps the first drop, so a drop on both logs RDI.
+  // 011b is FDI and 100b RDI. The register block keeps the first overflow.
   adapterToRegs.headerLog2.rxOverflowEnc := Mux(
     io.adapter.sideband.rdiRxQueuesFull,
     "b100".U,
@@ -245,15 +229,14 @@ class UcieRegBridge(
       0.U
     )
 
-  // Header Log 2 bit 10 names the Adapter LSM that timed out. Only LSM 0 exists
-  // in a single stack build.
+  // Only LSM 0 exists with one stack
   adapterToRegs.headerLog2.lsmId := false.B
   adapterToRegs.headerLog2.paramExchSuccess := io.adapter.paramExchSuccess
   adapterToRegs.headerLog2.flitFormat :=
     io.protoStatus.negotiatedFlitFormat.asUInt
   adapterToRegs.advCapAdapter := io.adapter.sideband.advCapAdapter
 
-  // FinCap.Adapter is never sent or received, so nothing writes its log.
+  // FinCap.Adapter is never exchanged
   adapterToRegs.finCapAdapter.valid := false.B
   adapterToRegs.finCapAdapter.bits := 0.U
 
@@ -261,23 +244,21 @@ class UcieRegBridge(
   val uncorrActive = uncorrSet.asUInt & (~regsToAdapter.uncorrMask).asUInt
   val corrActive = corrSet.asUInt & (~regsToAdapter.corrMask).asUInt
 
-  // The masks have no impact on Link Status, so bits 19 to 21 follow every
-  // logged error. The masks gate the FDI pins.
+  // Link Status shows every logged error, as the masks only apply to FDI
   linkToRegs.corrErr := corrSet.asUInt.orR
   linkToRegs.uncorrFatal := (uncorrSet.asUInt & severity).orR
   linkToRegs.uncorrNonFatal := (uncorrSet.asUInt & (~severity).asUInt).orR
   io.adapter.rawFormatEnable := regsToLink.rawFormatEnable
 
-  // Use an edge. Correctable Error Status is sticky, so a level would hold
-  // pl_cerror high, and the pin is a pulse.
+  // Status is sticky but pl_cerror a pulse, so this takes the edge
   val corrActiveReg = RegNext(corrActive.orR, false.B)
   val corrActivePrevReg = RegNext(corrActiveReg, false.B)
   io.adapter.internalCorrError := corrActiveReg && !corrActivePrevReg
   io.adapter.internalFatalError := (uncorrActive & severity).orR
   io.adapter.internalNonFatalError := (uncorrActive & (~severity).asUInt).orR
 
-  // These take the Link down whatever the mask. The mask only stops forwarding
-  // to the Protocol Layer.
+  // Mask only stops the report to the Protocol Layer, not the end of the
+  // Link
   io.adapter.linkDownError := uncorrSet(0) || uncorrSet(1) ||
     uncorrSet(2) || uncorrSet(5)
 
@@ -288,132 +269,117 @@ class UcieRegBridge(
   // PHY status and logs
   // ===========================================================================
   val negParam = io.phyStatus.negotiatedPhyParamSettings
-  val negClockMode = RegInit(false.B)
-  val negClockPhase = RegInit(false.B)
-  val negTarr = RegInit(false.B)
-
-  when(negParam.valid) {
-    negClockMode := negParam.bits.clockMode.asBool
-
-    // The negotiated bit is gated by the data rate, so it cannot show the value
-    // the remote advertised
-    negClockPhase := io.phyStatus.remoteClockPhase
-    negTarr := negParam.bits.txAdjRuntime.asBool
-  }
-
   val phyStatusOut = phyToRegs.phyStatus
 
-  // PHY Status bit 3 is the local status, and the decision is implementation-
-  // specific, so use the per-rate table at freqSel: the vendor block's, which
-  // software can rewrite for its channel, else the parameter it resets to
-  val terminatedAtRate: UInt = io.regs.vendorToPhy
-    .map(_.rxTermAtRate)
-    .getOrElse(
-      UcieRegParams
-        .rxTermAtRateBits(params.phyCapability)
-        .U(SpeedMode.all.length.W)
+  // Whether this die terminates at the current rate. The table comes from the
+  // vendor registers, or from the build without them.
+  val builtTermAtRate = UcieRegParams
+    .rxTermAtRateBits(params.phyCapability)
+    .U(SpeedMode.all.length.W)
+  def atOperatingRate(perRate: UInt): Bool =
+    MuxLookup(io.phyStatus.freqSel, false.B)(
+      SpeedMode.all.zipWithIndex.map { case (mode, i) => mode -> perRate(i) }
     )
-  val terminatedAtOperatingRate = MuxLookup(io.phyStatus.freqSel, false.B)(
-    SpeedMode.all.zipWithIndex.map { case (mode, i) =>
-      mode -> terminatedAtRate(i)
-    }
+  val terminatedAtOperatingRate = atOperatingRate(
+    io.regs.vendorToPhy.map(_.rxTermAtRate).getOrElse(builtTermAtRate)
   )
 
-  // PHY Control bit 3 can only turn termination off. The PHY terminates exactly
-  // as the status says.
+  // PHY Control bit 3 can only turn termination off
   val rxTerminated =
     regsToPhy.phyControl.rxTerminationControl && terminatedAtOperatingRate
   phyStatusOut.rxTerminationStatus := rxTerminated
   io.phyCtrl.rxTermEnable := rxTerminated
 
-  // PHY Status bit 4 echoes PHY Control bit 4, which drives the analog. There
-  // is no analog readback.
+  // Repeats PHY Control bit 4, as the analog part gives no status
   phyStatusOut.txEqStatus := regsToPhy.phyControl.txEqEnable
-  phyStatusOut.clockModeStatus := negClockMode
-  phyStatusOut.clockPhaseStatus := negClockPhase
+  phyStatusOut.clockModeStatus.valid := negParam.valid
+  phyStatusOut.clockModeStatus.bits := negParam.bits.clockMode.asBool
+
+  // Depends on the rate, so it can differ from what the remote advertised
+  phyStatusOut.clockPhaseStatus.valid := negParam.valid
+  phyStatusOut.clockPhaseStatus.bits := io.phyStatus.remoteClockPhase
   phyStatusOut.laneReversal := io.phyStatus.doLaneReversal
 
-  // I/Q correction and Tx EQ presets are above 32 GT/s and are not implemented.
+  // Only for rates above 32 GT/s, which aren't built
   phyStatusOut.iqCorrectionParam := 0.U
   phyStatusOut.eqPresetSetting := 0.U
-  phyStatusOut.tarrStatus := negTarr
+
+  // Ends with the Link that negotiated it
+  phyStatusOut.tarrStatus := negParam.valid &&
+    negParam.bits.txAdjRuntime.asBool && ltState =/= LTState.sTRAINERROR
 
   val sb = io.phyStatus.sideband
-
-  // The deserializer timeout is a transport fault, so it groups with the local
-  // sideband faults. Error Log 1 bit 9 is for handshakes.
-  val sbInternalError = sb.sbInvalidRouteUpperSeen ||
-    sb.sbInvalidRouteCurrSeen ||
-    sb.sbInvalidRouteLowerSeen ||
-    sb.sbRxPriorityQueuesFullSeen ||
-    sb.sbUnhandledCurrentLayerMsgSeen ||
-    sb.sbParityErrEvent ||
-    sb.sbDeserializerTimedoutSeen
 
   val curState = WireDefault(0.U(8.W))
   curState := io.phyStatus.currentState.asUInt
 
-  val stateHist = RegInit(VecInit(Seq.fill(4)(0.U(8.W))))
-  val statePrev = RegInit(0.U(8.W))
-  val inTrainError = ltState === LTState.sTRAINERROR
-  when(curState =/= statePrev && !inTrainError) {
-    stateHist(3) := stateHist(2)
-    stateHist(2) := stateHist(1)
-    stateHist(1) := stateHist(0)
-    stateHist(0) := curState
-    statePrev := curState
-  }
-
-  val errEvent = rose(inTrainError) || rose(io.phyStatus.trainingTimedout)
-
-  // Error Log 1 bit 8. The LTSM retries a timeout, so only a timeout that
-  // becomes a fatal error counts.
-  val timeoutEscalated =
-    rose(io.phyStatus.fatalTrainingError) && io.phyStatus.trainingTimedout
+  // Events, as software may clear a bit while its cause is still present
+  val fatalTrainingEvent = rose(io.phyStatus.fatalTrainingError)
 
   for (m <- 0 until n) {
-    // Only Module 0 exists. Modules 1 to 3 read zero, but the register shape
-    // keeps their offsets.
+    // Only Module 0 exists. The others read 0.
     val isM0 = (m == 0).B
     val elog = phyToRegs.errorLog(m)
-    elog.valid := errEvent && isM0
-    elog.bits.stateN := stateHist(0)
-    elog.bits.stateNm1 := stateHist(1)
-    elog.bits.stateNm2 := stateHist(2)
-    elog.bits.stateNm3 := stateHist(3)
-    elog.bits.laneReversal := io.phyStatus.doLaneReversal
-    elog.bits.widthDegrade := io.phyStatus.widthDegraded
+    elog.state := Mux(isM0, curState, 0.U)
+    elog.laneReversal := io.phyStatus.doLaneReversal
+    elog.widthDegrade := io.phyStatus.widthDegraded
+    elog.linkValid := isM0 && ltState =/= LTState.sRESET &&
+      ltState =/= LTState.sTRAINERROR
 
-    phyToRegs.errLog1Set(m)(0) := timeoutEscalated && isM0
+    // LTSM retries after a timeout, so only one that ends in a fatal error
+    // counts
+    phyToRegs.errLog1Set(m)(0) :=
+      fatalTrainingEvent && io.phyStatus.fatalIsTimeout && isM0
 
-    // Error Log 1 bit 9 excludes Link Training messages. The only other
-    // handshake this design times is the RDI state handshake.
-    phyToRegs.errLog1Set(m)(1) := sb.sbRdiHandshakeTimedoutSeen && isM0
+    // Only RDI's state handshake, as the spec excludes Link Training messages,
+    // which include the recalibration
+    phyToRegs.errLog1Set(m)(1) := sb.rdiTimeoutEvent && isM0
 
-    // Error Log 1 bit 10 is the remote's LinkError request on the RDI sideband
     phyToRegs.errLog1Set(m)(2) := io.phyStatus.remoteLinkErrorRequest && isM0
-    phyToRegs.errLog1Set(m)(3) :=
-      (io.phyStatus.fatalTrainingError || sbInternalError) && isM0
 
-    // Current Lane Map uses bits 15:0 for Standard Package. The map is the Rx
-    // map, which can differ from the Tx map after a degrade.
+    // Internal errors without their own bit, such as a sideband packet that
+    // breaks off
+    phyToRegs.errLog1Set(m)(3) := isM0 && (sb.sbErrorEvent ||
+      (fatalTrainingEvent && !io.phyStatus.fatalIsTimeout))
+
+    // Receive map in bits 15:0. It can differ from the transmit map after a
+    // width degrade.
     phyToRegs.currentLaneMap(m).valid := io.phyStatus.rxLaneMapCommit && isM0
     phyToRegs.currentLaneMap(m).bits := io.phyStatus.rxLaneMask
   }
 
-  val linkTestBusy = RegInit(false.B)
+  // Done once LINKSPEED or the Retrain that took it ends
+  val retrainBegins = rose(ltState === LTState.sPHYRETRAIN)
+  phyToRegs.linkTestTried := io.phyStatus.clearRuntimeLinkCtrlBusyBit
+  phyToRegs.retrainBegins := retrainBegins
+  phyToRegs.retrainOver := ltState === LTState.sACTIVE ||
+    ltState === LTState.sTRAINERROR || ltState === LTState.sRESET
 
-  // The LTSM clears Busy once LINKSPEED is done. The other terms cover a
-  // retrain that never gets there, so software would poll Busy forever.
-  when(regsToPhy.linkTestStart) {
-    linkTestBusy := true.B
-  }.elsewhen(
-    io.phyStatus.clearRuntimeLinkCtrlBusyBit || retrainDone ||
-      io.phyStatus.trainingTimedout || io.phyStatus.fatalTrainingError
-  ) {
-    linkTestBusy := false.B
+  // Bit 18 reports a width or speed that hardware changed in a Retrain, so this
+  // compares with the last Active. The registers keep the result after the end
+  // of the Link.
+  val activeEntry = rose(io.adapter.rdiState === RDIState.active)
+  val linkFalls = RegNext(linkStatusUp, false.B) && !linkStatusUp
+  val activeWidth = RegEnable(widthEnabled, 0.U, activeEntry)
+  val activeSpeed = RegEnable(speedEnabled, 0.U, activeEntry)
+
+  // Next Active belongs to a new training
+  val linkFell = RegInit(true.B)
+  when(linkFalls) {
+    linkFell := true.B
+  }.elsewhen(activeEntry) {
+    linkFell := false.B
   }
-  phyToRegs.linkTestBusy := linkTestBusy
+
+  // Width that software asked for or a return to the initial width doesn't
+  // count. A Retrain only ever lowers the speed.
+  val widthChosen = widthEnabled =/= activeWidth &&
+    !io.phyStatus.widthIsAsked &&
+    widthEnabled =/= io.phyStatus.initLinkWidth.asUInt
+  val hwBwChanged = widthChosen || speedEnabled =/= activeSpeed
+  linkToRegs.bwChanged :=
+    activeEntry && linkStatusUp && !linkFell && hwBwChanged
+  linkToRegs.bwChanging := !activeEntry && hwBwChanged
 
   // ===========================================================================
   // Control outputs to the datapath
@@ -435,23 +401,30 @@ class UcieRegBridge(
   ltp.idleCount := ts2(15, 0)
   ltp.iterationCount := ts2(31, 16)
 
-  // Training Setup 4 splits [15:4] per-Lane from [31:16] aggregate, and the
-  // mode is fixed at per-Lane. Move this source if the mode becomes selectable.
+  // [15:4] is the threshold per Lane, [31:16] the aggregate one. The mode is
+  // fixed to per Lane.
   ltp.maxErrorThreshold := ts4(15, 4)
 
   ltp.comparisonMode := 0.U
 
   io.phyCtrl.linkOpParamOverride := tsOverride
-  io.phyCtrl.remoteRxTerminated :=
-    io.regs.vendorToPhy.map(_.remoteRxTerminated).getOrElse(false.B)
+
+  // Without vendor registers the remote counts as built like this die
+  io.phyCtrl.remoteRxTerminated := atOperatingRate(
+    io.regs.vendorToPhy.map(_.remoteRxTermAtRate).getOrElse(builtTermAtRate)
+  ) && io.regs.vendorToPhy.map(_.remoteRxTerminated).getOrElse(true.B)
   io.phyCtrl.remoteRxPostambleWords :=
     io.regs.vendorToPhy.map(_.remoteRxPostambleWords).getOrElse(0.U)
   io.phyCtrl.txClkParkLow :=
     io.regs.vendorToPhy.map(_.txClkParkLow).getOrElse(false.B)
+  io.phyCtrl.txWordsInPhy :=
+    io.regs.vendorToPhy.map(_.txWordsInPhy).getOrElse(params.txWordsInPhy.U)
+  io.phyCtrl.rxWordsInPhy :=
+    io.regs.vendorToPhy.map(_.rxWordsInPhy).getOrElse(params.rxWordsInPhy.U)
   io.phyCtrl.maxErrorThresholdPerLane := ts4(15, 4)
 
-  // Training Setup 3, Module 0 only. The Repair Lane mask of Training Setup 4
-  // [3:0] is not wired, because Standard Package has no Lane repair.
+  // Module 0 only. Standard Package has no Lane repair, so its mask isn't
+  // connected.
   io.phyCtrl.rxCompareLaneMask := ts3(
     io.phyCtrl.rxCompareLaneMask.getWidth - 1,
     0
@@ -464,83 +437,90 @@ class UcieRegBridge(
 
   io.phyCtrl.txEqEnable := regsToPhy.phyControl.txEqEnable
 
-  // Link Control [5:2] Target Link Width, decoded to the width code. Only x8
-  // narrows, because [5:2] has no x4 encoding. On a x16 module it means the
-  // lower eight Lanes.
+  // Only x8 narrows the Link, to the lower eight Lanes, as the field has no
+  // code for x4
   val targetWidthIsX8 = regsToLink.targetWidth === 1.U
 
-  // The lower half is the spec's example, not a rule. This module still has
-  // sixteen wires, so ucieSx8 is not involved.
+  // Spec names the lower half only as an example. The module keeps 16
+  // Lanes.
   io.phyCtrl.targetWidthCode := Mux(
     targetWidthIsX8 && (afeParams.mbLanes > 8).B,
     "b001".U(3.W),
     "b011".U(3.W)
   )
 
-  // Both directions of the pause handshake
   io.phyCtrl.phyInitControl := regsToPhy.phyInitControl
   io.phyCtrl.resumeTrainingPending := regsToPhy.resumeTrainingPending
   phyToRegs.trainingPaused := io.phyCtrl.trainingPaused
   phyToRegs.resumeTrainingDone := io.phyCtrl.resumeTrainingDone
 
-  // Runtime Link Test Control bit 6 only marks the register valid. Link Control
-  // bit 11 starts the retrain.
-  io.phyCtrl.runtimeLinkCtrlBusyBit := linkTestBusy
+  // Only marks the register as valid. Link Control bit 11 starts the Retrain.
+  io.phyCtrl.runtimeLinkCtrlBusyBit := regsToPhy.linkTestBusy
 
-  // LINKSPEED compares this with its value at PHYRETRAIN entry. Busy is not
-  // used, since it would block the clear, and Start is excluded.
+  // LINKSPEED compares this with its value at the entry to PHYRETRAIN. Without
+  // Busy, which would then never clear, and without Start.
   val rltControlValue = Cat(
     regsToPhy.injectStuckAt,
     regsToPhy.applyLaneRepair.asUInt,
     regsToPhy.laneRepairId.asUInt
   )
   val rltControlAtRetrainEntry = RegInit(0.U(rltControlValue.getWidth.W))
-  when(rose(ltState === LTState.sPHYRETRAIN)) {
-    rltControlAtRetrainEntry := rltControlValue
+  when(retrainBegins) {
+    rltControlAtRetrainEntry := RegNext(rltControlValue)
   }
   io.phyCtrl.changeInRuntimeLinkCtrlRegsDetected :=
     rltControlAtRetrainEntry =/= rltControlValue
   io.phyCtrl.runtimeRequestForRepair :=
     regsToPhy.applyLaneRepair.reduce(_ || _)
 
-  // Module 0 only, like ts1 to ts4 above.
+  // Module 0 only
   io.phyCtrl.runtimeLaneRepairId := regsToPhy.laneRepairId(0)
   io.phyCtrl.injectStuckAt := regsToPhy.injectStuckAt
 
-  // With no vendor block no MMIO can drive a job. The tie-off picks the
-  // hardware side, so the trainer does not wait for a driver
+  // Without vendor registers the hardware tuner is selected, as software can't
+  // run jobs
   io.regs.vendorToPhy match {
     case Some(v) => io.phyCtrl.trainerCtrl := v.trainer
     case None    => VendorTrainerCtrl.tieOff(io.phyCtrl.trainerCtrl)
   }
-  // With no vendor block nothing starts our Receiver's recalibration
+
   io.regs.vendorToPhy match {
     case Some(v) => io.phyCtrl.rxRecalCtrl := v.rxRecal
     case None    => RxRecalCtrl.tieOff(io.phyCtrl.rxRecalCtrl)
   }
 
+  io.regs.vendorToPhy match {
+    case Some(v) =>
+      io.phyCtrl.timers := v.timers
+      io.adapter.timeoutCycles := v.adapterTimeout
+    case None =>
+      io.adapter.timeoutCycles := params.adapterTimeoutCycles.U
+      io.phyCtrl.timers.handshakeTimeout := params.handshakeTimeoutCycles.U
+      io.phyCtrl.timers.resetMin := params.resetMinCycles.U
+      io.phyCtrl.timers.linkErrorMin := params.linkErrorMinCycles.U
+  }
+
   val lp = io.phyCtrl.localPhyParamSettings
   lp.valid := true.B
 
-  // The register block makes the voltage swing field firmware-writable, so use
-  // the register
+  // Software can set the voltage swing of its part
   lp.bits.voltageSwing := regsToPhy.txVswingCode
   lp.bits.maxDataRate := regsToLink.targetSpeed
   lp.bits.clockMode := regsToPhy.phyControl.rxClockModeSelect
-  lp.bits.clockPhase := regsToPhy.phyControl.rxClockPhaseSelect
 
-  // MBINIT.PARAM says SPMW is bit 20, but Link Capability says bit 22. The
-  // register chapter wins.
+  // Only 24 and 32 GT/s have a quarter-rate clock
+  lp.bits.clockPhase := regsToPhy.phyControl.rxClockPhaseSelect &&
+    regsToLink.targetSpeed >= UcieRegParams.speedEncoding(24).U
+
+  // SPMW is bit 22 as in the register chapter. MBINIT.PARAM calls it bit 20.
   lp.bits.ucieSx8 := regsToLink.spmw || regsToPhy.phyControl.forceX8Width
   lp.bits.sbFeatExt := 0.U
 
-  // The register block applies the TARR capability AND, so every consumer sees
-  // the final value
+  // Already masked with the TARR capability
   lp.bits.txAdjRuntime := regsToPhy.phyControl.tarrEnable
   lp.bits.moduleId := 0.U
 
-  // The Protocol Layer requests LinkReset and Disabled. Start waits while a
-  // vendor bit is set.
+  // Start waits while one of these is set
   val vendorD2d = io.regs.vendorToD2d
   val protoLinkReset = vendorD2d.map(_.protoLinkReset).getOrElse(false.B)
   val protoDisable = vendorD2d.map(_.protoDisable).getOrElse(false.B)
@@ -556,23 +536,26 @@ class UcieRegBridge(
   io.protoCtrl.requestDisable := protoDisable
   io.protoCtrl.requestLinkError := protoLinkError
 
-  // Error Notification Control bits 0, 2 and 4 enable "Reporting of this error
-  // via protocol layer mechanism". The Protocol Layer applies them. The FDI
-  // pins follow the status registers by mask and severity alone.
+  // Enables the Protocol Layer's reports. The FDI pins follow the Adapter's
+  // status, masks and severity.
   io.protoCtrl.corrProtoReport := regsToLink.corrProtoReport
   io.protoCtrl.nonFatalProtoReport := regsToLink.nonFatalProtoReport
   io.protoCtrl.fatalProtoReport := regsToLink.fatalProtoReport
 
-  // ===========================================================================
-  // Vendor block and sideband
-  // ===========================================================================
   io.regs.phyToVendor.foreach { v =>
     v.trainer := io.phyCtrl.trainerStatus
     v.rxRecal := io.phyCtrl.rxRecalStatus
+    v.sidebandFaults.routeFromAdapter := sb.sbInvalidRouteUpperSeen
+    v.sidebandFaults.routeFromPhy := sb.sbInvalidRouteCurrSeen
+    v.sidebandFaults.routeFromRemote := sb.sbInvalidRouteLowerSeen
+    v.sidebandFaults.unhandledMessage := sb.sbUnhandledCurrentLayerMsgSeen
+    v.sidebandFaults.rxQueueFull := sb.sbRxPriorityQueuesFullSeen
+    v.sidebandFaults.parity := sb.sbParityErrSeen
+    v.sidebandFaults.packetLost := sb.sbPacketLostSeen
   }
 
-  // pl_error in Raw Format is left to the Protocol Layer "in an implementation-
-  // specific manner", so its log is in the vendor block
+  // Spec leaves this log to the Protocol Layer, so it is in the vendor
+  // registers
   io.regs.d2dToVendor.foreach(
     _.plErrorReceived := io.protoStatus.errUncorrectable
   )
@@ -592,9 +575,11 @@ class UcieRegBridge(
   io.regs.sidebandRegTarget.resp.ready := io.adapter.sidebandRegTarget.resp.ready
 }
 
+/** Connects a register block of the chip to the bridge. */
 object UcieRegBridge {
   def attach(block: UcieRegBlockIO, bridge: UcieRegBlockIO): Unit = {
     block.linkReset := bridge.linkReset
+    block.controllerUp := bridge.controllerUp
     block.adapterToRegs := bridge.adapterToRegs
     block.phyToRegs := bridge.phyToRegs
     block.linkToRegs := bridge.linkToRegs
