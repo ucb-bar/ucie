@@ -1,0 +1,6 @@
+# Data that is valid only with its valid signal. Without it the block may not
+# use the data.
+fdi_plCfg a.fdi_plCfgVld
+fdi_pl(Data|Stream) a.fdi_plValid
+fdi_plProtocol(FlitFmt)? a.fdi_plProtocolVld
+mainbandTx_bits_data a.mainbandTx_valid

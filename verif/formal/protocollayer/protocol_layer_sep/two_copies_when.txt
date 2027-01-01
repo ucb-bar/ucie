@@ -1,0 +1,4 @@
+# Register, or `out.` and the output, followed by the condition under which
+# its value matters
+out\.fdi_lp(Data|Stream) a_fdi_lpValid
+out\.mainbandRx_bits_data a_mainbandRx_valid
