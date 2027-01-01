@@ -1,0 +1,2 @@
+# Word is known at all times, so this check needs no valid
+sbLaneIo_tx_bits_data 1'b1
