@@ -20,7 +20,7 @@ Simulations of the parts outside the UCIe controller. The controller is verified
 | Xcelium with Spectre AMS, and `XCELIUM_HOME` set | Tests with "PHY analog models" in their name |
 
 > [!NOTE]
-> Without a required simulator, its tests fail. They are not skipped.
+> Tests whose simulator is missing fail. They are not skipped.
 
 ## Run tests
 
@@ -49,15 +49,16 @@ UCIE_SIM_BACKEND=vcs ./mill test.testOnly "edu.berkeley.cs.uciedigital.phytest.*
 ./mill test
 ```
 
-`./mill test` takes long, as each test builds its own simulation. CI compiles all tests but runs only those without a simulator.
+`./mill test` takes long, as each test builds its own simulation. CI compiles all tests but runs
+only those without a simulator.
 
-Failed tests are listed at the end of the output. Each test writes its Verilog, logs and waveforms to its own folder in `build/`.
+Failed tests are listed at the end of the output. Each test writes its Verilog, logs and waveforms
+to its own folder in `build/`.
 
 ## Add a test
 
 1. **Create a class** in the folder of the block, named `<Block>Spec.scala`.
 2. **Name each test** after the behavior it checks, for example "should carry the manual pattern
    from the TX lane to the RX lane". Add the simulator if the test requires a specific one.
-3. **Check the result** with an assertion. A test that only runs without checking a value does
-   not count.
+3. **Check the result** with an assertion. A test that checks no value does not count.
 4. **Confirm that the test fails** without the change.
