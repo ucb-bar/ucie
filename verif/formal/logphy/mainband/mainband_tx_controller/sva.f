@@ -1,3 +1,3 @@
-interfaces/AdapterToRdiTx_props.sv
-interfaces/TxDomainToController_props.sv
-logphy/mainband/mainband_tx_controller/MainbandTxController_checker.sv
+interfaces/adapter_to_rdi_tx_props.sv
+interfaces/tx_domain_to_controller_props.sv
+logphy/mainband/mainband_tx_controller/mainband_tx_controller_fv.sv
