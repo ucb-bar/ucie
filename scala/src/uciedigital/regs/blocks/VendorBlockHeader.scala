@@ -1,26 +1,29 @@
-/*
-  The shared vendor block header and its custom register checks
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
 import freechips.rocketchip.regmapper.RegField
 
+/** The four words at the start of each vendor block, and the checks for added
+  * registers. The build fails if one overlaps a register of the block or lies
+  * outside the block.
+  */
 object VendorBlockHeader {
+  // `vendorId` is the value that software set, `builtId` its reset value
   def rows(
       f: RegFieldTypes,
-      vendorId: BigInt,
+      vendorId: UInt,
+      builtId: BigInt,
       blockId: BigInt,
       blockLength: BigInt,
       blockName: String
   ): Seq[(Int, Seq[RegField])] = Seq(
     0x0 -> Seq(
-      f.HWInit(
+      f.RO(
         16,
         vendorId,
         "vendor_id",
-        "Vendor ID (implementation-specific block)"
+        "Vendor ID (implementation-specific block)",
+        reset = Some(builtId)
       ),
       f.HWInit(
         16,
@@ -49,8 +52,8 @@ object VendorBlockHeader {
     0xc -> Seq(f.RsvdP(32, "vendor_reg_block_rsvd_127_96"))
   )
 
-  // A custom register goes past the built-in region, 4-byte aligned, inside the
-  // block length, and clear of every placed register and of each other
+  // Added register has to lie behind the built-in ones and within the block,
+  // aligned to 4 bytes, without overlaps
   def requireCustomRegs(
       label: String,
       offsets: Seq[Int],
