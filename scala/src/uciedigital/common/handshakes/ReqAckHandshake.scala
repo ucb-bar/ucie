@@ -1,53 +1,50 @@
-/*
-  The four-phase request/acknowledge handshake that RDI and FDI use to ask for
-  clocks and for wake. There is one module for each side, and the caller
-  connects the pins.
- */
-
 package edu.berkeley.cs.uciedigital.common
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.UcieTiming
 
+/** Control and status for the owner of the request. */
 class ReqAckRequesterCtrlIO extends Bundle {
   val startHandshake = Input(Bool())
   val releaseReq = Input(Bool())
   val doneHandshake = Output(Bool())
-  val inIdle = Output(Bool())
   val timedOut = Output(Bool())
 }
 
+/** Control and status for the owner of the clocks. */
 class ReqAckResponderCtrlIO extends Bundle {
   val ungateClocks = Output(Bool())
   val clocksUngatedAndStable = Input(Bool())
 }
 
-// Give timeoutCycles only when the caller escalates on timedOut
-class ReqAckRequester(timeoutCycles: Option[Int] = None) extends Module {
-  timeoutCycles.foreach(c => require(c > 1))
-
+/** Requests clocks or a wake-up on RDI or FDI, and holds the request until its
+  * ack. The next request waits until the ack is low again. A late ack is only
+  * reported in `timedOut`, as the request must not be withdrawn. Only a caller
+  * that uses `timedOut` needs the timeout.
+  */
+class ReqAckRequester(hasTimeout: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val ctrl = new ReqAckRequesterCtrlIO
     val req = Output(Bool())
     val ack = Input(Bool())
+
+    // In cycles, 0 for no timeout
+    val timeout =
+      if (hasTimeout) Some(Input(UInt(UcieTiming.timerWidth.W))) else None
   })
 
-  // ===========================================================================
-  // State machine
-  // ===========================================================================
   object State extends ChiselEnum {
     val sIDLE, sWAIT_ACK_ASSERT, sACTIVE_HOLD, sWAIT_ACK_DEASSERT = Value
   }
 
-  // Reset with the request low. The tie-off to 1 in the spec is only for
-  // designs without clock gating.
+  // Low after reset. The spec ties it to 1 only without clock gating.
   val currentState = RegInit(State.sIDLE)
   val nextState = WireInit(currentState)
   currentState := nextState
 
   io.req := false.B
   io.ctrl.doneHandshake := false.B
-  io.ctrl.inIdle := currentState === State.sIDLE
 
   val releaseCondition = io.ctrl.releaseReq || !io.ctrl.startHandshake
 
@@ -58,8 +55,8 @@ class ReqAckRequester(timeoutCycles: Option[Int] = None) extends Module {
       }
     }
     is(State.sWAIT_ACK_ASSERT) {
-      // A full handshake, so a request is never withdrawn before its ack. A
-      // stray late ack would meet our next request still high.
+      // Never withdrawn before its ack, or a late ack would answer the next
+      // request
       io.req := true.B
       when(io.ack) {
         nextState := State.sACTIVE_HOLD
@@ -67,9 +64,8 @@ class ReqAckRequester(timeoutCycles: Option[Int] = None) extends Module {
     }
     is(State.sACTIVE_HOLD) {
       assert(
-        io.ack === true.B,
-        "FATAL: the peer dropped its acknowledge while the request was still " +
-          "asserted (req/ack handshake rule 3)"
+        io.ack,
+        "the peer dropped its acknowledge while the request was up"
       )
       io.req := true.B
       io.ctrl.doneHandshake := true.B
@@ -85,31 +81,21 @@ class ReqAckRequester(timeoutCycles: Option[Int] = None) extends Module {
     }
   }
 
-  // ===========================================================================
-  // Timeout
-  // ===========================================================================
-  // pl_cfg waits on this handshake, so a peer that never answers would block
-  // the sideband. Count only while the peer must send an edge.
-  val waitingOnPeer = currentState === State.sWAIT_ACK_ASSERT ||
-    currentState === State.sWAIT_ACK_DEASSERT
-
-  // Report the timeout, but don't de-assert the request. This side may de-
-  // assert it only after the handshake actions are complete, and a timer
-  // completes no action.
+  // Only a report, as the request may fall only after the ack. pl_cfg waits for
+  // this handshake, so a missing ack blocks the sideband.
   val timedOut = WireDefault(false.B)
-  timeoutCycles.foreach { cycles =>
-    val counter = RegInit(0.U(log2Ceil(cycles).W))
-    val expired = counter === (cycles - 1).U
-    when(!waitingOnPeer) {
-      counter := 0.U
-    }.elsewhen(!expired) {
-      counter := counter + 1.U
-    }
-    timedOut := waitingOnPeer && expired
+  io.timeout.foreach { t =>
+    val waitingOnPeer = currentState === State.sWAIT_ACK_ASSERT ||
+      currentState === State.sWAIT_ACK_DEASSERT
+    timedOut := waitingOnPeer &&
+      PhyTimers.expired(PhyTimers.cyclesWaited(waitingOnPeer), t)
   }
   io.ctrl.timedOut := timedOut
 }
 
+/** Acknowledges once the caller's clocks run, at least one full cycle after the
+  * request.
+  */
 class ReqAckResponder extends Module {
   val io = IO(new Bundle {
     val ctrl = new ReqAckResponderCtrlIO
@@ -127,7 +113,7 @@ class ReqAckResponder extends Module {
 
   io.ack := false.B
 
-  // No logic reads this output yet
+  // Unused, as lclk is never gated
   io.ctrl.ungateClocks := currentState =/= State.sIDLE
 
   switch(currentState) {
@@ -137,8 +123,8 @@ class ReqAckResponder extends Module {
       }
     }
     is(State.sUNGATE) {
-      // Don't answer a withdrawn request, because the acknowledge would be
-      // stray. This state also gives the required one-cycle bubble.
+      // Withdrawn request gets no ack. This state also gives the required gap
+      // of one cycle.
       when(!io.req) {
         nextState := State.sIDLE
       }.elsewhen(io.ctrl.clocksUngatedAndStable) {
@@ -146,8 +132,7 @@ class ReqAckResponder extends Module {
       }
     }
     is(State.sACK_ASSERT) {
-      // The acknowledge is a registered copy of the request, so it can stay
-      // high for one cycle after the request is withdrawn
+      // Registered, so the ack may stay high for one cycle after the request
       io.ack := true.B
       nextState := State.sACK_ACTIVE
     }

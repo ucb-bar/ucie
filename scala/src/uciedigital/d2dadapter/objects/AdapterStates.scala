@@ -1,12 +1,8 @@
-/*
-  The link init sub-states of Stage 3, and the kind of link management
-  request that the Adapter LSM has outstanding.
- */
-
 package edu.berkeley.cs.uciedigital.d2dadapter
 
 import chisel3._
 
+/** Steps of the bring-up, in order. */
 object LinkInitState extends ChiselEnum {
   val INIT_START = Value(0x0.U(3.W))
   val RDI_BRINGUP = Value(0x1.U(3.W))
@@ -15,8 +11,9 @@ object LinkInitState extends ChiselEnum {
   val INIT_DONE = Value(0x4.U(3.W))
 }
 
-// Only one request per Link Management MsgCode may be outstanding, and MsgCode
-// 03h covers all of these, so only one can be in flight
+/** Requests to the remote. All use MsgCode 03h, so only one may be open at a
+  * time.
+  */
 object AdapterLSMRequest extends ChiselEnum {
   val none, active, linkReset, disable, l1, l2 = Value
 }

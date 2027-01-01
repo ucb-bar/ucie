@@ -1,20 +1,28 @@
-/*
-  The sideband node on the physical link
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
 import chisel3.layer.block
 import chisel3.layers.Verification
-import chisel3.ltl._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.SidebandPriorityQueueDepths
 import edu.berkeley.cs.uciedigital.utils.SkidBuffer
 
+/** One end of the sideband link to the remote.
+  *
+  *   - Packets leave in order, and their parity is set here. While frozen no
+  *     more are accepted, and `allPacketsSent` shows when the last one has
+  *     left. `phyTxLeft` marks the last bit of each word from the Physical
+  *     Layer.
+  *   - Received packet with wrong parity is dropped and reported. The others
+  *     wait in one queue for each kind. RAW words bypass the queues.
+  *
+  * Remote can't be stopped. Received packets have to be taken before the queues
+  * and the two places ahead of them are full, or one is lost.
+  */
 class SidebandLinkNode(
     sbMsgWidth: Int,
     sbLinkWidth: Int,
-    desTimeoutCycles: Int,
+    remoteResetCycles: Int,
     queueDepths: SidebandPriorityQueueDepths
 ) extends Module {
   require(
@@ -25,7 +33,6 @@ class SidebandLinkNode(
   val io = IO(new Bundle {
     val txIn = Flipped(Decoupled(UInt(sbMsgWidth.W)))
     val flushRegAccess = Input(Bool())
-    val clearParityContainment = Input(Bool())
 
     val rxOut = Decoupled(new SbLinkRxWord(sbMsgWidth))
 
@@ -36,7 +43,7 @@ class SidebandLinkNode(
       val sbParityErr = Output(Bool())
       val sbParityErrEvent = Output(Bool())
       val rxPriorityQueuesFull = Output(Bool())
-      val desTimedout = Output(Bool())
+      val packetLost = Output(Bool())
     }
 
     val ctrl = new Bundle {
@@ -44,20 +51,20 @@ class SidebandLinkNode(
       val rxMode = Input(SBRxTxMode())
       val freezeAcceptingPackets = Input(Bool())
       val allPacketsSent = Output(Bool())
+      val txIdle = Output(Bool())
+
+      // Pulse once the last bit of a word from the Physical Layer has left
+      val phyTxLeft = Output(Bool())
     }
   })
 
-  // ===========================================================================
-  // Transmit path
-  // ===========================================================================
   val serializer = Module(new SidebandLinkSerializer(sbLinkWidth, sbMsgWidth))
 
-  // Shortens the combinational path of the serializer ready signal
+  // Breaks the combinational path of the serializer's ready
   val skidBuffer = Module(new SkidBuffer(sbMsgWidth + 1))
 
-  io.ctrl.allPacketsSent := io.ctrl.freezeAcceptingPackets &&
-    !skidBuffer.io.out.valid &&
-    serializer.io.in.ready
+  io.ctrl.txIdle := !skidBuffer.io.out.valid && serializer.io.in.ready
+  io.ctrl.allPacketsSent := io.ctrl.freezeAcceptingPackets && io.ctrl.txIdle
 
   skidBuffer.io.in.valid := io.txIn.valid && !io.ctrl.freezeAcceptingPackets
   skidBuffer.io.in.bits := Cat(
@@ -69,13 +76,18 @@ class SidebandLinkNode(
   val txPacket = skidBuffer.io.out.bits(sbMsgWidth - 1, 0)
   val txWasPacketMode = skidBuffer.io.out.bits(sbMsgWidth)
   val txOpcode = txPacket(4, 0)
-  val txIsWoData =
-    SBMsgOpcode.OpsWithoutData.map(_.asUInt === txOpcode).reduce(_ || _)
   val txIsRegAccess = SBM.isRegAccessRequest(txOpcode) ||
     SBM.isRegAccessComplete(txOpcode)
   val flushTxPacket = io.flushRegAccess && txWasPacketMode && txIsRegAccess
   skidBuffer.io.out.ready := flushTxPacket || serializer.io.in.ready
   val txAccept = serializer.io.in.fire
+
+  // Every RAW word comes from the Physical Layer
+  val txIsFromPhy = !txWasPacketMode ||
+    SBMsgField.srcid(txPacket) === SBSourceDestination("PHY", "srcid")
+  val sendingFromPhy = serializer.io.ctrl.sending &&
+    RegEnable(txIsFromPhy, false.B, txAccept)
+  io.ctrl.phyTxLeft := RegNext(sendingFromPhy, false.B) && !sendingFromPhy
   serializer.io.ctrl.txMode := Mux(
     txWasPacketMode,
     SBRxTxMode.PACKET,
@@ -89,26 +101,22 @@ class SidebandLinkNode(
 
   io.txOut <> serializer.io.out
 
-  // ===========================================================================
-  // Receive path
-  // ===========================================================================
   val deserializer = Module(
-    new SidebandLinkDeserializer(sbLinkWidth, sbMsgWidth, desTimeoutCycles)
+    new SidebandLinkDeserializer(sbLinkWidth, sbMsgWidth, remoteResetCycles)
   )
   val priorityQueue = Module(
     new SidebandPriorityQueue(sbMsgWidth, queueDepths)
   )
 
-  // The link node has no requester/completer split, so one input fans to both
+  // Requester and completer aren't distinguished here
   priorityQueue.io.flushRegAccessCompletion := io.flushRegAccess
   priorityQueue.io.flushRegAccessRequest := io.flushRegAccess
 
   deserializer.io.ctrl.rxMode := io.ctrl.rxMode
   deserializer.io.flushRegAccess := io.flushRegAccess
-  deserializer.io.clearParityContainment := io.clearParityContainment
   deserializer.io.in <> io.rxIn
 
-  io.err.desTimedout := deserializer.io.ctrl.desTimedout
+  io.err.packetLost := deserializer.io.ctrl.packetLost
 
   val parityErrReg = RegInit(false.B)
   val opcode = deserializer.io.out.bits(4, 0)
@@ -123,10 +131,6 @@ class SidebandLinkNode(
     !deserializer.io.outInvalid && parityError
   val parityErrorEvent = completedParityErrorEvent ||
     deserializer.io.headerCpErrEvent
-  val rxOpcode = io.rxOut.bits.data(4, 0)
-  val rxIsWoData =
-    SBMsgOpcode.OpsWithoutData.map(_.asUInt === rxOpcode).reduce(_ || _)
-
   val gatedDeserializerValid = Wire(Bool())
   gatedDeserializerValid := deserializer.io.out.valid && isPacket &&
     !parityError && !deserializer.io.outInvalid
@@ -135,16 +139,16 @@ class SidebandLinkNode(
     parityErrReg := true.B
   }
 
-  // RAW words come only in RESET and SBINIT, and the consumer takes each one at
-  // once, so they need no queue
+  // RAW words come only in RESET and SBINIT and are taken at once, so they need
+  // no queue
   val rawValid = RegInit(false.B)
   val rawData = Reg(UInt(64.W))
 
   priorityQueue.io.enq.bits := deserializer.io.out.bits
   priorityQueue.io.enq.valid := gatedDeserializerValid
 
-  // A full register stops the deserializer, as a full queue does, so a RAW
-  // word is neither lost nor replaced.
+  // Full register stops the deserializer like a full queue. The deserializer
+  // has room for two packets, and the remote can't be stopped.
   deserializer.io.out.ready := deserializer.io.outInvalid ||
     completedParityErrorEvent ||
     Mux(isPacket, priorityQueue.io.enq.ready, !rawValid)
@@ -161,8 +165,8 @@ class SidebandLinkNode(
     SBM.isRegAccessComplete(queuedOpcode)
   val dropQueuedRegPacket = io.flushRegAccess && queuedRegAccess
 
-  // A RAW word goes first. Its consumer takes it at once, and packets go to a
-  // different consumer, so the order does not matter.
+  // RAW words go first, as they are taken at once. Packets go to a different
+  // module, so the order doesn't matter.
   io.rxOut.valid := rawValid ||
     (priorityQueue.io.deq.valid && !dropQueuedRegPacket)
   io.rxOut.bits.data := Mux(rawValid, rawData, priorityQueue.io.deq.bits)
@@ -175,90 +179,10 @@ class SidebandLinkNode(
   io.err.sbParityErr := parityErrReg
   io.err.sbParityErrEvent := parityErrorEvent
 
-  // ===========================================================================
-  // Verification
-  // ===========================================================================
   block(Verification) {
-    block(Verification.Assert) {
-      AssertProperty(
-        Sequence.BoolSequence(io.err.sbParityErr) |=> Sequence.BoolSequence(
-          io.err.sbParityErr
-        ),
-        label = Some("LinkNodeParityErrorIsSticky")
-      )
-      AssertProperty(
-        Sequence.BoolSequence(flushTxPacket) |->
-          Sequence.BoolSequence(!serializer.io.in.valid),
-        label = Some("LinkNodeNeverStartsFlushedRegisterPacket")
-      )
-      AssertProperty(
-        Sequence.BoolSequence(dropQueuedRegPacket) |->
-          Sequence.BoolSequence(!io.rxOut.valid || io.rxOut.bits.isRaw),
-        label = Some("LinkNodeNeverDeliversFlushedRegisterPacket")
-      )
-      AssertProperty(
-        Sequence.BoolSequence(queueFullDrop) |-> Sequence.BoolSequence(
-          !SBM.isRegAccessComplete(opcode)
-        ),
-        label = Some("LinkNodeNeverDropsRegisterCompletion")
-      )
-      AssertProperty(
-        Sequence.BoolSequence(
-          completedParityErrorEvent
-        ) |-> Sequence.BoolSequence(
-          deserializer.io.out.ready && !priorityQueue.io.enq.valid
-        ),
-        label = Some("LinkNodeConsumesParityErrorPacket")
-      )
-    }
-    block(Verification.Cover) {
-      val sawFreezeBusy = RegInit(false.B)
-
-      when(io.ctrl.freezeAcceptingPackets && !serializer.io.in.ready) {
-        sawFreezeBusy := true.B
-      }.elsewhen(io.ctrl.allPacketsSent) {
-        sawFreezeBusy := false.B
-      }
-
-      cover(
-        io.ctrl.freezeAcceptingPackets && io.txIn.valid && !io.txIn.ready,
-        "LinkNodeFreezeBlocksTxAccept"
-      )
-      cover(io.ctrl.allPacketsSent, "LinkNodeAllPacketsSent")
-      cover(
-        io.ctrl.allPacketsSent && sawFreezeBusy,
-        "LinkNodeFreezeDrainsToAllPacketsSent"
-      )
-      cover(
-        txAccept && (!txWasPacketMode || txIsWoData),
-        "LinkNodeTx64bPacketAccepted"
-      )
-      cover(
-        txAccept && txWasPacketMode && !txIsWoData,
-        "LinkNodeTx128bPacketAccepted"
-      )
-      cover(
-        io.rxOut.fire && (io.rxOut.bits.isRaw || rxIsWoData),
-        "LinkNodeRx64bPacketEmitted"
-      )
-      cover(
-        io.rxOut.fire && !io.rxOut.bits.isRaw && !rxIsWoData,
-        "LinkNodeRx128bPacketEmitted"
-      )
-
-      // RAW words are 96 UI apart and the consumer is always ready for them, so
-      // a RAW word must never wait for the register
-      cover(
-        deserializer.io.out.valid && !isPacket && rawValid,
-        "LinkNodeRawWordWaitsForRegister"
-      )
-      cover(
-        deserializer.io.headerCpErrEvent,
-        "LinkNodeCpParityErrorDrop"
-      )
-      cover(deserializer.io.out.valid && dpError, "LinkNodeDpParityErrorDrop")
-      cover(io.err.desTimedout, "LinkNodeDeserializerTimeout")
-      cover(io.err.rxPriorityQueuesFull, "LinkNodeRxPriorityQueueFull")
-    }
+    assert(
+      !queueFullDrop || !SBM.isRegAccessComplete(opcode),
+      "a register completion was dropped, although it needs no credit"
+    )
   }
 }

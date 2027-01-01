@@ -1,14 +1,14 @@
-/*
-  The mainband domain clocks and resets the controller runs on, in both
-  builds. The PHY gives only its divided clocks, so nothing the PHY does,
-  such as a rate change or a datapath reset, resets the controller.
- */
-
 package edu.berkeley.cs.uciedigital.common
 
 import chisel3._
 import freechips.rocketchip.util.ResetCatchAndSync
 
+/** Creates the resets of the word clock domains.
+  *
+  * They follow only the chip's reset, not a rate change or a reset of the PHY.
+  * Each asserts at once and is released on its own clock, so a domain stays in
+  * reset until its clock runs.
+  */
 class MainbandResets(separateDivClocks: Boolean) extends Module {
   val io = IO(new Bundle {
     val phy = if (separateDivClocks) Some(new MainbandDivClkIO) else None
@@ -16,15 +16,16 @@ class MainbandResets(separateDivClocks: Boolean) extends Module {
   })
 
   io.phy match {
-    // The chip reset asserts at once and releases on each divided clock, so
-    // no flop in a domain leaves reset on an edge near the release
+    // Released in step with its clock, so that no flop leaves reset close to an
+    // edge
     case Some(phy) =>
       io.out.txDivClk := phy.txDivClk
       io.out.txDivRst := ResetCatchAndSync(phy.txDivClk, reset.asBool)
       io.out.rxDivClk := phy.rxDivClk
       io.out.rxDivRst := ResetCatchAndSync(phy.rxDivClk, reset.asBool)
-    // With no PHY port (an undriven Input Clock fails elaboration), both
-    // domains are the control clock, the single-lclk RDI
+
+    // One clock, as in the spec's RDI. There is no PHY port, as an undriven
+    // Clock input fails elaboration.
     case None =>
       io.out.txDivClk := clock
       io.out.txDivRst := reset.asBool

@@ -1,25 +1,36 @@
-/*
-  The sideband channel of the Logical PHY, between RDI and the sideband link
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.SidebandPriorityQueueDepths
 import edu.berkeley.cs.uciedigital.utils.SkidBuffer
 
+/** Physical Layer's sideband channel, between RDI and the link.
+  *
+  *   - While the remote can't be reached, register requests of the Adapter are
+  *     answered with UR and its messages are dropped. Both return their credit.
+  *   - Register requests of the remote always go to the Adapter, which has the
+  *     registers.
+  *   - `linkReset` resets only the link's side, as the credits on RDI continue
+  *     through a training.
+  *
+  * `layer.out` has to be taken in time. The remote can't be stopped, so a word
+  * is lost if the buffers are full. `activity` requests the clocks before
+  * pl_cfg_vld rises, and `txHold` has to stay high until they run, or the
+  * Adapter misses the start of a packet.
+  */
 class LogPhySidebandChannel(
     sbMsgWidth: Int,
     sbLinkWidth: Int,
     rdiNcWidth: Int,
     numCredits: Int,
-    desTimeoutCycles: Int,
+    remoteResetCycles: Int,
     queueDepths: SidebandPriorityQueueDepths
 ) extends Module {
   val io = IO(new Bundle {
     val linkReset = Input(Bool())
-    val flushRegAccess = Input(Bool())
-    val clearParityContainment = Input(Bool())
+    val urRegAccess = Input(Bool())
+
     val rdi = new Bundle {
       val in = Flipped(Valid(UInt(rdiNcWidth.W)))
       val out = Valid(UInt(rdiNcWidth.W))
@@ -28,19 +39,25 @@ class LogPhySidebandChannel(
       val activity = Output(Bool())
       val txHold = Input(Bool())
     }
+
     val layer = new Bundle {
       val in = Flipped(Decoupled(UInt(sbMsgWidth.W)))
       val out = Decoupled(new SbLinkRxWord(sbMsgWidth))
+
+      // Pulse once the last bit of a word from `in` has left the die. The
+      // words leave in order, with packets of the upper layers between them.
+      val txLeft = Output(Bool())
       val status = new Bundle {
         val sbParityErr = Output(Bool())
         val sbParityErrEvent = Output(Bool())
         val rxPriorityQueuesFull = Output(Bool())
-        val desTimedout = Output(Bool())
+        val packetLost = Output(Bool())
         val invalidRouteUpper = Output(Bool())
         val invalidRouteCurr = Output(Bool())
         val invalidRouteLower = Output(Bool())
       }
     }
+
     val link = new Bundle {
       val in = new SidebandRxPins(sbLinkWidth)
       val out = new SidebandTxPins(sbLinkWidth)
@@ -49,19 +66,23 @@ class LogPhySidebandChannel(
         val rxMode = Input(SBRxTxMode())
         val freezeAcceptingPackets = Input(Bool())
         val allPacketsSent = Output(Bool())
+        val txIdle = Output(Bool())
       }
     }
   })
 
-  // ===========================================================================
-  // Modules and status outputs
-  // ===========================================================================
   val layerId = LayerId.logPhy
   val upperIds = Seq(0, 1) // Protocol(0) and D2D(1)
   val lowerIds = Seq()
 
   val rdiIntfNode = Module(
-    new SidebandInterfaceNode(sbMsgWidth, rdiNcWidth, numCredits, queueDepths)
+    new SidebandInterfaceNode(
+      sbMsgWidth,
+      rdiNcWidth,
+      numCredits,
+      queueDepths,
+      refuseLocalRegAccess = true
+    )
   )
   val switch = Module(
     new SidebandSwitch(
@@ -73,8 +94,10 @@ class LogPhySidebandChannel(
     )
   )
 
-  // RDI credits reset only on domain reset exit, so an LTSM RESET resets the
-  // link side alone
+  // RESET of the LTSM resets only the link's side, as RDI's credits are reset
+  // only with this domain. Synchronous, so that the forwarded clock ends with a
+  // complete UI. In the clock before it acts, the link can only report a fault
+  // that was already there.
   val linkSideReset = reset.asBool || io.linkReset
 
   val linkNode = withReset(linkSideReset) {
@@ -82,14 +105,14 @@ class LogPhySidebandChannel(
       new SidebandLinkNode(
         sbMsgWidth,
         sbLinkWidth,
-        desTimeoutCycles,
+        remoteResetCycles,
         queueDepths
       )
     )
   }
 
-  // layer.out is registered to break the long receive path. layer.in stays a
-  // bypass skid, so the transmit path is combinational.
+  // Register behind layer.out breaks the long receive path. The skid buffer
+  // is bypassed when empty, so the transmit path stays combinational.
   val layerInBuffer = Module(new SkidBuffer(sbMsgWidth))
   val layerOutBuffer = Module(new Queue(new SbLinkRxWord(sbMsgWidth), 2))
 
@@ -98,43 +121,49 @@ class LogPhySidebandChannel(
     linkNode.io.err.sbParityErrEvent
   io.layer.status.rxPriorityQueuesFull := rdiIntfNode.io.rxPriorityQueuesFull ||
     linkNode.io.err.rxPriorityQueuesFull
-  io.layer.status.desTimedout := linkNode.io.err.desTimedout
+  io.layer.status.packetLost := linkNode.io.err.packetLost
   io.layer.status.invalidRouteUpper := switch.io.err.invalidRouteUpper
   io.layer.status.invalidRouteCurr := switch.io.err.invalidRouteCurr
   io.layer.status.invalidRouteLower := switch.io.err.invalidRouteLower
 
-  // ===========================================================================
-  // RDI sideband node
-  // ===========================================================================
   io.rdi.rxCreditReturn := rdiIntfNode.io.rxCreditReturn
 
-  // Counts a queued transfer too, because the clock request must come before
-  // pl_cfg_vld moves. Receive activity needs the clocks.
+  // Includes a packet that still waits, as the clock request comes before
+  // pl_cfg_vld. A packet that arrives also needs the clocks.
   io.rdi.activity := io.rdi.in.valid || rdiIntfNode.io.txPending
 
   rdiIntfNode.io.txHold := io.rdi.txHold
   rdiIntfNode.io.txCreditReturn := io.rdi.txCreditReturn
 
-  // LogPHY has no requester/completer split, so one input fans to both
-  rdiIntfNode.io.flushRequesterRegAccess := io.flushRegAccess
-  rdiIntfNode.io.flushCompleterRegAccess := io.flushRegAccess
+  // PHY must not drop a register access. While the remote can't be reached,
+  // it answers the Adapter itself.
+  rdiIntfNode.io.flushRequesterRegAccess := false.B
+  rdiIntfNode.io.flushCompleterRegAccess := false.B
+  rdiIntfNode.io.flushTxMessages := false.B
+  rdiIntfNode.io.txMessageDrop := false.B
+  rdiIntfNode.io.urRegAccess := io.urRegAccess
   rdiIntfNode.io.rxIn <> io.rdi.in
   rdiIntfNode.io.txOut <> io.rdi.out
   rdiIntfNode.io.txIn <> switch.io.upperLayer.to
-  switch.io.upperLayer.from <> rdiIntfNode.io.rxOut
 
-  // ===========================================================================
-  // Switch and layer path
-  // ===========================================================================
+  // In RESET and SBINIT a message left from the last Link would go into the
+  // clock pattern of SBINIT, and means nothing to a remote that starts again.
+  // Dropped here, so that the node still returns its credit.
+  val fromAdapter = rdiIntfNode.io.rxOut.bits
+  val dropMessage = io.urRegAccess && fromAdapter(58) &&
+    SBM.isReqRespMessage(fromAdapter(4, 0))
+  switch.io.upperLayer.from.valid := rdiIntfNode.io.rxOut.valid && !dropMessage
+  switch.io.upperLayer.from.bits := fromAdapter
+  rdiIntfNode.io.rxOut.ready := switch.io.upperLayer.from.ready || dropMessage
+
   layerInBuffer.io.in <> io.layer.in
   switch.io.currLayer.from <> layerInBuffer.io.out
-  switch.io.lowerLayer.toClassReady := VecInit(Seq.fill(4)(true.B))
 
-  // Each word carries its capture framing, so a mode change cannot re-route a
-  // queued word.
+  // Each word carries the mode in which it was received, so a mode change can't
+  // send a queued word the wrong way
   val rxIsRaw = linkNode.io.rxOut.valid && linkNode.io.rxOut.bits.isRaw
 
-  // A RAW word has no header for the switch to route on, so it bypasses it.
+  // RAW word has no header, so it bypasses the switch
   switch.io.lowerLayer.from.valid := linkNode.io.rxOut.valid && !rxIsRaw
   switch.io.lowerLayer.from.bits := linkNode.io.rxOut.bits.data
 
@@ -159,21 +188,20 @@ class LogPhySidebandChannel(
   )
   io.layer.out <> layerOutBuffer.io.deq
 
-  // ===========================================================================
-  // Link node
-  // ===========================================================================
   io.link.out <> linkNode.io.txOut
   io.link.ctrl.allPacketsSent := linkNode.io.ctrl.allPacketsSent
+  io.link.ctrl.txIdle := linkNode.io.ctrl.txIdle
+  io.layer.txLeft := linkNode.io.ctrl.phyTxLeft
 
   linkNode.io.txIn <> switch.io.lowerLayer.to
   linkNode.io.rxIn <> io.link.in
   linkNode.io.ctrl.txMode := io.link.ctrl.txMode
   linkNode.io.ctrl.rxMode := io.link.ctrl.rxMode
 
-  // The freeze reaches the link node only once the layer path ahead of it is
-  // empty, so a word already queued still finishes
+  // Freezes only once the path ahead is empty, so a queued word is still sent
   linkNode.io.ctrl.freezeAcceptingPackets :=
     io.link.ctrl.freezeAcceptingPackets && !layerInBuffer.io.out.valid
-  linkNode.io.flushRegAccess := io.flushRegAccess
-  linkNode.io.clearParityContainment := io.clearParityContainment
+
+  // PHY must not drop register packets on their way to the link
+  linkNode.io.flushRegAccess := false.B
 }

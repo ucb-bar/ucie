@@ -1,11 +1,7 @@
-/*
-  The global PHY registers
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
-import chisel3.util.Cat
+import chisel3.util.{Cat, Valid}
 import freechips.rocketchip.regmapper.{
   RegField,
   RegFieldAccessType,
@@ -13,6 +9,7 @@ import freechips.rocketchip.regmapper.{
   RegWriteFn
 }
 
+/** Offsets of the Physical Layer's registers in their block. */
 object PhyOffsets {
   val PhyCapability = 0x1000
   val PhyControl = 0x1004
@@ -26,18 +23,28 @@ object PhyOffsets {
   val ErrorLog0 = 0x1080
   val ErrorLog1 = 0x1090
 
-  // Multiple modules use 1134h to 1140h in 4B steps
+  // Several modules use 1134h to 1140h in steps of 4 bytes
   val ClockTrackValidSbRepair = 0x1134
   val RuntimeLinkTestControl = 0x1100
   val RuntimeLinkTestStatus = 0x1108
   val NullCapability = 0x1200
 }
 
+/** Physical Layer's registers that all modules share. They hold capability,
+  * control and status, the training pauses for debugging and the Runtime Link
+  * Test.
+  *
+  *   - Busy of that test ends only with the attempt and stays set through a
+  *     reset of the controller.
+  *   - Resume counts only while the training is paused.
+  *   - Values that the remote advertised hold until the next exchange.
+  */
 class LogPhyRegsGlobal(
     f: RegFieldTypes,
     params: UcieRegParams,
     phyIn: PhyToRegs,
-    phyOut: RegsToPhy
+    phyOut: RegsToPhy,
+    capability: PhyCapabilityFields
 ) {
   import PhyOffsets._
   val n = params.numModules
@@ -45,78 +52,76 @@ class LogPhyRegsGlobal(
   val isStandard = params.packageType == UciePackageType.Standard
   def b(x: Boolean): Int = if (x) 1 else 0
 
-  // ===========================================================================
-  // PHY Capability
-  // ===========================================================================
-  // RWS against the spec's RO, so firmware can describe its own part
-  val termLinkCap =
-    f.RWS(
-      1,
-      b(pc.terminatedLink),
-      "terminated_link",
-      "PHY Capability Terminated Link"
-    )
-  val txEqSupport =
-    f.RWS(1, b(pc.txEqSupport), "txeq_support", "PHY Capability TXEQ supported")
-  val txVswing = f.RWS(
-    5,
-    pc.txVswingCode,
-    "tx_vswing",
-    "PHY Capability Supported Tx Vswing encoding"
-  )
-  val tarrSupport =
-    f.RWS(1, b(pc.tarrSupport), "tarr_support", "PHY Capability TARR support")
-  val rxClockModeCap = f.RWS(
-    2,
-    pc.rxClockModeSupport,
-    "rx_clock_mode",
-    "PHY Capability Rx Clock Mode support <=32 GT/s"
-  )
-  val rxClockPhaseCap = f.RWS(
-    2,
-    pc.rxClockPhaseSupport,
-    "rx_clock_phase",
-    "PHY Capability Rx Clock Phase support <=32 GT/s"
-  )
-
+  // Firmware sets these through PART_CAPABILITY in the vendor block
   val phyCapabilityFields: Seq[RegField] = Seq(
     f.RsvdP(3, "phy_cap_rsvd_2_0"),
-    termLinkCap.field,
-    txEqSupport.field,
-    txVswing.field,
+    f.RO(
+      1,
+      capability.terminatedLink.asUInt,
+      "terminated_link",
+      "PHY Capability Terminated Link"
+    ),
+    f.RO(
+      1,
+      capability.txEqSupport.asUInt,
+      "txeq_support",
+      "PHY Capability TXEQ supported"
+    ),
+    f.RO(
+      5,
+      capability.txVswingCode,
+      "tx_vswing",
+      "PHY Capability Supported Tx Vswing encoding"
+    ),
     f.RsvdP(1, "phy_cap_rsvd_10"),
-    rxClockModeCap.field,
-    rxClockPhaseCap.field,
-    f.RWS(
+    f.RO(
+      2,
+      capability.rxClockMode,
+      "rx_clock_mode",
+      "PHY Capability Rx Clock Mode support <=32 GT/s"
+    ),
+    f.RO(
+      2,
+      capability.rxClockPhase,
+      "rx_clock_phase",
+      "PHY Capability Rx Clock Phase support <=32 GT/s"
+    ),
+    f.HWInit(
       1,
       b(isStandard),
       "package_type",
       "PHY Capability Package type (1b Standard, 0b Advanced)"
-    ).field,
-    f.RWS(
+    ),
+    f.HWInit(
       1,
       b(pc.tcmSupport),
       "tcm_support",
       "PHY Capability Tightly Coupled Mode support"
-    ).field,
-    tarrSupport.field,
+    ),
+    f.RO(
+      1,
+      capability.tarrSupport.asUInt,
+      "tarr_support",
+      "PHY Capability TARR support"
+    ),
     f.RsvdP(14, "phy_cap_rsvd_31_18")
   )
 
   // ===========================================================================
   // PHY Control
   // ===========================================================================
-  val rxTermCtrl = f.RW(
-    1,
+  val rxTermCtrl = f.RWFollowing(
+    capability.terminatedLink.asUInt,
     b(pc.terminatedLink),
     "rx_term_ctrl",
     "PHY Control Rx Terminated Control"
   )
   val txEqEn = f.RW(1, 0, "tx_eq_en", "PHY Control Tx Eq Enable")
 
-  // Bit 5 resets to 0 if the Rx supports Strobe ([12:11] 00b)
-  val rxClkModeSel = f.RW(
-    1,
+  // Without Strobe Mode (support other than 00b) there is no choice, so bit 5
+  // reads 1, which is also what is sent
+  val rxClkModeSel = f.RWHeldHigh(
+    capability.rxClockMode =/= 0.U,
     b(pc.rxClockModeSupport != 0x0),
     "rx_clk_mode_sel",
     "PHY Control Rx Clock Mode Select"
@@ -136,7 +141,7 @@ class LogPhyRegsGlobal(
       )
     else None
 
-  // The Force fields are only for > 32 GT/s, so nothing reads them
+  // Force fields are only for rates above 32 GT/s, so nothing uses them
   val forceIqEn = f.RW(
     1,
     0,
@@ -163,23 +168,23 @@ class LogPhyRegsGlobal(
 
   phyOut.phyControl.rxTerminationControl := rxTermCtrl.reg
 
-  // Software can set bit 4 on a part with no Tx equalizer, so gate it
-  phyOut.phyControl.txEqEnable := txEqSupport.reg.asBool && txEqEn.reg.asBool
+  // Software can set bit 4 without a Tx equalizer
+  phyOut.phyControl.txEqEnable := capability.txEqSupport && txEqEn.reg.asBool
 
-  // Bits 5 and 6 go on the wire, so ask only for a mode the capability allows
-  phyOut.phyControl.rxClockModeSelect :=
-    rxClkModeSel.reg.asBool || (rxClockModeCap.reg =/= 0.U)
+  // Bits 5 and 6 are sent to the remote, so only a mode that the capability
+  // allows is requested
+  phyOut.phyControl.rxClockModeSelect := rxClkModeSel.reg
   phyOut.phyControl.rxClockPhaseSelect := rxClkPhaseSel.reg.asBool &&
-    (rxClockPhaseCap.reg === 1.U || rxClockPhaseCap.reg === 2.U)
+    (capability.rxClockPhase === 1.U || capability.rxClockPhase === 2.U)
   phyOut.phyControl.forceX8Width := forceX8.map(_.reg).getOrElse(0.U)
   phyOut.phyControl.forceIqEnable := forceIqEn.reg
   phyOut.phyControl.forceIqParam := forceIqParam.reg
   phyOut.phyControl.forceTxEqPreset := forceTxEqPreset.reg
   phyOut.phyControl.forceTxEqPresetSetting := forceTxEqPresetSetting.reg
-  phyOut.phyControl.tarrEnable := tarrSupport.reg.asBool && tarrEn.reg.asBool
+  phyOut.phyControl.tarrEnable := capability.tarrSupport && tarrEn.reg.asBool
 
-  // The only writable capability field that reaches the wire
-  phyOut.txVswingCode := txVswing.reg
+  // The only capability that is sent to the remote unchanged
+  phyOut.txVswingCode := capability.txVswingCode
 
   val phyControlFields: Seq[RegField] = Seq(
     f.RsvdP(3, "phy_ctrl_rsvd_2_0"),
@@ -198,9 +203,17 @@ class LogPhyRegsGlobal(
   )
 
   // ===========================================================================
-  // PHY Status
+  // PHY Status, Initialization and Debug
   // ===========================================================================
   val st = phyIn.phyStatus
+
+  // Holds until the next exchange, however the Link ends. Only a reset of the
+  // registers clears it.
+  def advertised(value: Valid[Bool]): UInt = {
+    val reg = f.nonStickyReg(1, 0)
+    when(value.valid) { reg := value.bits.asUInt }
+    reg
+  }
   val phyStatusFields: Seq[RegField] = Seq(
     f.RsvdP(3, "phy_status_rsvd_2_0"),
     f.RO(
@@ -212,13 +225,13 @@ class LogPhyRegsGlobal(
     f.RO(1, st.txEqStatus.asUInt, "tx_eq_status", "PHY Status Tx Eq Status"),
     f.RO(
       1,
-      st.clockModeStatus.asUInt,
+      advertised(st.clockModeStatus),
       "clock_mode_status",
       "PHY Status Clock Mode Status"
     ),
     f.RO(
       1,
-      st.clockPhaseStatus.asUInt,
+      advertised(st.clockPhaseStatus),
       "clock_phase_status",
       "PHY Status Clock Phase Status"
     ),
@@ -244,27 +257,24 @@ class LogPhyRegsGlobal(
     f.RsvdP(13, "phy_status_rsvd_31_19")
   )
 
-  // ===========================================================================
-  // PHY Initialization and Debug
-  // ===========================================================================
-  // With no Test and Compliance block, only 000b to 010b pause
+  // There is no Test and Compliance block, so only 000b to 010b pause the
+  // training
   val initControl = f.RW(
     3,
     0,
     "init_control",
-    "Initialization control: 000b Active, 001b pause after MBINIT.PARAM " +
-      "step 2, 010b pause after MBTRAIN.VALVREF step 1. 011b and 100b need " +
-      "the Test and Compliance register block and decode as 000b here."
+    "0 trains to Active, 1 pauses in MBINIT, 2 pauses at the start of " +
+      "MBTRAIN. Others act like 0"
   )
 
-  // [5] is RW, because two paused dies have no timeouts and need a way out
+  // Bit 5 is RW, as two paused dies have no timeouts and need a way to
+  // continue. It clears when the pause ends for any reason, also by a reset of
+  // the controller.
   val resumeTraining = f.RWautoClear(
-    hwDone = phyIn.resumeTrainingDone,
+    hwDone = phyIn.resumeTrainingDone || !phyIn.trainingPaused,
     ignoreWhen = !phyIn.trainingPaused,
     name = "resume_training",
-    description = "A 0b-to-1b transition resumes training from the paused " +
-      "state. Ignored while training is not paused, since the bit would " +
-      "otherwise latch with nothing to clear it and release the next pause."
+    description = "Change from 0 to 1 ends the pause. Ignored outside of one"
   )
   phyOut.phyInitControl := initControl.reg
   phyOut.resumeTrainingPending := resumeTraining.pending
@@ -279,7 +289,8 @@ class LogPhyRegsGlobal(
   // ===========================================================================
   // Runtime Link Test
   // ===========================================================================
-  // One register with per-module fields, so Modules 1 to 3 read RsvdP (m < n)
+  // One register with a field for each module. Modules that don't exist read as
+  // RsvdP.
   def applyRepair(m: Int, bit: Int): RegField =
     if (m < n) {
       val fld = f.RW(
@@ -304,7 +315,7 @@ class LogPhyRegsGlobal(
       fld.field
     } else f.RsvdP(7, s"module${m}_lane_repair_id_rsvd")
 
-  // Bit 7 acts at the next retrain, so software clears it
+  // Takes effect in the next Retrain, so software clears it
   val injectStuckAt = f.RW(
     1,
     0,
@@ -313,13 +324,38 @@ class LogPhyRegsGlobal(
   )
   phyOut.injectStuckAt := injectStuckAt.reg
 
-  val startAuto = f.RWautoClear(
-    hwDone = phyIn.linkTestBusy,
-    ignoreWhen = phyIn.linkTestBusy,
+  // Stored with the request, so a reset of the controller loses neither
+  val linkTestBusy = f.nonStickyReg(1, 0)
+
+  // Write just as Busy ends is a new request, so it sets Busy again
+  val startAuto = f.W1SPending(
+    hwDone = linkTestBusy.asBool,
     name = "runtime_link_test_start",
     description = "Runtime Link Test Control Start (HW clears when Busy sets)"
   )
-  phyOut.linkTestStart := startAuto.fire
+
+  // Retrain takes the request from the clock before it began, as its encoding
+  // is from that clock. A later one waits for the next Retrain.
+  val requestWaits = f.nonStickyReg(1, 0)
+  requestWaits := linkTestBusy.asBool && !startAuto.fire
+  val takenByRetrain = f.nonStickyReg(1, 0)
+  when(startAuto.fire || phyIn.retrainOver) {
+    takenByRetrain := 0.U
+  }.elsewhen(phyIn.retrainBegins) {
+    takenByRetrain := requestWaits
+  }
+
+  // Tried once the Retrain that took it is over, however it ended, or it would
+  // act on the next Link. A Link that fails without a Retrain, or in its first
+  // training, has tried nothing.
+  when(startAuto.fire) {
+    linkTestBusy := 1.U
+  }.elsewhen(
+    phyIn.linkTestTried || takenByRetrain.asBool && phyIn.retrainOver
+  ) {
+    linkTestBusy := 0.U
+  }
+  phyOut.linkTestBusy := linkTestBusy.asBool
 
   val (m3RepairLo, m3RepairHi) =
     if (n >= 4)
@@ -356,16 +392,13 @@ class LogPhyRegsGlobal(
   val rltStatusFields: Seq[RegField] = Seq(
     f.RO(
       1,
-      phyIn.linkTestBusy.asUInt,
+      linkTestBusy,
       "runtime_link_test_busy",
       "Runtime Link Test Status Busy"
     ),
     f.RsvdZ(31, "rlt_status_rsvd_31_1")
   )
 
-  // ===========================================================================
-  // Register map
-  // ===========================================================================
   def splitRwField(
       loWidth: Int,
       hiWidth: Int,

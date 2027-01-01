@@ -1,18 +1,18 @@
 package edu.berkeley.cs.uciedigital.tilelink
 
 import chisel3._
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
-import edu.berkeley.cs.uciedigital.phy.macros.DccCalImpl
 import chisel3.util._
-import freechips.rocketchip.subsystem.{PBUS, TLBusWrapperLocation}
-import org.chipsalliance.cde.config.{Parameters, Field}
-import org.chipsalliance.diplomacy.lazymodule._
-import freechips.rocketchip.util.AsyncQueueParams
+import edu.berkeley.cs.uciedigital.config.{SidebandParams, UcieSettings}
+import edu.berkeley.cs.uciedigital.phy.macros.DccCalImpl
 import freechips.rocketchip.diplomacy.BufferParams
+import freechips.rocketchip.subsystem.{PBUS, TLBusWrapperLocation}
+import freechips.rocketchip.util.AsyncQueueParams
+import org.chipsalliance.cde.config.{Field, Parameters}
+import org.chipsalliance.diplomacy.lazymodule._
 import testchipip.soc.{
   ChipletLinkParams,
-  ChipletLinkWrapperInstantiationLike,
   ChipletLinkWrapper,
+  ChipletLinkWrapperInstantiationLike,
   OffchipSubsystemParams
 }
 
@@ -34,8 +34,8 @@ case class UcieTLParams(
     // out in full. The 8 ms training timeout stays, as it only fires on a hang.
     sim: Boolean = false,
     // Keep Adapter and Logical PHY sideband timing identical. The defaults
-    // retain production timing.
-    sidebandParams: SidebandParams = SidebandParams(),
+    // retain production timing. The credits come from `settings`.
+    sidebandParams: SidebandParams = UcieSettings().sidebandParams,
     // Simulation only: `printf`s every TL beat entering or leaving the
     // protocol, with a cycle count since reset (see `UcieTLProtocol`), for
     // measuring the link's latency.
@@ -105,7 +105,11 @@ case class UcieTLParams(
     // 500 MHz or slower (`ZqCal.MaxClockMHz`).
     hasZqCal: Boolean = false,
     // Whether the link has a PHY. Used for the FireSim UCIe bridge
-    phy: Boolean = true
+    phy: Boolean = true,
+
+    // Controller's settings. `numLanes` and `includeInterrupts` above
+    // replace its `lanes` and `interrupts`.
+    settings: UcieSettings = UcieSettings.ownPhy
 ) extends ChipletLinkParams
     with ChipletLinkWrapperInstantiationLike {
   def managerBusWhere = managerWhere
@@ -125,13 +129,16 @@ case class UcieTLParams(
 
   // The sideband timing the controller is built with. 20 cycles matches the
   // RESET hold main used for `sim`.
-  def controllerSidebandParams: SidebandParams =
+  def controllerSidebandParams: SidebandParams = {
+    val params = sidebandParams.copy(maxCrd = settings.sideband.sbCredits)
     if (sim)
-      sidebandParams.copy(
+      params.copy(
         resetMinResidencyCycles = 20,
         linkErrorMinResidencyCycles = 20
       )
-    else sidebandParams
+    else params
+  }
+
   // Width of the credit fields carried alongside every framed TL packet.
   def creditBits: Int = log2Up(tlBufferDepth + 1)
   def instantiate(params: OffchipSubsystemParams, id: Int)(implicit

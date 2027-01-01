@@ -1,13 +1,10 @@
-/*
-  The D2D Adapter registers of the D2D/PHY block
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
 import chisel3.util.PriorityEncoder
 import freechips.rocketchip.regmapper.RegField
 
+/** Offsets of the Adapter's registers in their block. */
 object D2DAdapterOffsets {
   val UncorrStatus = 0x10
   val UncorrMask = 0x14
@@ -31,17 +28,24 @@ object D2DAdapterOffsets {
   val FinCxlCapStack1 = 0x90
 }
 
+/** Adapter's registers for errors, their masks and the header logs.
+  *
+  * Errors arrive as pulses and stay until software clears them. The header log
+  * describes the first error, and holds until software clears that one. An
+  * error in the clock of the clear counts as a new one. The fields for the
+  * runtime link test and for CRC errors just store their value, as Raw Format
+  * has neither.
+  */
 class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
   import D2DAdapterOffsets._
 
-  // ===========================================================================
-  // Error status and mask
-  // ===========================================================================
   val uncorrStatus = f.RW1CS(
     6,
     io.uncorrErrSet.asUInt,
     "uncorr_err_status",
-    "Uncorrectable Error Status: Timeout/RxOverflow/Internal/SB-Fatal/SB-NonFatal/InvalidParamExch"
+    "Bit 0 Adapter timeout, 1 receiver overflow, 2 internal error, 3 fatal " +
+      "error message by sideband, 4 non-fatal error message by sideband, 5 " +
+      "invalid parameter exchange"
   )
 
   val uncorrMask =
@@ -56,16 +60,15 @@ class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
     5,
     io.corrErrSet.asUInt,
     "corr_err_status",
-    "Correctable Error Status: CRC/LSM->Retrain/CorrInternal/SB-Corr/ParityErr"
+    "Bit 0 CRC error, 1 Adapter went to Retrain, 2 internal error, 3 " +
+      "correctable error message by sideband, 4 parity error of the runtime " +
+      "link test. Bits 0 and 4 stay 0 in Raw Format"
   )
 
   val corrMask =
     f.RWS(5, 0x1f, "corr_err_mask", "Correctable Error Mask")
   out.corrMask := corrMask.reg
 
-  // ===========================================================================
-  // Header logs
-  // ===========================================================================
   val hl1Lo = f.ROS(32, 0, "header_log1_lo", "Header Log 1")
   val hl1Hi = f.ROS(32, 0, "header_log1_hi", "Header Log 1")
   when(io.headerLog1.valid) {
@@ -93,26 +96,23 @@ class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
   val hl2FirstFatal =
     f.ROS(5, 0, "hl2_first_fatal", "Header Log 2 First Fatal Error Indicator")
 
-  when(io.uncorrErrSet(0) && !uncorrStatus.reg(0)) {
+  when(io.uncorrErrSet(0) && !uncorrStatus.left(0)) {
     hl2TimeoutEnc.reg := io.headerLog2.timeoutEnc
     hl2LsmResponse.reg := io.headerLog2.lsmResponse
     hl2LsmId.reg := io.headerLog2.lsmId
   }
-  when(io.uncorrErrSet(1) && !uncorrStatus.reg(1)) {
+  when(io.uncorrErrSet(1) && !uncorrStatus.left(1)) {
     hl2RxOverflowEnc.reg := io.headerLog2.rxOverflowEnc
   }
   when(io.headerLog2.paramExchSuccess) {
     hl2FlitFormat.reg := io.headerLog2.flitFormat
   }
 
-  val ffValid = withReset(f.stickyReset)(RegInit(false.B))
-  val anySet = io.uncorrErrSet.asUInt.orR
-  when(!ffValid && anySet) {
+  // Armed while the logged error's status bit is clear, so an error during or
+  // right after software's clear is also logged
+  val firstFatalArmed = !uncorrStatus.left(hl2FirstFatal.reg(2, 0))
+  when(firstFatalArmed && io.uncorrErrSet.asUInt.orR) {
     hl2FirstFatal.reg := PriorityEncoder(io.uncorrErrSet)
-    ffValid := true.B
-  }
-  when(ffValid && !uncorrStatus.reg(hl2FirstFatal.reg(2, 0))) {
-    ffValid := false.B
   }
 
   val hl2ParamExchSuccess =
@@ -130,28 +130,47 @@ class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
     4,
     0x4,
     "remote_reg_access_threshold",
-    "Error & Link Testing Control Remote Register Access Threshold"
+    "Error & Link Testing Control Remote Register Access Threshold, " +
+      "timeouts in a row until LinkError"
   )
   out.remoteRegAccessThreshold := remoteRegAccessThreshold.reg
 
-  // RW, but with the runtime link test capability bit at 0 they only store a
+  // Capability bit of the runtime link test reads 0, so these only store a
   // value
-  val runtimeTestTxEn =
-    f.RW(1, 0, "runtime_link_test_tx_en", "Runtime Link Testing Tx Enable")
-  val runtimeTestRxEn =
-    f.RW(1, 0, "runtime_link_test_rx_en", "Runtime Link Testing Rx Enable")
-  val num64bInserts =
-    f.RW(3, 0, "num_64b_inserts", "Number of 64 Byte Inserts")
+  val runtimeTestTxEn = f.RW(
+    1,
+    0,
+    "runtime_link_test_tx_en",
+    "Runtime Link Testing Tx Enable, only stored, not built in Raw Format"
+  )
+  val runtimeTestRxEn = f.RW(
+    1,
+    0,
+    "runtime_link_test_rx_en",
+    "Runtime Link Testing Rx Enable, only stored, not built in Raw Format"
+  )
+  val num64bInserts = f.RW(
+    3,
+    0,
+    "num_64b_inserts",
+    "Number of 64 Byte Inserts, only stored, not built in Raw Format"
+  )
 
   // Raw Format has no CRC to corrupt, so these only store a value
-  val crcInjectionEnable =
-    f.RW(2, 0, "crc_injection_enable", "CRC Injection Enable")
-  val crcInjectionCount =
-    f.RW(2, 0, "crc_injection_count", "CRC Injection Count")
+  val crcInjectionEnable = f.RW(
+    2,
+    0,
+    "crc_injection_enable",
+    "CRC Injection Enable, only stored, not built in Raw Format"
+  )
+  val crcInjectionCount = f.RW(
+    2,
+    0,
+    "crc_injection_count",
+    "CRC Injection Count, only stored, not built in Raw Format"
+  )
 
-  // ===========================================================================
-  // Capability and parity logs
-  // ===========================================================================
+  // Capabilities that the Adapters exchanged
   def capLog64(
       payload: chisel3.util.Valid[UInt],
       name: String,
@@ -245,18 +264,18 @@ class D2DAdapterRegs(f: RegFieldTypes, io: AdapterToRegs, out: RegsToAdapter) {
         runtimeTestRxEn.field,
         num64bInserts.field,
 
-        // Reads 0, because no {ParityFeature.Req} is sent, so no Nak returns
+        // Reads 0, as no request is ever sent
         f.RW1C(
           1,
           false.B,
           "parity_feature_nak_received",
-          "Parity Feature Nak received (never set: Raw Format)"
+          "Always 0, as Raw Format has no parity feature"
         ).field,
         f.RsvdP(3, "elt_rsvd_12_10"),
         crcInjectionEnable.field,
         crcInjectionCount.field,
 
-        // No injection ever starts, so it reads 0
+        // Reads 0, as no injection ever starts
         f.RO(1, 0.U, "crc_injection_busy", "CRC Injection Busy"),
         f.RsvdP(14, "elt_rsvd_31_18")
       )

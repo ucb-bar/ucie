@@ -1,20 +1,18 @@
-/*
-  Elaboration entry points for the sideband modules
- */
-
 package edu.berkeley.cs.uciedigital.elaboration
 
 import circt.stage.ChiselStage
+import edu.berkeley.cs.uciedigital.config.UcieSettings
 import edu.berkeley.cs.uciedigital.sideband._
 
 object MainD2DSidebandChannel extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
     new D2DSidebandChannel(
-      sbMsgWidth = 128,
-      rdiNcWidth = 32,
-      fdiNcWidth = 32,
-      numCredits = 32,
-      queueDepths = SidebandPriorityQueueDepths()
+      sbMsgWidth = s.sidebandParams.sbNodeMsgWidth,
+      rdiNcWidth = s.interfaces.ncWidth,
+      fdiNcWidth = s.interfaces.ncWidth,
+      numCredits = s.sideband.sbCredits,
+      queueDepths = s.queueDepths
     ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.stripped
@@ -22,14 +20,15 @@ object MainD2DSidebandChannel extends App {
 }
 
 object MainLogPhySidebandChannel extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
     new LogPhySidebandChannel(
-      sbMsgWidth = 128,
-      sbLinkWidth = 1,
-      rdiNcWidth = 32,
-      numCredits = 32,
-      desTimeoutCycles = 512,
-      queueDepths = SidebandPriorityQueueDepths()
+      sbMsgWidth = s.sidebandParams.sbNodeMsgWidth,
+      sbLinkWidth = s.sidebandParams.sbLinkWidth,
+      rdiNcWidth = s.interfaces.ncWidth,
+      numCredits = s.sideband.sbCredits,
+      remoteResetCycles = s.sidebandParams.remoteResetCycles,
+      queueDepths = s.queueDepths
     ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.stripped
@@ -37,12 +36,13 @@ object MainLogPhySidebandChannel extends App {
 }
 
 object MainProtocolSidebandChannel extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
     new ProtocolSidebandChannel(
-      sbMsgWidth = 128,
-      fdiNcWidth = 32,
-      numCredits = 32,
-      queueDepths = SidebandPriorityQueueDepths()
+      sbMsgWidth = s.sidebandParams.sbNodeMsgWidth,
+      fdiNcWidth = s.interfaces.ncWidth,
+      numCredits = s.sideband.sbCredits,
+      queueDepths = s.queueDepths
     ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.stripped
@@ -50,46 +50,74 @@ object MainProtocolSidebandChannel extends App {
 }
 
 object MainSBInterfaceNode extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
-    new SidebandInterfaceNode(128, 32, 32, SidebandPriorityQueueDepths()),
+    new SidebandInterfaceNode(
+      s.sidebandParams.sbNodeMsgWidth,
+      s.interfaces.ncWidth,
+      s.sideband.sbCredits,
+      s.queueDepths
+    ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.stripped
   )
 }
 
 object MainSBIntfSer extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
-    new SidebandInterfaceSerializer(128, 32),
+    new SidebandInterfaceSerializer(
+      s.sidebandParams.sbNodeMsgWidth,
+      s.interfaces.ncWidth
+    ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.withSourceLocations
   )
 }
 
 object MainSBIntfDes extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
-    new SidebandInterfaceDeserializer(128, 32),
+    new SidebandInterfaceDeserializer(
+      s.sidebandParams.sbNodeMsgWidth,
+      s.interfaces.ncWidth
+    ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.withSourceLocations
   )
 }
 
 object MainSBLinkNode extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
-    new SidebandLinkNode(128, 1, 512, SidebandPriorityQueueDepths()),
+    new SidebandLinkNode(
+      s.sidebandParams.sbNodeMsgWidth,
+      s.sidebandParams.sbLinkWidth,
+      s.sidebandParams.remoteResetCycles,
+      s.queueDepths
+    ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.stripped
   )
 }
 
 object MainSBSerdes extends App {
+  val s = UcieSettings()
   ChiselStage.emitSystemVerilogFile(
-    new SidebandLinkSerializer(1, 128),
+    new SidebandLinkSerializer(
+      s.sidebandParams.sbLinkWidth,
+      s.sidebandParams.sbNodeMsgWidth
+    ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.withSourceLocations
   )
 
   ChiselStage.emitSystemVerilogFile(
-    new SidebandLinkDeserializer(1, 128, 512),
+    new SidebandLinkDeserializer(
+      s.sidebandParams.sbLinkWidth,
+      s.sidebandParams.sbNodeMsgWidth,
+      512
+    ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.withSourceLocations
   )
@@ -97,7 +125,10 @@ object MainSBSerdes extends App {
 
 object MainSBPriorityQueue extends App {
   ChiselStage.emitSystemVerilogFile(
-    new SidebandPriorityQueue(128, SidebandPriorityQueueDepths()),
+    new SidebandPriorityQueue(
+      UcieSettings().sidebandParams.sbNodeMsgWidth,
+      UcieSettings().queueDepths
+    ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.withSourceLocations
   )
@@ -109,7 +140,7 @@ object MainSBSwitch extends App {
       layerId = 2,
       upperIds = Seq(0, 1),
       lowerIds = Seq(),
-      sbMsgWidth = 128
+      sbMsgWidth = UcieSettings().sidebandParams.sbNodeMsgWidth
     ),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.withSourceLocations
@@ -118,7 +149,7 @@ object MainSBSwitch extends App {
 
 object MainSidebandMessageExchanger extends App {
   ChiselStage.emitSystemVerilogFile(
-    new SidebandMessageExchanger(new SidebandParams()),
+    new SidebandMessageExchanger(UcieSettings().sidebandParams),
     args = Array("-td", "./generatedVerilog/sideband"),
     firtoolOpts = Settings.withSourceLocations
   )

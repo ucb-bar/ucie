@@ -1,62 +1,76 @@
-/*
-  Stage 3 link initialization. Part 1 is local, part 2 is the {AdvCap.Adapter}
-  exchange and part 3 is the FDI bring up. The Active Entry handshake is in
-  AdapterLSMRequester and AdapterLSMResponder, because every entry to Active
-  needs it.
- */
-
 package edu.berkeley.cs.uciedigital.d2dadapter
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.common.PhyTimers
+import edu.berkeley.cs.uciedigital.config.{SidebandParams, UcieTiming}
 import edu.berkeley.cs.uciedigital.sideband._
 
+/** Exchanges {AdvCap.Adapter} with the remote once RDI is Active, then raises
+  * pl_inband_pres on FDI.
+  *
+  *   - Both sides need Stack 0, Streaming and a common format, and the remote
+  *     no Retimer. Otherwise `invalidParamExchange` pulses.
+  *   - Timeout counts only while RDI is Active. A Stall from the remote
+  *     restarts it.
+  *   - pl_inband_pres rises only once lp_clk_ack is high.
+  *
+  * AdapterLSM runs the Active Entry handshake, as each Retrain repeats it.
+  */
 class AdapterInitSM(val sbParams: SidebandParams) extends Module {
-  require(sbParams.paramExchTimeoutCycles > 1)
   val io = IO(new Bundle {
+    val timeoutCycles = Input(UInt(UcieTiming.timerWidth.W))
     val rdiPlInbandPres = Input(Bool())
     val rdiActive = Input(Bool())
+
+    // lp_clk_ack is high
+    val fdiClocksOn = Input(Bool())
+
     val transitionToActive = Input(Bool())
 
     val peerReqActive = Input(Bool())
-    val sentRspActive = Input(Bool())
-    val rcvdRspActive = Input(Bool())
+    val fdiActive = Input(Bool())
 
     val rx = new AdapterSbRxIO(sbParams)
     val tx = new AdapterSbTxIO(sbParams)
     val txAllowed = Input(Bool())
     val advCapPayload = Input(UInt(64.W))
+    // Starts a new exchange for the next Link
     val restart = Input(Bool())
+    // LSM is down, so nothing is sent
     val hold = Input(Bool())
+
+    // LinkReset or Disabled is next, so the exchange no longer matters
+    val goesDown = Input(Bool())
+
+    // RDI is down, which voids the remote's message
+    val remoteDown = Input(Bool())
+
     val resumeFdiBringup = Input(Bool())
 
     val state = Output(LinkInitState())
     val fdiPlInbandPres = Output(Bool())
     val rxActiveReqEnable = Output(Bool())
+    val rdiUp = Input(Bool())
     val wantRdiActive = Output(Bool())
-    val initDone = Output(Bool())
     val paramExchSuccess = Output(Bool())
     val paramExchTimeout = Output(Bool())
     val invalidParamExchange = Output(Bool())
     val advCapSent = Output(Valid(UInt(64.W)))
   })
 
-  // ===========================================================================
-  // State and outputs
-  // ===========================================================================
   val stateReg = RegInit(LinkInitState.INIT_START)
 
-  // These flags stay set after the move to Active, as the parameter exchange
-  // success bit reports while the link is up. Only restart clears them.
+  // Sent means that the message has left on RDI, as a queued one can still be
+  // lost
+  val advCapQueued = RegInit(false.B)
   val advCapSentFlag = RegInit(false.B)
   val advCapRcvdFlag = RegInit(false.B)
 
   io.state := stateReg
-  io.initDone := stateReg === LinkInitState.INIT_DONE
 
-  // The Adapter passes the Protocol Layer's Active trigger to RDI even while
-  // pl_inband_pres is low. Waiting for presence is only for an Adapter that
-  // gates its clocks, and this one does not.
+  // FDI may request Active before pl_inband_pres, as this Adapter doesn't gate
+  // its clocks
   val leaveInitStart = io.rdiPlInbandPres || io.transitionToActive
 
   io.wantRdiActive := stateReg =/= LinkInitState.INIT_START
@@ -68,82 +82,88 @@ class AdapterInitSM(val sbParams: SidebandParams) extends Module {
     stateReg === LinkInitState.INIT_DONE
   )
 
-  // ===========================================================================
-  // Parameter exchange
-  // ===========================================================================
-  val sendAdvCap = stateReg === LinkInitState.PARAM_EXCH && !advCapSentFlag
+  val queuedAdvCap = new QueuedLinkMessage(io.tx, SBM.ADVCAP_ADAPTER)
+  io.tx.drop := queuedAdvCap.drop
+  val sendAdvCap = stateReg === LinkInitState.PARAM_EXCH && !advCapQueued &&
+    !queuedAdvCap.waiting
   io.tx.valid := sendAdvCap && io.txAllowed
   io.tx.bits := AdapterLinkMsg.create(SBM.ADVCAP_ADAPTER, io.advCapPayload)
   val advCapAccepted = io.tx.valid && io.tx.rdy
 
+  // Software may change the payload after this
+  val advCapSentPayload = Reg(UInt(64.W))
   when(advCapAccepted) {
+    advCapQueued := true.B
+    advCapSentPayload := io.advCapPayload
+  }
+  val advCapLeft =
+    advCapQueued && !advCapSentFlag && queuedAdvCap.left && io.rdiUp
+  when(advCapLeft) {
     advCapSentFlag := true.B
   }
 
-  // The log holds the bits this Adapter sent, not the ones it received. It is
-  // RW1C, so this is valid for one cycle and a software clear stays clear.
-  io.advCapSent.valid := advCapAccepted
-  io.advCapSent.bits := io.advCapPayload
+  // Logs what was sent, even if the Link goes down right after. A pulse, so
+  // that the RW1C bit stays clear after software clears it.
+  io.advCapSent.valid := queuedAdvCap.left
+  io.advCapSent.bits := advCapSentPayload
 
-  // Accept the message in every state. Streaming sets no DP and UP order, so
-  // the remote can send first, and it does not send again.
+  // Remote sends only once and may be first, as Streaming defines no order.
+  // Its message is kept until the Link ends, and a second one changes nothing.
   val advCapRcvdPayload = Reg(UInt(64.W))
-  when(
-    io.rx.valid && AdapterLinkMsg.isRegular(io.rx.bits, SBM.ADVCAP_ADAPTER)
+  when(io.remoteDown) {
+    advCapRcvdFlag := false.B
+  }.elsewhen(
+    io.rx.valid && !advCapRcvdFlag &&
+      AdapterLinkMsg.isRegular(io.rx.bits, SBM.ADVCAP_ADAPTER)
   ) {
     advCapRcvdFlag := true.B
     advCapRcvdPayload := io.rx.bits(127, 64)
   }
 
-  // Resolve the two advertisements. Raw Format is bit 0, Streaming bit 4 and
-  // Stack0_Enable bit 7. Streaming needs Raw Format, and this Adapter has only
-  // Stack 0.
+  // Raw Format is bit 0, Streaming bit 4 and Stack0_Enable bit 7. Streaming
+  // needs Raw Format, and this Adapter only has Stack 0. A remote with a
+  // Retimer (bit 11) is refused, as this Adapter doesn't count the credits of
+  // its receive buffer.
   def streamingRawStack0(p: UInt): Bool = p(0) && p(4) && p(7)
-  val bothResolve = streamingRawStack0(io.advCapPayload) &&
-    streamingRawStack0(advCapRcvdPayload)
+  val bothResolve = streamingRawStack0(advCapSentPayload) &&
+    streamingRawStack0(advCapRcvdPayload) && !advCapRcvdPayload(11)
   val resolvedReg = RegInit(false.B)
   val invalidReg = RegInit(false.B)
-  val resolveNow =
-    advCapSentFlag && advCapRcvdFlag && !resolvedReg && !invalidReg
+  val resolveNow = advCapSentFlag && advCapRcvdFlag && io.rdiActive &&
+    !resolvedReg && !invalidReg
   when(resolveNow) {
     resolvedReg := bothResolve
     invalidReg := !bothResolve
   }
 
-  // This output is an event, so the RW1C bit it sets stays clear after software
-  // clears it
+  // Pulse, for the same reason as `advCapSent`
   io.invalidParamExchange := resolveNow && !bothResolve
 
-  // The success bit says "after successful Parameter exchange", and an exchange
-  // that resolves to no common protocol is not successful
+  // Without a common format the exchange isn't successful
   io.paramExchSuccess := resolvedReg
 
-  // ===========================================================================
-  // Timeout
-  // ===========================================================================
-  // Part 1 and part 2 share one 8 ms timer. It counts only while RDI is in
-  // Active, and an {AdvCap.*.Stall} from the remote resets it.
-  val timerWidth =
-    math.max(1, log2Ceil(sbParams.paramExchTimeoutCycles))
-  val paramTimer = RegInit(0.U(timerWidth.W))
-  val paramExchDone = advCapSentFlag && advCapRcvdFlag
-  val paramTimerRunning = io.rdiActive && !paramExchDone
-  val paramTimedOut = paramTimer === (sbParams.paramExchTimeoutCycles - 1).U
-  val advCapStall =
-    io.rx.valid && AdapterLinkMsg.isStall(io.rx.bits, SBM.ADVCAP_ADAPTER)
-  when(!paramTimerRunning || advCapStall || io.restart || io.hold) {
-    paramTimer := 0.U
-  }.elsewhen(!paramTimedOut) {
-    paramTimer := paramTimer + 1.U
-  }
+  // One 8 ms timer for both directions. A Retrain pauses but doesn't restart
+  // it, or Retrains could prevent the timeout. A Stall of any capability
+  // message restarts it, even in the cycle in which it expires.
+  val paramExchDone =
+    advCapSentFlag && advCapRcvdFlag || resolvedReg || invalidReg
+  val capStall = io.rx.valid && Seq(
+    SBM.ADVCAP_ADAPTER,
+    SBM.FINCAP_ADAPTER,
+    SBM.ADVCAP_CXL,
+    SBM.FINCAP_CXL,
+    SBM.MULTIPROT_ADVCAP_ADAPTER,
+    SBM.MULTIPROT_FINCAP_ADAPTER
+  ).map(AdapterLinkMsg.isStall(io.rx.bits, _)).reduce(_ || _)
+  val paramTimerRestarts =
+    paramExchDone || capStall || io.restart || io.goesDown
+  val paramWaiting = io.rdiActive && !paramTimerRestarts
+  val paramTimer = PhyTimers.cyclesCounted(paramWaiting, paramTimerRestarts)
 
-  // Expiry is an uncorrectable internal error, and the Adapter must take RDI to
-  // LinkError
-  io.paramExchTimeout := paramTimerRunning && paramTimedOut
+  // Uncorrectable internal error, which leads to LinkError
+  io.paramExchTimeout := paramWaiting &&
+    PhyTimers.expired(paramTimer, io.timeoutCycles)
 
-  // ===========================================================================
-  // State machine
-  // ===========================================================================
   switch(stateReg) {
     is(LinkInitState.INIT_START) {
       when(leaveInitStart) {
@@ -156,35 +176,32 @@ class AdapterInitSM(val sbParams: SidebandParams) extends Module {
       }
     }
     is(LinkInitState.PARAM_EXCH) {
-      // Part 3 starts only "once Parameter Exchanges have successfully
-      // completed", so a pair that does not resolve must not advance
-      when(advCapSentFlag && advCapRcvdFlag && resolvedReg) {
+      // Needs a successful exchange, and RDI may have left Active meanwhile.
+      // With its clocks off, the Protocol Layer could miss pl_inband_pres.
+      when(resolvedReg && io.rdiActive && io.fdiClocksOn) {
         stateReg := LinkInitState.FDI_BRINGUP
       }
     }
     is(LinkInitState.FDI_BRINGUP) {
-      // The state moves to Active after the Adapter sends and receives
-      // Rsp.Active
-      when(io.sentRspActive && io.rcvdRspActive) {
+      // If RDI leaves Active first, the handshake runs again
+      when(io.fdiActive) {
         stateReg := LinkInitState.INIT_DONE
       }
     }
   }
 
-  // The L2 exit through Reset goes back to part 3 and keeps the exchange.
+  // Exit from L2 keeps the finished exchange
   when(io.resumeFdiBringup) {
     stateReg := LinkInitState.FDI_BRINGUP
   }
 
-  // While held, the LSM is down and this side sends nothing. The Adapter still
-  // takes a remote advertisement, because there is no set order.
   when(io.hold) {
     stateReg := LinkInitState.INIT_START
   }
   when(io.restart) {
     stateReg := LinkInitState.INIT_START
+    advCapQueued := false.B
     advCapSentFlag := false.B
-    advCapRcvdFlag := false.B
     resolvedReg := false.B
     invalidReg := false.B
   }

@@ -1,24 +1,34 @@
-/*
-  Sends the mainband training patterns, continuous or in bursts
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.AfeParams
 
-// A named Bundle, so a clock crossing can carry it as a payload
+/** Length of a pattern, as in a start req. Continuous mode sends Burst Count
+  * UI, and Burst mode repeats this with Idle Count UI in between.
+  */
+class PatternModeSetup extends Bundle {
+  val burstMode = Bool()
+  val burstCount = UInt(16.W)
+  val idleCount = UInt(16.W)
+  val iterationCount = UInt(16.W)
+}
+
+/** For patterns without a start req, whose length the training state defines.
+  */
+object PatternModeSetup {
+  def fixed: PatternModeSetup = 0.U.asTypeOf(new PatternModeSetup)
+}
+
+/** Pattern to send and its length. A named bundle, so that a clock crossing can
+  * transfer it.
+  */
 class PatternWriterReq extends Bundle {
   val patternType = PatternSelect()
+  val mode = new PatternModeSetup
 }
 
-class PatternBurstIO extends Bundle {
-  val enable = Input(Bool())
-  val burstCount = Input(UInt(16.W))
-  val idleCount = Input(UInt(16.W))
-  val iterationCount = Input(UInt(16.W))
-}
-
+/** One request, and a pulse of `complete` once its pattern has been sent. */
 class PatternWriterIO extends Bundle {
   val req = Flipped(Decoupled(new PatternWriterReq))
   val resp = new Bundle {
@@ -26,6 +36,20 @@ class PatternWriterIO extends Bundle {
   }
 }
 
+/** Sends the mainband training patterns, continuous or in bursts, on the
+  * transmit word clock.
+  *
+  *   - One pattern runs at a time, and a request is taken only while none runs.
+  *     A burst setting that can't be sent exactly is refused.
+  *   - Pattern is sent completely under any back pressure, and `complete`
+  *     arrives with its last word.
+  *   - `stop` ends it with the next edge, and a request in the same cycle is
+  *     lost.
+  *   - Continuous length that isn't a whole number of Valid frames or Lane IDs
+  *     is rounded up. One that is shorter than a single one is replaced by the
+  *     length of the training state.
+  *   - `quarterRate` has to hold while a word waits, or that word changes.
+  */
 class PatternWriter(afeParams: AfeParams) extends Module {
   val io = IO(new Bundle {
     val interfaceIo = new PatternWriterIO
@@ -34,19 +58,32 @@ class PatternWriter(afeParams: AfeParams) extends Module {
     )
     val quarterRate = Input(Bool())
     val patternDrivesValid = Output(Bool())
-    val burst = new PatternBurstIO
+
+    // Groups of 8 UI in this word for which a burst needs the clock
+    val burstGroups =
+      Output(UInt((afeParams.mbSerializerRatio / ValidFraming.GroupUI).W))
+
+    // Ends the run with the next edge. `complete` then follows only if the last
+    // word is taken on that edge.
+    val stop = Input(Bool())
     val txLfsrCtrl = new Bundle {
       val pattern =
         Input(Vec(afeParams.mbLanes, UInt(afeParams.mbSerializerRatio.W)))
       val increment = Output(Bool())
+
+      // Groups of 8 UI in this word that are sent
+      val groups = Output(
+        UInt(
+          log2Ceil(
+            afeParams.mbSerializerRatio / ValidFraming.GroupUI + 1
+          ).W
+        )
+      )
       val resetLfsr = Output(Bool())
       val valid = Output(Bool())
     }
   })
 
-  // ===========================================================================
-  // Parameters and helpers
-  // ===========================================================================
   val serRatio = afeParams.mbSerializerRatio
   require(
     serRatio > 0,
@@ -57,17 +94,17 @@ class PatternWriter(afeParams: AfeParams) extends Module {
     "PatternWriter supports spec-defined 8 or 16 mainband lanes"
   )
 
-  // Burst mode divides the UI counts by the serializer ratio with a shift
+  // Counts in UI are divided by the serializer ratio with a shift
   require(
     isPow2(serRatio),
     s"PatternWriter requires a power-of-two serializer ratio, got $serRatio"
   )
   val serRatioLog = log2Ceil(serRatio)
 
-  val numIter = 128 // Iterations sent for the finite training patterns
+  val numIter = 128 // Iterations of the clock repair pattern
 
   def exactNumCycles(patternName: String, numBits: Int): Int = {
-    // The patterns go out with no padding
+    // Patterns are sent without padding
     require(
       numBits % serRatio == 0,
       s"PatternWriter $patternName pattern length $numBits must be divisible by serializer ratio $serRatio"
@@ -75,7 +112,7 @@ class PatternWriter(afeParams: AfeParams) extends Module {
     numBits / serRatio
   }
 
-  // Words before the pattern of one field starts at a word boundary again
+  // Words until the pattern starts at a word boundary again
   def patternNumPhases(patternWidth: Int): Int =
     patternWidth / BigInt(patternWidth).gcd(BigInt(serRatio)).toInt
 
@@ -90,7 +127,7 @@ class PatternWriter(afeParams: AfeParams) extends Module {
     if (words.length == 1) {
       words.head
     } else {
-      // An index modulo this length stays aligned at any ratio
+      // Index modulo this length stays aligned for every ratio
       MuxLookup(phase, words.head)(
         Seq.tabulate(maxPatternPhases) { idx =>
           idx.U(patternPhaseWidth.W) -> words(idx % words.length)
@@ -117,7 +154,6 @@ class PatternWriter(afeParams: AfeParams) extends Module {
   val valTrainWidth = PatternDefs.valTrainWidth
   val valTrainPatternWords =
     PatternDefs.repeatedPatternWords(valTrainPattern, valTrainWidth, serRatio)
-  val valTrainNumCycles = exactNumCycles("VALTRAIN", numIter * valTrainWidth)
 
   val perLanePatternWidth = PatternDefs.perLaneIdWidth
   val perLaneIdPatternWords = Seq.tabulate(afeParams.mbLanes) { lane =>
@@ -127,11 +163,6 @@ class PatternWriter(afeParams: AfeParams) extends Module {
       serRatio
     )
   }
-  val perLaneNumCycles =
-    exactNumCycles("PERLANEID", numIter * perLanePatternWidth)
-
-  val lfsrNumBits = 4096
-  val lfsrNumCycles = exactNumCycles("LFSR", lfsrNumBits)
 
   val fwClkPatternWidth = ForwardedClock.TileUI
   val fwClkPHalfWords =
@@ -159,7 +190,8 @@ class PatternWriter(afeParams: AfeParams) extends Module {
       serRatio
     )
 
-  // A shared phase counter wraps at the LCM of the fields' phase counts
+  // All fields share one phase counter, so it wraps at the least common
+  // multiple of their lengths
   val clkRepairPhases = patternNumPhases(clkPatternWidth)
   val fwClkAndValidPhases =
     lcm(patternNumPhases(valTrainWidth), patternNumPhases(fwClkPatternWidth))
@@ -177,31 +209,41 @@ class PatternWriter(afeParams: AfeParams) extends Module {
   val patternPhaseWidth = log2Ceil(math.max(2, maxPatternPhases))
   val patternPhase = RegInit(0.U(patternPhaseWidth.W))
 
-  val largestCycleCount = Seq(
-    clkRepairPatternNumCycles,
-    valTrainNumCycles,
-    perLaneNumCycles,
-    lfsrNumCycles
-  ).max
-
-  // Fits the longest fixed pattern and the longest 16-bit Burst Count in words
+  // In words, for the clock repair pattern and the longest Burst Count of 16
+  // bits
   val cycleCountWidth =
-    math.max(log2Ceil(math.max(2, largestCycleCount)), 16 - serRatioLog)
+    math.max(log2Ceil(clkRepairPatternNumCycles), 16 - serRatioLog)
   val cycleCount = RegInit(0.U(cycleCountWidth.W))
 
-  // ===========================================================================
-  // State
-  // ===========================================================================
   val inProgress = RegInit(false.B)
   val patternTypeReg = RegInit(PatternSelect.CLKREPAIR)
 
-  // Latched at the request, so the burst-end compare reads a register
+  // Stored with the request, so the comparison for the end of a burst uses a
+  // register
   val burstLimit = RegInit(0.U(cycleCountWidth.W))
-  val idleLimit = RegInit(0.U(cycleCountWidth.W))
-  val hasIdleSpan = RegInit(false.B)
   val itersLeft = RegInit(0.U(16.W))
+
+  // UI in the last word of a burst, or 0 for a whole word
+  val uiInLastWord = RegInit(0.U(serRatioLog.W))
+
+  // Burst can start within a word. Its words are then sent `burstShift` UI
+  // later, and the rest is carried into the next one. `idleCount` is without
+  // the idle that a short last word contains.
+  val idleCount = RegInit(0.U(16.W))
+
+  // Clock may stop only for a multiple of 8 UI and until the start of the
+  // next burst. For any other Idle Count it runs throughout the idle.
+  val clockRunsOn = RegInit(false.B)
+  val burstShift = RegInit(0.U(serRatioLog.W))
   val inIdleSpan = RegInit(false.B)
-  val idleCounter = RegInit(0.U(cycleCountWidth.W))
+  val idleWordsLeft = RegInit(0.U((idleCount.getWidth + 1 - serRatioLog).W))
+  val carriedData =
+    RegInit(VecInit(Seq.fill(afeParams.mbLanes)(0.U(serRatio.W))))
+  val carriedValid = RegInit(0.U(serRatio.W))
+  val carriedUi = RegInit(0.U(serRatioLog.W))
+
+  // Only the carried end of the last burst is left to send
+  val sendingTail = RegInit(false.B)
 
   val patternPhaseLimit =
     MuxLookup(patternTypeReg, (clkRepairPhases - 1).U(patternPhaseWidth.W))(
@@ -216,50 +258,82 @@ class PatternWriter(afeParams: AfeParams) extends Module {
   // ===========================================================================
   // Requests and bursts
   // ===========================================================================
+  // The start req has no code for the clock repair pattern, so that pattern has
+  // no mode
   val reqPatternType = io.interfaceIo.req.bits.patternType
+  val reqMode = io.interfaceIo.req.bits.mode
+  val modeApplies = reqPatternType =/= PatternSelect.CLKREPAIR
+  val burstSelected = reqMode.burstMode && modeApplies
 
-  // The start req cannot name the clock repair pattern, so it has no burst mode
-  val burstSelected =
-    io.burst.enable && (reqPatternType =/= PatternSelect.CLKREPAIR)
-
-  val reqBurstWords = io.burst.burstCount >> serRatioLog
-  val reqIdleWords = io.burst.idleCount >> serRatioLog
-  val reqPatternCycles = MuxLookup(
-    reqPatternType,
-    clkRepairPatternNumCycles.U(cycleCountWidth.W)
-  )(
-    Seq(
-      PatternSelect.CLKREPAIR -> clkRepairPatternNumCycles.U,
-      PatternSelect.VALTRAIN -> valTrainNumCycles.U,
-      PatternSelect.PERLANEID -> perLaneNumCycles.U,
-      PatternSelect.LFSR -> lfsrNumCycles.U
-    )
+  val reqUi = Mux(
+    burstSelected,
+    reqMode.burstCount,
+    LinkOperationParameters.sentUi(reqPatternType, reqMode.burstCount)
   )
+  val reqRestOfWord =
+    LinkOperationParameters.restOfWord(reqMode.burstCount, serRatio)
 
-  // Bursts are whole iterations. Whole words cover VALTRAIN, so only Per Lane
-  // ID needs its own check.
-  val burstCountWholeWords = io.burst.burstCount(serRatioLog - 1, 0) === 0.U
-  val idleCountWholeWords = io.burst.idleCount(serRatioLog - 1, 0) === 0.U
-  val burstCountWholePatterns =
-    (reqPatternType =/= PatternSelect.PERLANEID) ||
-      (io.burst.burstCount(3, 0) === 0.U)
+  val burstCountValid =
+    LinkOperationParameters.wholeBurst(reqPatternType, reqMode.burstCount)
 
-  val burstConfigValid =
-    (io.burst.burstCount =/= 0.U) && (io.burst.iterationCount =/= 0.U) &&
-      burstCountWholeWords && idleCountWholeWords && burstCountWholePatterns
+  // Pattern delivers one word in each clock, so the next burst can't start
+  // within a short last word
+  val idleFillsWord = reqMode.idleCount >= reqRestOfWord ||
+    reqMode.iterationCount === 1.U
 
-  // Refuse the burst, because a padded one matches no reference.
-  // The substate then stalls until its timeout sets Error Log 1 bit 8.
+  val burstConfigValid = burstCountValid && idleFillsWord &&
+    (reqMode.iterationCount =/= 0.U)
+
+  // Burst that can't be sent exactly is refused, as one with padding would
+  // match no reference. The test then waits for the timeout of its state.
   val burstConfigRefused = burstSelected && !burstConfigValid
 
   io.interfaceIo.req.ready := !inProgress && !burstConfigRefused
 
+  val inBurst = !inIdleSpan && !sendingTail
   val atBurstEnd = cycleCount === burstLimit
   val lastIteration = itersLeft <= 1.U
   val finalPatternWord = atBurstEnd && lastIteration
 
-  // An idle span holds the phase, as the remote's reader does
-  when(io.mbTxLaneIo.fire && !inIdleSpan) {
+  val endsShort = atBurstEnd && uiInLastWord =/= 0.U
+  val groupUi = ValidFraming.GroupUI
+  val groupsPerWord = serRatio / groupUi
+  val groupsSent = Mux(
+    endsShort,
+    uiInLastWord >> log2Ceil(groupUi),
+    groupsPerWord.U
+  )
+  val sent = VecInit(Seq.tabulate(serRatio) { i =>
+    !endsShort || i.U < uiInLastWord
+  }).asUInt
+
+  // Shift moves part of the last word of a burst into an additional word
+  val tailLeft = Mux(
+    uiInLastWord === 0.U,
+    burstShift =/= 0.U,
+    (burstShift +& uiInLastWord) > serRatio.U
+  )
+
+  val uiEnd = burstShift +& Mux(endsShort, uiInLastWord, serRatio.U)
+  val burstFollows = inIdleSpan || inBurst && !lastIteration
+  io.burstGroups := VecInit(Seq.tabulate(groupsPerWord) { group =>
+    val start = group * groupUi
+    val started = burstShift < (start + groupUi).U || clockRunsOn
+    start.U < carriedUi || inBurst && started && start.U < uiEnd ||
+    clockRunsOn && burstFollows
+  }).asUInt
+  when(io.interfaceIo.req.fire) {
+    carriedUi := 0.U
+  }.elsewhen(io.mbTxLaneIo.fire) {
+    carriedUi := Mux(inBurst && uiEnd > serRatio.U, uiEnd - serRatio.U, 0.U)
+  }
+
+  // UI from the start of the next word to the next burst
+  val nextBurstStart = burstShift +& idleCount
+  val nextIdleWords = nextBurstStart >> serRatioLog
+
+  // Phase holds during the idle, as in the remote's reader
+  when(io.mbTxLaneIo.fire && inBurst) {
     when(patternPhase === patternPhaseLimit) {
       patternPhase := 0.U
     }.otherwise {
@@ -267,44 +341,51 @@ class PatternWriter(afeParams: AfeParams) extends Module {
     }
   }
 
-  // These connects come last, so their resets win over the phase advance above
+  // These connections come last, so they have priority over the phase above
   when(io.interfaceIo.req.fire) {
     inProgress := true.B
     patternTypeReg := reqPatternType
-    burstLimit := Mux(burstSelected, reqBurstWords, reqPatternCycles) - 1.U
-    val idleWords = Mux(burstSelected, reqIdleWords, 0.U)
-    hasIdleSpan := idleWords =/= 0.U
-    idleLimit := Mux(idleWords =/= 0.U, idleWords - 1.U, 0.U)
-    itersLeft := Mux(burstSelected, io.burst.iterationCount, 1.U)
+    burstLimit := Mux(
+      modeApplies,
+      (reqUi - 1.U) >> serRatioLog,
+      (clkRepairPatternNumCycles - 1).U
+    )
+    uiInLastWord := Mux(modeApplies, reqUi(serRatioLog - 1, 0), 0.U)
+    itersLeft := Mux(burstSelected, reqMode.iterationCount, 1.U)
+    idleCount := Mux(burstSelected, reqMode.idleCount - reqRestOfWord, 0.U)
+    clockRunsOn := burstSelected &&
+      reqMode.idleCount(log2Ceil(ValidFraming.GroupUI) - 1, 0) =/= 0.U
     cycleCount := 0.U
     patternPhase := 0.U
-    idleCounter := 0.U
+    burstShift := 0.U
     inIdleSpan := false.B
+    sendingTail := false.B
   }.elsewhen(io.mbTxLaneIo.fire) {
-    when(inIdleSpan) {
-      when(idleCounter === idleLimit) {
-        inIdleSpan := false.B
-        idleCounter := 0.U
-        cycleCount := 0.U
-      }.otherwise {
-        idleCounter := idleCounter + 1.U
-      }
+    when(sendingTail) {
+      inProgress := false.B
+      sendingTail := false.B
+    }.elsewhen(inIdleSpan) {
+      idleWordsLeft := idleWordsLeft - 1.U
+      inIdleSpan := idleWordsLeft =/= 1.U
     }.elsewhen(atBurstEnd) {
+      cycleCount := 0.U
       when(lastIteration) {
-        inProgress := false.B
-        cycleCount := 0.U
-        patternPhase := 0.U
+        sendingTail := tailLeft
+        inProgress := tailLeft
       }.otherwise {
         itersLeft := itersLeft - 1.U
-        inIdleSpan := hasIdleSpan
-        idleCounter := 0.U
-        when(!hasIdleSpan) {
-          cycleCount := 0.U
-        }
+        burstShift := nextBurstStart(serRatioLog - 1, 0)
+        idleWordsLeft := nextIdleWords
+        inIdleSpan := nextIdleWords =/= 0.U
       }
     }.otherwise {
       cycleCount := cycleCount + 1.U
     }
+  }
+
+  // Next request sets every counter again
+  when(io.stop) {
+    inProgress := false.B
   }
 
   // ===========================================================================
@@ -323,21 +404,28 @@ class PatternWriter(afeParams: AfeParams) extends Module {
     selectPatternWord(fwClkNHalfWords, patternPhase)
   )
 
+  // Pattern before it is shifted to its position
+  val patternData =
+    WireDefault(VecInit(Seq.fill(afeParams.mbLanes)(0.U(serRatio.W))))
+  val patternValid = WireDefault(0.U(serRatio.W))
+
   io.mbTxLaneIo.bits := 0.U.asTypeOf(chiselTypeOf(io.mbTxLaneIo.bits))
   io.mbTxLaneIo.valid := inProgress
   io.patternDrivesValid := patternTypeReg =/= PatternSelect.CLKREPAIR
 
-  io.interfaceIo.resp.complete :=
-    io.mbTxLaneIo.fire && !inIdleSpan && finalPatternWord
+  io.interfaceIo.resp.complete := io.mbTxLaneIo.fire &&
+    (sendingTail || inBurst && finalPatternWord && !tailLeft)
 
   io.txLfsrCtrl.valid := inProgress && (patternTypeReg === PatternSelect.LFSR)
   io.txLfsrCtrl.resetLfsr :=
-    io.interfaceIo.req.fire && (io.interfaceIo.req.bits.patternType === PatternSelect.LFSR)
+    io.interfaceIo.req.fire && reqPatternType === PatternSelect.LFSR
 
-  // Hold the LFSR through an idle span, as the remote's reader does
+  // Holds the LFSR during the idle, as the remote's reader does
   io.txLfsrCtrl.increment :=
-    inProgress && (patternTypeReg === PatternSelect.LFSR) && io.mbTxLaneIo.fire &&
-      !inIdleSpan && !finalPatternWord
+    inProgress && patternTypeReg === PatternSelect.LFSR &&
+      io.mbTxLaneIo.fire &&
+      inBurst && !finalPatternWord
+  io.txLfsrCtrl.groups := groupsSent
 
   switch(patternTypeReg) {
     is(PatternSelect.CLKREPAIR) {
@@ -346,32 +434,46 @@ class PatternWriter(afeParams: AfeParams) extends Module {
       io.mbTxLaneIo.bits.trk := clkRepairWord
     }
     is(PatternSelect.VALTRAIN) {
-      io.mbTxLaneIo.bits.valid := valTrainWord
+      patternValid := valTrainWord
       io.mbTxLaneIo.bits.clkP := fwClkPWord
       io.mbTxLaneIo.bits.clkN := fwClkNWord
     }
     is(PatternSelect.PERLANEID) {
       for (lane <- 0 until afeParams.mbLanes) {
-        io.mbTxLaneIo.bits.data(lane) :=
+        patternData(lane) :=
           selectPatternWord(perLaneIdPatternWords(lane), patternPhase)
       }
-      io.mbTxLaneIo.bits.valid := valTrainWord
+      patternValid := valTrainWord
       io.mbTxLaneIo.bits.clkP := fwClkPWord
       io.mbTxLaneIo.bits.clkN := fwClkNWord
     }
     is(PatternSelect.LFSR) {
       for (lane <- 0 until afeParams.mbLanes) {
-        io.mbTxLaneIo.bits.data(lane) := io.txLfsrCtrl.pattern(lane)
+        patternData(lane) := io.txLfsrCtrl.pattern(lane)
       }
-      io.mbTxLaneIo.bits.valid := valTrainWord
+      patternValid := valTrainWord
       io.mbTxLaneIo.bits.clkP := fwClkPWord
       io.mbTxLaneIo.bits.clkN := fwClkNWord
     }
   }
 
-  // The clock keeps toggling in the gap, because the remote receives on it
-  when(inIdleSpan) {
-    io.mbTxLaneIo.bits.data.foreach(_ := 0.U)
-    io.mbTxLaneIo.bits.valid := 0.U
+  // Shifts a burst to its start within a word. The clock isn't shifted, and
+  // MainbandClockWaveform gates it if the pause is long enough.
+  val shiftedOut = ~(Fill(serRatio, 1.U(1.W)) << burstShift)(serRatio - 1, 0)
+  def shifted(word: UInt, carried: UInt): UInt = {
+    val turned = Mux(inBurst, (word & sent).rotateLeft(burstShift), 0.U)
+    when(io.interfaceIo.req.fire) {
+      carried := 0.U
+    }.elsewhen(io.mbTxLaneIo.fire) {
+      carried := turned & shiftedOut
+    }
+    (turned & ~shiftedOut) | carried
   }
+  for (
+    (out, (word, carried)) <-
+      io.mbTxLaneIo.bits.data.zip(patternData.zip(carriedData))
+  ) {
+    out := shifted(word, carried)
+  }
+  io.mbTxLaneIo.bits.valid := shifted(patternValid, carriedValid)
 }

@@ -1,179 +1,204 @@
-/*
-  Runtime Recalibration. The responder sends the Track pattern, and the
-  requester asks the remote for it so our Receiver can recalibrate
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
-import edu.berkeley.cs.uciedigital.sideband._
-import edu.berkeley.cs.uciedigital.common.UcieTiming
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.common.PhyTimers
+import edu.berkeley.cs.uciedigital.config.{SidebandParams, UcieTiming}
+import edu.berkeley.cs.uciedigital.sideband._
 
-object RuntimeRecalState extends ChiselEnum {
-  val sIDLE, sTRACKING, sFINISH = Value
-}
-
+/** Status codes of an answer to a Tx adjustment. */
 object RuntimeRecalStatus {
-  // A MsgInfo of 0 would send the reserved Status encoding 00b
+  // MsgInfo of 0 would send the Status encoding 00b, which is reserved
   def driftNotCompensated = 2.U(2.W)
   def stall = 3.U(2.W)
 }
 
+/** Answers the recalibrations that the remote starts in ACTIVE, and sends Track
+  * for its Receiver.
+  *
+  *   - Requests are answered in every state in which the sideband is up, as the
+  *     remote can be in ACTIVE for about the time of one message while this die
+  *     isn't.
+  *   - Track is sent only in ACTIVE, from when our answer has left the die
+  *     until the remote is done. `sidebandTxCount` has to count every word of
+  *     ours that the sideband takes, or Track could start before that answer.
+  */
 class RuntimeRecalResponder(sbParams: SidebandParams) extends Module {
   val io = IO(new Bundle {
     val inActive = Input(Bool())
+
+    // Sideband transfers packets. Until then every word belongs to the
+    // LTSM.
+    val sidebandUp = Input(Bool())
+    val sidebandTxCount = Input(new SidebandTxCount)
     val recalInProgress = Output(Bool())
     val patternSbLaneIo = new SidebandLaneIO(sbParams)
     val adjustSbLaneIo = new SidebandLaneIO(sbParams)
   })
 
-  // sTRACKING waits for both a done req and an adjust req, so two exchangers
-  val patternExch = Module(new SidebandMessageExchanger(sbParams))
-  val adjustExch = Module(new SidebandMessageExchanger(sbParams))
-
-  val currentState = RegInit(RuntimeRecalState.sIDLE)
-  val nextState = WireInit(currentState)
-  currentState := nextState
-
-  patternExch.io.req.bits := 0.U
-  patternExch.io.req.valid := false.B
-  patternExch.io.rxRefBitPattern.bits := VecInit(0.U(5.W), 0.U(8.W), 0.U(8.W))
-  patternExch.io.rxRefBitPattern.valid := false.B
-
-  // sFINISH waits for the same done req, so keep one taken in the exit cycle
-  val keepRef = (currentState === RuntimeRecalState.sTRACKING) &&
-    (nextState === RuntimeRecalState.sFINISH)
-  patternExch.io.clear := (currentState =/= nextState) && !keepRef
-  patternExch.io.sbLaneIo <> io.patternSbLaneIo
-
-  adjustExch.io.req.bits := 0.U
-  adjustExch.io.req.valid := false.B
-  adjustExch.io.rxRefBitPattern.bits := VecInit(0.U(5.W), 0.U(8.W), 0.U(8.W))
-  adjustExch.io.rxRefBitPattern.valid := false.B
-
-  // Clear on completion too, so a second adjust req gets an answer
-  adjustExch.io.clear := (currentState =/= nextState) || adjustExch.io.exchDone
+  // Remote may finish before it has our init resp, so each message has its
+  // own exchanger
+  val initExch = Module(
+    new SidebandMessageExchanger(
+      sbParams,
+      readsReply = false,
+      readsSent = false
+    )
+  )
+  val doneExch = Module(
+    new SidebandMessageExchanger(
+      sbParams,
+      readsReply = false,
+      readsSent = false
+    )
+  )
+  val adjustExch = Module(
+    new SidebandMessageExchanger(
+      sbParams,
+      readsReply = false,
+      readsSent = false
+    )
+  )
   adjustExch.io.sbLaneIo <> io.adjustSbLaneIo
 
-  // The pattern stops on the done req, before the done resp goes out
-  io.recalInProgress := (currentState === RuntimeRecalState.sTRACKING) &&
-    !patternExch.io.msgReceived
+  // The two never send at the same time, as the init resp has to leave first
+  val patternExchs = Seq(initExch, doneExch)
+  patternExchs.foreach { x =>
+    x.io.sbLaneIo.rx.valid := io.patternSbLaneIo.rx.valid
+    x.io.sbLaneIo.rx.bits := io.patternSbLaneIo.rx.bits
+    x.io.sbLaneIo.tx.ready := io.patternSbLaneIo.tx.ready
+  }
+  io.patternSbLaneIo.rx.ready := patternExchs
+    .map(_.io.sbLaneIo.rx.ready)
+    .reduce(_ || _)
+  io.patternSbLaneIo.tx.valid := patternExchs
+    .map(_.io.sbLaneIo.tx.valid)
+    .reduce(_ || _)
+  io.patternSbLaneIo.tx.bits := Mux(
+    initExch.io.sbLaneIo.tx.valid,
+    initExch.io.sbLaneIo.tx.bits,
+    doneExch.io.sbLaneIo.tx.bits
+  )
 
-  switch(currentState) {
-    is(RuntimeRecalState.sIDLE) {
-      // Arm through ACTIVE, as an unarmed message is dropped at once
-      patternExch.io.rxRefBitPattern.valid := io.inActive
-      patternExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_PATTERN_INIT_REQ
-
-      // The pattern starts only once the resp is out
-      patternExch.io.req.valid := patternExch.io.msgReceived
-      patternExch.io.req.bits := PhyLinkMsg.create(
-        SBM.RECAL_TRACK_PATTERN_INIT_RESP
-      )
-
-      when(patternExch.io.exchDone) {
-        nextState := RuntimeRecalState.sTRACKING
-      }
-    }
-    is(RuntimeRecalState.sTRACKING) {
-      patternExch.io.rxRefBitPattern.valid := true.B
-      patternExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_PATTERN_DONE_REQ
-
-      patternExch.io.req.valid := patternExch.io.msgReceived
-      patternExch.io.req.bits := PhyLinkMsg.create(
-        SBM.RECAL_TRACK_PATTERN_DONE_RESP
-      )
-
-      adjustExch.io.rxRefBitPattern.valid := true.B
-      adjustExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_TX_ADJUST_REQ
-
-      // We can't adjust our Tx, but the remote needs an answer, so send Drift
-      // not Compensated at once
-      adjustExch.io.req.valid := adjustExch.io.msgReceived && !patternExch.io.msgReceived
-      adjustExch.io.req.bits := PhyLinkMsg.create(
-        SBM.RECAL_TRACK_TX_ADJUST_RESP,
-        msgInfo = RuntimeRecalStatus.driftNotCompensated.pad(16)
-      )
-
-      when(patternExch.io.exchDone) {
-        nextState := RuntimeRecalState.sIDLE
-      }
-    }
-    is(RuntimeRecalState.sFINISH) {
-      // The done handshake has no ACTIVE condition, so finish it out here
-      patternExch.io.rxRefBitPattern.valid := true.B
-      patternExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_PATTERN_DONE_REQ
-
-      patternExch.io.req.valid := patternExch.io.msgReceived
-      patternExch.io.req.bits := PhyLinkMsg.create(
-        SBM.RECAL_TRACK_PATTERN_DONE_RESP
-      )
-
-      // The sub-state reset also ends it, as the sideband is RAW in RESET
-      when(patternExch.io.exchDone || io.inActive) {
-        nextState := RuntimeRecalState.sIDLE
-      }
-    }
+  // From our init resp until the done req is answered or ACTIVE ends
+  val tracking = RegInit(false.B)
+  when(!io.inActive || doneExch.io.exchDone) {
+    tracking := false.B
+  }.elsewhen(initExch.io.exchDone) {
+    tracking := true.B
   }
 
-  // Use the exit edge, so sFINISH runs once. This last connect wins.
-  val wasActive = RegNext(io.inActive, false.B)
-  when(wasActive && !io.inActive) {
-    nextState := RuntimeRecalState.sFINISH
-  }
+  // Init resp still has to pass a queue and the link after it is taken here
+  val respOnTheWay =
+    io.sidebandTxCount.onTheWay(initExch.io.sbLaneIo.tx.fire)
+  val respSent = RegInit(false.B)
+  respSent := tracking && (respSent || !respOnTheWay)
 
-  when(currentState =/= nextState) {
-    patternExch.io.req.valid := false.B
-    adjustExch.io.req.valid := false.B
-  }
+  // Pattern stops with the done req, before the done resp is sent
+  io.recalInProgress := tracking && respSent && !doneExch.received
+
+  initExch.io.rxRefBitPattern.valid := io.sidebandUp
+  initExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_PATTERN_INIT_REQ
+  initExch.io.req.valid := initExch.received && io.sidebandUp
+  initExch.io.req.bits := PhyLinkMsg.create(SBM.RECAL_TRACK_PATTERN_INIT_RESP)
+  initExch.io.clear := initExch.io.exchDone || !io.sidebandUp
+
+  doneExch.io.rxRefBitPattern.valid := io.sidebandUp
+  doneExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_PATTERN_DONE_REQ
+  doneExch.io.req.valid := doneExch.received &&
+    !initExch.received && io.sidebandUp
+  doneExch.io.req.bits := PhyLinkMsg.create(SBM.RECAL_TRACK_PATTERN_DONE_RESP)
+  doneExch.io.clear := doneExch.io.exchDone || !io.sidebandUp
+
+  // This design can't adjust its Transmitter, but the remote needs an answer,
+  // so Drift not Compensated is sent at once. After the done req this answer is
+  // no longer allowed.
+  adjustExch.io.rxRefBitPattern.valid := io.sidebandUp
+  adjustExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_TX_ADJUST_REQ
+  adjustExch.io.req.valid := adjustExch.received &&
+    !doneExch.received && io.sidebandUp
+  adjustExch.io.req.bits := PhyLinkMsg.create(
+    SBM.RECAL_TRACK_TX_ADJUST_RESP,
+    msgInfo = RuntimeRecalStatus.driftNotCompensated.pad(16)
+  )
+  adjustExch.io.clear := adjustExch.io.exchDone ||
+    doneExch.received || !io.sidebandUp
 }
 
-// Software's control of a flow our Receiver starts, behind the vendor
-// enable. start, adjust and finish are one cycle pulses.
+/** Software's control of the recalibration of our Receiver. The vendor enable
+  * gates it, and start, adjust and finish are pulses of one cycle.
+  */
 class RxRecalCtrl extends Bundle {
   val enable = Bool()
   val start = Bool()
-  // [8] direction, [7:0] delay in 1/64 UI, as the adjust req sends them
+
+  // [8] direction, [7:0] delay in 1/64 UI, as in the adjust req
   val adjust = Valid(UInt(9.W))
   val finish = Bool()
 }
 
+/** Progress of the recalibration, and the remote's last answer to an
+  * adjustment.
+  */
 class RxRecalStatus extends Bundle {
   val busy = Bool()
-  // The remote sends the pattern, so software may calibrate
+
+  // Remote sends the pattern, so software may calibrate
   val tracking = Bool()
   val adjustPending = Bool()
   val lastStatus = UInt(2.W)
   val timedOut = Bool()
 }
 
+/** Inputs for a build without recalibration by software. */
 object RxRecalCtrl {
   def tieOff(c: RxRecalCtrl): Unit = c := 0.U.asTypeOf(c)
 }
 
+/** Steps of a recalibration of our Receiver. */
 object RuntimeRecalReqState extends ChiselEnum {
   val sIDLE, sINIT, sTRACK, sADJUST, sDONE = Value
 }
 
-// Software starts each flow, may ask for Tx adjustments when TARR was
-// negotiated, and finishes it
-class RuntimeRecalRequester(
-    sbParams: SidebandParams,
-    timeoutCycles: Int = UcieTiming.trainingTimeoutCycles
-) extends Module {
+/** Recalibrates our Receiver in ACTIVE with the remote's Track Lane.
+  *
+  * Software starts and finishes each recalibration, one at a time, and can
+  * request Tx adjustments if TARR was negotiated. It also finishes when ACTIVE
+  * ends. A request for the pattern without an answer in time is a fatal error.
+  */
+class RuntimeRecalRequester(sbParams: SidebandParams) extends Module {
   val io = IO(new Bundle {
     val inActive = Input(Bool())
     val tarr = Input(Bool())
     val ctrl = Input(new RxRecalCtrl)
     val status = Output(new RxRecalStatus)
+
+    // Remote's time for each answer, from when the last bit of our request
+    // has left, 0 for no limit
+    val handshakeTimeout = Input(UInt(UcieTiming.timerWidth.W))
+    val sidebandTxCount = Input(new SidebandTxCount)
+
+    // Request for the pattern had no answer in time, which is a fatal error
+    val patternTimedOut = Output(Bool())
     val patternSbLaneIo = new SidebandLaneIO(sbParams)
     val adjustSbLaneIo = new SidebandLaneIO(sbParams)
   })
 
-  // The adjust lane can trail the pattern lane, so two exchangers
-  val patternExch = Module(new SidebandMessageExchanger(sbParams))
-  val adjustExch = Module(new SidebandMessageExchanger(sbParams))
+  // Adjust messages can arrive later than those of the pattern, so there
+  // are two exchangers
+  val patternExch = Module(
+    new SidebandMessageExchanger(
+      sbParams,
+      readsReply = false
+    )
+  )
+  val adjustExch = Module(
+    new SidebandMessageExchanger(
+      sbParams,
+      readsSent = false,
+      readsReceived = false
+    )
+  )
   SidebandMessageExchanger.tieOff(patternExch)
   SidebandMessageExchanger.tieOff(adjustExch)
   patternExch.io.sbLaneIo <> io.patternSbLaneIo
@@ -187,13 +212,25 @@ class RuntimeRecalRequester(
   val wasActive = RegNext(io.inActive, false.B)
   val leftActive = wasActive && !io.inActive
 
-  // The adjust req goes out once, and a Stall rearms only the receive
+  // Init and done resps have no Stall encoding, so they have to arrive in
+  // time. If they don't, the Link goes down, which also ends the recalibration.
+  // Only the adjust req may stay without an answer.
+  val patternWaiting =
+    patternExch.sent && !patternExch.received
+  val patternOnTheWay =
+    io.sidebandTxCount.onTheWay(patternExch.io.sbLaneIo.tx.fire)
+  val patternWait = PhyTimers.cyclesWaited(patternWaiting && !patternOnTheWay)
+  io.patternTimedOut := patternWaiting &&
+    PhyTimers.expired(patternWait, io.handshakeTimeout)
+
+  // Sent once. A Stall only restarts the wait for the answer.
   val adjustBits = RegInit(0.U(9.W))
   val adjustSent = RegInit(false.B)
+  val adjustOnTheWay =
+    io.sidebandTxCount.onTheWay(adjustExch.io.sbLaneIo.tx.fire)
   val lastStatus = RegInit(0.U(2.W))
   val timedOut = RegInit(false.B)
-  val timeoutWidth = log2Ceil(timeoutCycles + 1)
-  val adjustAge = RegInit(0.U(timeoutWidth.W))
+  val adjustAge = RegInit(0.U(UcieTiming.timerWidth.W))
   val adjustClear = WireDefault(false.B)
   adjustExch.io.clear := adjustClear
 
@@ -204,16 +241,16 @@ class RuntimeRecalRequester(
   io.status.lastStatus := lastStatus
   io.status.timedOut := timedOut
 
-  // Taken in sADJUST and, as the spec ignores it, in sDONE
-  val adjustResp = adjustExch.io.resp.valid
-  val adjustStatus = adjustExch.io.resp.bits(41, 40)
+  // Taken in sADJUST and in sDONE, where the spec ignores it
+  val adjustResp = adjustExch.reply.valid
+  val adjustStatus = adjustExch.reply.bits(41, 40)
   when(adjustResp) {
     lastStatus := adjustStatus
   }
 
   switch(currentState) {
     is(RuntimeRecalReqState.sIDLE) {
-      // The Track Receiver is on throughout ACTIVE
+      // Track Receiver is on throughout ACTIVE
       when(io.ctrl.enable && io.ctrl.start && io.inActive) {
         timedOut := false.B
         nextState := RuntimeRecalReqState.sINIT
@@ -230,10 +267,12 @@ class RuntimeRecalRequester(
       when(patternExch.io.exchDone) {
         nextState := RuntimeRecalReqState.sTRACK
       }
-      // Once the req is out the remote may send the pattern, so finish it
+
+      // Once the request has left, the remote may send the pattern, so the
+      // recalibration has to be finished
       when(leftActive) {
         nextState := Mux(
-          patternExch.io.msgSent,
+          patternExch.sent,
           RuntimeRecalReqState.sDONE,
           RuntimeRecalReqState.sIDLE
         )
@@ -261,7 +300,7 @@ class RuntimeRecalRequester(
       when(adjustExch.io.sbLaneIo.tx.fire) {
         adjustSent := true.B
         adjustAge := 0.U
-      }.elsewhen(adjustSent && adjustAge =/= timeoutCycles.U) {
+      }.elsewhen(adjustSent && !adjustOnTheWay && !adjustAge.andR) {
         adjustAge := adjustAge + 1.U
       }
 
@@ -271,8 +310,10 @@ class RuntimeRecalRequester(
         when(adjustStatus =/= RuntimeRecalStatus.stall) {
           nextState := RuntimeRecalReqState.sDONE
         }
-      }.elsewhen(adjustSent && adjustAge === timeoutCycles.U) {
-        // Timing out here is no error, it only ends the flow
+      }.elsewhen(
+        adjustSent && PhyTimers.expired(adjustAge, io.handshakeTimeout)
+      ) {
+        // Timeout here isn't an error and only ends the recalibration
         timedOut := true.B
         nextState := RuntimeRecalReqState.sDONE
       }
@@ -288,13 +329,22 @@ class RuntimeRecalRequester(
       patternExch.io.rxRefBitPattern.valid := true.B
       patternExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_PATTERN_DONE_RESP
 
-      // An adjust resp the remote sent first is taken and ignored
+      // Messages from before the done resp are taken and ignored. This includes
+      // the init resp, if ACTIVE ended before it arrived.
+      when(
+        io.patternSbLaneIo.rx.valid && SBMsgCompare(
+          io.patternSbLaneIo.rx.bits.data,
+          SBM.RECAL_TRACK_PATTERN_INIT_RESP
+        )
+      ) {
+        io.patternSbLaneIo.rx.ready := true.B
+      }
       adjustExch.io.rxRefBitPattern.valid := true.B
       adjustExch.io.rxRefBitPattern.bits := SBM.RECAL_TRACK_TX_ADJUST_RESP
       adjustClear := adjustResp
 
-      // A new ACTIVE comes only through a retrain, which the remote's
-      // responder also ends this flow in.
+      // New ACTIVE follows only from a Retrain, which also ends this
+      // recalibration in the remote's responder
       when(patternExch.io.exchDone || !wasActive && io.inActive) {
         nextState := RuntimeRecalReqState.sIDLE
       }

@@ -1,13 +1,14 @@
-/*
-  The sideband priority queues. Each class has its own queue, so completions
-  and request or response messages never wait behind register access requests.
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.SidebandPriorityQueueDepths
 
+/** Sorts packets into one queue for each kind. Messages leave first, then
+  * completions, register requests and all others, so messages and completions
+  * never wait behind a queued request. A packet for a full queue still blocks
+  * the input.
+  */
 class SidebandPriorityQueue(
     sbMsgWidth: Int,
     depths: SidebandPriorityQueueDepths
@@ -19,7 +20,7 @@ class SidebandPriorityQueue(
     val flushRegAccessRequest = Input(Bool())
   })
 
-  // Keep this priority order the same as in the EnqueueArbiter below
+  // Same order as in EnqueueArbiter below
   val priorityDepths = Seq(
     depths.messageRequestOrResponse,
     depths.regAccessCompletion,
@@ -60,6 +61,7 @@ class SidebandPriorityQueue(
   io.deq <> deqArbiter.io.out
 }
 
+/** Selects the queue for a packet by its opcode. */
 class EnqueueArbiter(sbMsgWidth: Int, numQueues: Int) extends Module {
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(UInt(sbMsgWidth.W)))

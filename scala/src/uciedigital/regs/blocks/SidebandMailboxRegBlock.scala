@@ -1,7 +1,3 @@
-/*
-  The Sideband Mailbox registers and their FSM
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
@@ -14,6 +10,12 @@ import freechips.rocketchip.regmapper.{
   RegWriteFn
 }
 
+/** Mailbox through which software accesses the remote's registers. Only one
+  * access is open at a time. Its trigger bit reads 1 until the answer arrives,
+  * and then the status and the data are valid. A reset of the controller ends
+  * an open access as unsupported, and a link reset cancels it without an
+  * answer.
+  */
 class SidebandMailboxRegBlock(
     f: RegFieldTypes,
     sb: MailboxToSideband,
@@ -25,9 +27,6 @@ class SidebandMailboxRegBlock(
 
   def isRead(opcode: UInt): Bool = !opcode(0)
 
-  // ===========================================================================
-  // Request
-  // ===========================================================================
   val opcode =
     f.RW(5, 0x04, "mailbox_opcode", "Sideband Mailbox Index Low Opcode")
   val be =
@@ -49,8 +48,12 @@ class SidebandMailboxRegBlock(
   val state = withReset(f.nonStickyReset)(RegInit(sIdle))
   val respFire = sb.resp.valid && (state === sResp)
 
+  // Reset of the controller loses the open access, so it ends as one without
+  // an answer
+  val accessLost = !f.controllerUp && (state =/= sIdle)
+
   val trigger = f.RWautoClear(
-    hwDone = respFire,
+    hwDone = respFire || accessLost,
     ignoreWhen = false.B,
     name = "mailbox_trigger",
     description =
@@ -70,9 +73,6 @@ class SidebandMailboxRegBlock(
     reqWdata := Cat(dataHiReg, dataLoReg)
   }
 
-  // ===========================================================================
-  // Data and status
-  // ===========================================================================
   val readCapture = respFire &&
     (sb.resp.bits.status === StatusSuccess) && isRead(reqOpcode)
   def dataField(
@@ -111,12 +111,16 @@ class SidebandMailboxRegBlock(
   val statusReg = withReset(f.nonStickyReset)(RegInit(0.U(2.W)))
   val statusValid = withReset(f.nonStickyReset)(RegInit(false.B))
   val statusWrite = RegWriteFn { (valid, data) =>
-    when(valid && !respFire) { statusReg := statusReg & ~data(1, 0) }
+    when(valid && !respFire && !accessLost) {
+      statusReg := statusReg & ~data(1, 0)
+    }
     true.B
   }
   val statusDesc = RegFieldDesc(
     "mailbox_status",
-    "Sideband Mailbox Status: Write/Read status (CA/UR/Success)",
+    "How the last mailbox access ended, 0 Completer Abort or the timeout " +
+      "that asks for LinkError, 1 Unsupported Request or any other timeout, 3 " +
+      "success",
     access = RegFieldAccessType.RW,
     wrType = Some(RegFieldWrType.ONE_TO_CLEAR),
     reset = Some(0),
@@ -135,6 +139,10 @@ class SidebandMailboxRegBlock(
     statusReg := sb.resp.bits.status
     statusValid := true.B
   }
+  when(accessLost) {
+    statusReg := StatusUR
+    statusValid := true.B
+  }
 
   val headerLog1: Valid[UInt] = {
     val w = Wire(Valid(UInt(64.W)))
@@ -144,13 +152,10 @@ class SidebandMailboxRegBlock(
     w
   }
 
-  // Header Log 1 rearms on each trigger, so no old header shows
+  // Cleared by each trigger, so it never shows an old header
   val headerLog1Rearm: Bool = trigger.fire
 
-  // ===========================================================================
-  // State machine
-  // ===========================================================================
-  sb.req.valid := (state === sReq)
+  sb.req.valid := (state === sReq) && f.controllerUp
   sb.req.bits.opcode := reqOpcode
   sb.req.bits.be := reqBe
   sb.req.bits.addr := reqAddr
@@ -162,6 +167,7 @@ class SidebandMailboxRegBlock(
     is(sReq) { when(sb.req.ready) { state := sResp } }
     is(sResp) { when(sb.resp.valid) { state := sIdle } }
   }
+  when(accessLost) { state := sIdle }
 
   def entries(base: BigInt): Seq[RegField.Map] = {
     val mb = DvsecOffsets.mailboxBase(numLocators)

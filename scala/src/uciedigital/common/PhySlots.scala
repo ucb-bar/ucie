@@ -1,18 +1,15 @@
-/*
-  The slot order of a training result, and the eye edges the sideband carries
- */
-
 package edu.berkeley.cs.uciedigital.common
 
 import chisel3._
 import chisel3.util._
 
-// Slot indices, and so the result bits, change with the Lane count
+/** Order of the Lanes in a training result, which depends on the number of
+  * Lanes.
+  */
 case class PhySlots(numDataLanes: Int) {
   require(numDataLanes > 0)
 
-  // The order matches Phy.validLane, trackLane, clkPLane and clkNLane, so a
-  // slot index is the PHY's lane index
+  // Same order as in Phy, so a slot is the PHY's Lane index
   val valid: Int = numDataLanes
   val track: Int = numDataLanes + 1
   val clkP: Int = numDataLanes + 2
@@ -21,7 +18,7 @@ case class PhySlots(numDataLanes: Int) {
   val width: Int = log2Ceil(count)
 }
 
-// Each edge is 8 bits, for ours and the remote's alike
+/** Eye edges as sent on the sideband, 8 bits each. */
 class EyeEdges extends Bundle {
   val left = UInt(8.W)
   val right = UInt(8.W)

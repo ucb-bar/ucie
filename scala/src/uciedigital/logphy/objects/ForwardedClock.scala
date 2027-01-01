@@ -1,12 +1,11 @@
-/*
-  Forwarded clock and Track Lane patterns
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
 import chisel3.util._
 
+/** Words of the forwarded clock and of Track at half and quarter rate, and the
+  * park levels of the clock.
+  */
 object ForwardedClock {
   def periodUI(quarterRate: Boolean): Int = if (quarterRate) 4 else 2
 
@@ -15,7 +14,7 @@ object ForwardedClock {
     (i % p) < (p / 2)
   }
 
-  // Phase-2 lags Phase-1 by one UI, which is the complement at half rate
+  // Phase-2 is one UI behind Phase-1, which is the complement at half rate
   def phase2(i: Int, quarterRate: Boolean): Boolean = {
     val p = periodUI(quarterRate)
     phase1((i + p - 1) % p, quarterRate)
@@ -28,7 +27,7 @@ object ForwardedClock {
   ): UInt =
     VecInit(Seq.tabulate(serRatio)(i => ui(i, quarterRate).B)).asUInt
 
-  // No phase carries between words, because both periods divide 8 UI
+  // No phase continues from one word to the next, as both periods divide 8 UI
   def checked(serRatio: Int): Unit =
     require(
       serRatio % 8 == 0,
@@ -43,11 +42,11 @@ object ForwardedClock {
     checked(serRatio); word(serRatio, quarterRate, phase2)
   }
 
-  // The Track pattern lines up with Phase-1, so it is the CLKP word
+  // Track pattern is aligned with Phase-1, so it is the word of CLKP
   def trackWord(serRatio: Int, quarterRate: Boolean): UInt =
     clkPWord(serRatio, quarterRate)
 
-  // One 8 UI tile, LSB first, for the pattern engine
+  // 8 UI of the pattern, with the first UI in the lowest bit
   def tile(
       quarterRate: Boolean,
       ui: (Int, Boolean) => Boolean
@@ -69,7 +68,7 @@ object ForwardedClock {
   def track(serRatio: Int, quarterRate: Bool): UInt =
     Mux(quarterRate, trackWord(serRatio, true), trackWord(serRatio, false))
 
-  // Differential low at half rate and simultaneous low at quarter rate
+  // Differential low at half rate, and both low at quarter rate
   def parkPair(high: Bool, quarterRate: Bool): (Bool, Bool) =
     (high, Mux(quarterRate, high, !high))
 

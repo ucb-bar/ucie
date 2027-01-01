@@ -1,22 +1,20 @@
-/*
-  The 8 KB D2D/PHY register block, Adapter then PHY registers
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
-import chisel3._
 import freechips.rocketchip.regmapper.RegField
 
+/** Spec's 8 KB block with the Adapter's and the Physical Layer's registers.
+  */
 class D2DPhyRegisterBlock(
     f: RegFieldTypes,
     adapterIo: AdapterToRegs,
     adapterOut: RegsToAdapter,
     phyIn: PhyToRegs,
     phyOut: RegsToPhy,
+    capability: PhyCapabilityFields,
     params: UcieRegParams
 ) {
   val adapter = new D2DAdapterRegs(f, adapterIo, adapterOut)
-  val phyGlobal = new LogPhyRegsGlobal(f, params, phyIn, phyOut)
+  val phyGlobal = new LogPhyRegsGlobal(f, params, phyIn, phyOut, capability)
   val phyPerModule = new LogPhyRegsPerModule(f, params, phyIn, phyOut)
 
   val vendorRegBlockLength: BigInt = UcieRegMap.D2dPhySize

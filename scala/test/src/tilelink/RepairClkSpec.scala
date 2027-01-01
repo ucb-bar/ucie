@@ -13,7 +13,7 @@ import edu.berkeley.cs.chippy.{TLTester, TLTesterIO}
 import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.phy.{Phy, PhyBumpsIO}
 import edu.berkeley.cs.uciedigital.phytest.PhyTest
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
+import edu.berkeley.cs.uciedigital.config.{SidebandParams, UcieSettings}
 
 /** One direction of the package between two dies: every TX bump of one die to
   * the same RX bump of the other, through a transport delay. An undriven bump
@@ -192,7 +192,8 @@ class TwoDieTestHarness(
         UcieTLParams(
           includeDefaultModels = includeDefaultModels,
           sim = sidebandParams.isEmpty,
-          sidebandParams = sidebandParams.getOrElse(SidebandParams()),
+          sidebandParams =
+            sidebandParams.getOrElse(UcieSettings().sidebandParams),
           maxInflight = 1,
           psijTrackerLane = Option.when(psij)(4),
           queueParams = queueDepth.fold(UcieTLParams().queueParams)(d =>

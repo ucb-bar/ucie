@@ -1,21 +1,24 @@
-/*
-  The D2D Adapter vendor register block (Block ID 2h)
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
 import freechips.rocketchip.regmapper.RegField
 
+/** Offsets of the Adapter's vendor registers in their block. */
 object D2dVendorOffsets {
   val ProtoCtrl = 0x10
   val PlErrorStatus = 0x14
   val PlErrorMask = 0x18
 }
 
+/** Adapter's vendor registers. They request LinkReset, Disabled or LinkError,
+  * for which the spec has no register, and log received words with pl_error. A
+  * request holds until software clears its bit, and the Link stays down until
+  * then.
+  */
 class D2dVendorRegBlock(
     f: RegFieldTypes,
     params: UcieRegParams,
+    vendorId: UInt,
     vIn: D2dToVendor,
     vOut: VendorToD2d
 ) {
@@ -24,7 +27,6 @@ class D2dVendorRegBlock(
   val blockLength: BigInt = UcieRegMap.VendorBlockSize
   val FirstCustom = 0x10
 
-  // The Protocol Layer holds the state until software clears the bit
   val protoLinkReset = f.RW(
     1,
     0,
@@ -47,7 +49,7 @@ class D2dVendorRegBlock(
   vOut.protoDisable := protoDisable.reg.asBool
   vOut.protoLinkError := protoLinkError.reg.asBool
 
-  // The mask stops the interrupt below, never the status
+  // Masks only the interrupt below, not the status
   val plErrorStatus = f.RW1CS(
     1,
     vIn.plErrorReceived.asUInt,
@@ -61,7 +63,7 @@ class D2dVendorRegBlock(
     "Protocol Layer pl_error received Mask"
   )
 
-  // A dropped beat in Raw Format is lost with no retry, so software is told
+  // Raw Format has no retry, so software has to know about a lost word
   val plErrorIrq: Bool = plErrorStatus.reg.asBool && !plErrorMask.reg.asBool
 
   def customRegs: Seq[(Int, Seq[RegField])] = Seq(
@@ -82,7 +84,14 @@ class D2dVendorRegBlock(
   )
 
   val headerRows: Seq[(Int, Seq[RegField])] =
-    VendorBlockHeader.rows(f, params.vendorId, BlockId, blockLength, "D2D")
+    VendorBlockHeader.rows(
+      f,
+      vendorId,
+      params.vendorId,
+      BlockId,
+      blockLength,
+      "D2D"
+    )
 
   def entries(base: BigInt): Seq[RegField.Map] = {
     val occupied = headerRows.map(_._1).toSet

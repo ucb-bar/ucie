@@ -1,18 +1,26 @@
-/*
-  The Adapter link state machine (LSM)
- */
-
 package edu.berkeley.cs.uciedigital.d2dadapter
 
-import edu.berkeley.cs.uciedigital.rdi._
 import chisel3._
 import chisel3.util._
-import chisel3.layer.block
-import chisel3.layers.Verification
-import edu.berkeley.cs.uciedigital.sideband._
-import edu.berkeley.cs.uciedigital.fdi._
 import edu.berkeley.cs.uciedigital.common._
+import edu.berkeley.cs.uciedigital.config.{FdiParams, RdiParams, SidebandParams}
+import edu.berkeley.cs.uciedigital.fdi._
+import edu.berkeley.cs.uciedigital.rdi._
+import edu.berkeley.cs.uciedigital.sideband._
 
+/** Adapter's link state machine. It moves FDI, asks RDI to follow and agrees on
+  * each move with the remote's Adapter.
+  *
+  *   - If RDI goes down, FDI follows without a handshake.
+  *   - Request for LinkReset or Disabled waits while the Link trains, as the
+  *     remote has to be told.
+  *   - L1 and L2 are answered with Active.PMNAK, and RDI is never asked for
+  *     them.
+  *
+  * Remote's messages and RDI's state have to arrive with the same delay, or a
+  * message of the last Link counts for the next. `rx_path_shut` has to follow
+  * `rx_path_wanted`, or FDI can leave Active only for LinkError.
+  */
 class AdapterLSM(
     val fdiParams: FdiParams,
     val rdiParams: RdiParams,
@@ -20,9 +28,6 @@ class AdapterLSM(
 ) extends Module {
   val io = IO(new AdapterLSMIO(fdiParams, rdiParams, sbParams))
 
-  // ===========================================================================
-  // Modules
-  // ===========================================================================
   val fsm = Module(new FdiStateMachine(sbParams))
   val initSM = Module(new AdapterInitSM(sbParams))
   val requester = Module(new AdapterLSMRequester(sbParams))
@@ -30,21 +35,61 @@ class AdapterLSM(
   val rdiRequest = Module(new RdiStateRequestSM())
   val rxActive = Module(new FdiRxActiveRequester())
 
-  // ===========================================================================
-  // Shared state decodes
-  // ===========================================================================
   val state = fsm.io.plStateSts
   val statePrev = RegNext(state, FDIState.reset)
   val rdiActive = io.rdi_pl_state_sts === RDIState.active
   val lsmDown = state === FDIState.linkReset ||
     state === FDIState.disabled || state === FDIState.linkError
 
-  // Every Active rule applies to Active.PMNAK
+  // With RDI down the remote can't be reached, so no message leaves, and RDI's
+  // state alone moves the LSM
+  val rdiPrev = RegNext(io.rdi_pl_state_sts, RDIState.reset)
+  val rdiDown = io.rdi_pl_state_sts === RDIState.linkReset ||
+    io.rdi_pl_state_sts === RDIState.disabled ||
+    io.rdi_pl_state_sts === RDIState.linkError
+  val rdiUp = !rdiDown && io.rdi_pl_state_sts =/= RDIState.reset
+
+  // First cycle after a down state. From LinkReset to Disabled the LSM
+  // stays down, and our request stays open.
+  val leftDownState = !lsmDown && RegNext(lsmDown, false.B)
+
+  // RDI went down and the LSM still has to follow, even if RDI is back in Reset
+  val linkEnding = RegInit(false.B)
+  when(lsmDown) {
+    linkEnding := false.B
+  }.elsewhen(rdiDown && io.rdi_pl_state_sts =/= rdiPrev) {
+    linkEnding := true.B
+  }
+
+  // Messages arrive here later than RDI's state, so an event on RDI that voids
+  // earlier messages is delayed by the same time
+  def heldForRx(event: Bool): Bool =
+    (1 to D2DSidebandModuleIO.pinDelay)
+      .map(ShiftRegister(event, _, false.B, true.B))
+      .foldLeft(event)(_ || _)
+  val remoteDown = heldForRx(rdiDown)
+  val linkUntrained = heldForRx(!io.rdi_pl_inband_pres)
+
+  // Judged by RDI's state when the request was on the pins, as without a Link
+  // it is from an old one. Before pl_inband_pres only LinkReset and Disabled
+  // can be new, as the remote's RDI isn't Active yet. In a down state the pin
+  // has already fallen while earlier messages still arrive.
+  def asOnPins(there: Bool, atReset: Bool): Bool =
+    ShiftRegister(there, D2DSidebandModuleIO.pinDelay, atReset, true.B)
+  responder.io.linkDown := asOnPins(rdiDown, false.B)
+  responder.io.noLink := asOnPins(
+    rdiIs(RDIState.reset) && !io.rdi_pl_inband_pres &&
+      !io.rdi_pl_phyinrecenter,
+    true.B
+  )
+  val linkResetLeftOpen = responder.io.linkResetLeftOpen
+  val disableLeftOpen = responder.io.disableLeftOpen
+
+  // Active.PMNAK follows the rules of Active
   val inActiveColumn =
     state === FDIState.active || state === FDIState.activePmNak
 
-  // The Protocol Layer and the software Retrain bit may ask for Retrain. Only
-  // RDI Retrain moves the LSM.
+  // Only asks for a Retrain. The LSM moves with RDI's.
   val retrainRequest =
     io.fdi_lp_state_req === FDIStateReq.retrain || io.sw_retrain
   val retrainStatus = io.rdi_pl_state_sts === RDIState.retrain
@@ -54,20 +99,17 @@ class AdapterLSM(
   // ===========================================================================
   // Protocol Layer requests
   // ===========================================================================
-  // Active needs a NOP first. The NOP can come before pl_inband_pres, so it is
-  // latched.
+  // Active needs a NOP before it, which can come before pl_inband_pres
   val fdiNopSeen = RegInit(false.B)
+  val nopNow = io.fdi_lp_state_req === FDIStateReq.nop &&
+    (state === FDIState.reset || state === FDIState.retrain)
   when(state =/= statePrev) {
-    fdiNopSeen := false.B
-  }.elsewhen(
-    io.fdi_lp_state_req === FDIStateReq.nop &&
-      (state === FDIState.reset || state === FDIState.retrain)
-  ) {
+    fdiNopSeen := nopNow
+  }.elsewhen(nopNow) {
     fdiNopSeen := true.B
   }
 
-  // The latch clears one cycle late. Wait one cycle in the state, so a NOP
-  // from the previous state does not count.
+  // In the first cycle of a state the flag still shows the NOP of the last one
   val nopFirst = fdiNopSeen && state === statePrev
   val nopToActive = nopFirst && io.fdi_lp_state_req === FDIStateReq.active
   val activeReqEdgeReg = RegInit(false.B)
@@ -77,8 +119,8 @@ class AdapterLSM(
     activeReqEdgeReg := false.B
   }
 
-  // LinkReset and Disabled need a NOP first while the status is Reset. From
-  // Active the held level is enough.
+  // In Reset, LinkReset and Disabled need a NOP before them. From Active the
+  // level is enough.
   val linkResetTrackable = state === FDIState.reset || inActiveColumn ||
     state === FDIState.retrain || state === FDIState.l1 ||
     state === FDIState.l2
@@ -96,37 +138,43 @@ class AdapterLSM(
     io.fdi_lp_state_req === FDIStateReq.disabled && nopFirst,
     io.fdi_lp_state_req === FDIStateReq.disabled
   )
-  when(linkResetTrackable) {
-    when(linkResetAsked) { fdiReqLinkReset := true.B }
-  }.otherwise {
+  when(!linkResetTrackable || leftDownState) {
     fdiReqLinkReset := false.B
+  }.elsewhen(linkResetAsked) {
+    fdiReqLinkReset := true.B
   }
-  when(disableTrackable) {
-    when(disableAsked) { fdiReqDisable := true.B }
-  }.otherwise {
+  when(!disableTrackable || leftDownState) {
     fdiReqDisable := false.B
+  }.elsewhen(disableAsked) {
+    fdiReqDisable := true.B
   }
 
   // ===========================================================================
   // Down state agreement
   // ===========================================================================
-  // RDI LinkReset and Disabled pass to the LSM. Act on the entry edge, because
-  // the level still holds when the LSM is back in Reset.
+  // RDI's LinkReset and Disabled also take the LSM there. By the edge, as RDI's
+  // level can still hold when the LSM is back in Reset.
   def rdiIs(s: RDIState.Type): Bool = io.rdi_pl_state_sts === s
-  val rdiPrev = RegNext(io.rdi_pl_state_sts, RDIState.reset)
   val takeLinkReset = rdiIs(RDIState.linkReset) &&
     rdiPrev =/= RDIState.linkReset && !fsm.io.linkResetAgreed &&
     !fsm.io.disabledAgreed
   val takeDisable = rdiIs(RDIState.disabled) &&
     rdiPrev =/= RDIState.disabled && !fsm.io.disabledAgreed
+
+  // RDI's LinkError ends both. If the remote then takes RDI down again, the LSM
+  // still has to enter that state by way of Reset.
+  val rdiInLinkError = rdiIs(RDIState.linkError)
   val rdiLinkResetPending = RegInit(false.B)
   val rdiDisablePending = RegInit(false.B)
-  when(lsmDown) {
+  when(
+    state === FDIState.linkReset || state === FDIState.disabled ||
+      rdiInLinkError
+  ) {
     rdiLinkResetPending := false.B
   }.elsewhen(takeLinkReset) {
     rdiLinkResetPending := true.B
   }
-  when(state === FDIState.disabled || state === FDIState.linkError) {
+  when(state === FDIState.disabled || rdiInLinkError) {
     rdiDisablePending := false.B
   }.elsewhen(takeDisable) {
     rdiDisablePending := true.B
@@ -134,26 +182,60 @@ class AdapterLSM(
   val askLinkReset = fdiReqLinkReset || rdiLinkResetPending
   val askDisable = fdiReqDisable || rdiDisablePending
 
-  // No sideband handshake is needed when RDI is in Reset or already in the
-  // requested state
+  // Request during training waits, as the remote has to be told, or this side
+  // would go down alone. A down state still due from the last Link doesn't
+  // wait. A failed training ends in LinkError.
+  val linkComing = state === FDIState.reset && !linkEnding &&
+    rdiIs(RDIState.reset) &&
+    (io.rdi_pl_phyinrecenter || io.rdi_pl_inband_pres)
+  val linkResetAlone = !rdiUp &&
+    (rdiLinkResetPending || (fdiReqLinkReset && !linkComing))
+  val disableAlone = !rdiUp &&
+    (rdiDisablePending || (fdiReqDisable && !linkComing))
+
+  // With RDI up, both sides agree through a handshake. Without a Link, any open
+  // request counts as agreed. Disabled goes before LinkReset.
   def rose(x: Bool): Bool = x && !RegNext(x, false.B)
+  val disableDue = takeDisable || askDisable || fsm.io.disabledAgreed
   val answeredLinkReset = rose(responder.io.sentRspLinkReset)
   val answeredDisable = rose(responder.io.sentRspDisable)
-  val agreeLinkReset = answeredLinkReset ||
-    rose(requester.io.rcvdRspLinkReset) ||
-    (rdiIs(RDIState.reset) && askLinkReset) ||
-    (rdiIs(RDIState.linkReset) && fdiReqLinkReset)
-  val agreeDisabled = answeredDisable ||
-    rose(requester.io.rcvdRspDisable) ||
-    (rdiIs(RDIState.reset) && askDisable) ||
-    (rdiIs(RDIState.disabled) && fdiReqDisable)
+  val agreeLinkReset = !lsmDown && !leftDownState && (
+    answeredLinkReset || rose(requester.io.rcvdRspLinkReset) ||
+      (!disableDue && (linkResetAlone ||
+        linkResetLeftOpen))
+  )
 
-  // End of the Active Entry Handshake
-  val activeEntryDone = responder.io.sentRspActive && requester.io.rcvdRspActive
+  // No answer can leave while RDI is in Reset, so the LSM enters Disabled
+  // without it
+  val disableUnanswered = state === FDIState.linkReset && !rdiUp &&
+    responder.io.peerReqDisable
+  val agreeDisabled = (!lsmDown || state === FDIState.linkReset) && (
+    disableLeftOpen || disableUnanswered || !leftDownState && (
+      answeredDisable || rose(requester.io.rcvdRspDisable) || disableAlone
+    )
+  )
 
-  // ===========================================================================
-  // FDI state machine
-  // ===========================================================================
+  // After its stall, a PHY may leave Active or stay in it. FDI stays stalled
+  // until that is clear, as it can't start a stall once RDI is in Retrain. A
+  // PHY that stays in Active raises pl_trdy.
+  val rdiLeaving = RegInit(false.B)
+  io.rdi_tx_ask := rdiLeaving && rdiActive &&
+    !io.rdi_pl_stallreq && !io.rdi_lp_stallack
+  when(!rdiActive) {
+    rdiLeaving := false.B
+  }.elsewhen(rose(io.rdi_pl_stallreq)) {
+    rdiLeaving := true.B
+  }.elsewhen(io.rdi_tx_ask && io.rdi_tx_answered) {
+    rdiLeaving := false.B
+  }
+
+  // No word may leave under lp_stallack, so FDI waits for the end of RDI's
+  // stall
+  val rdiStalling =
+    io.rdi_pl_stallreq || io.rdi_lp_stallack || rdiLeaving
+  val activeEntryDone = responder.io.sentRspActive &&
+    requester.io.rcvdRspActive && !rdiStalling
+
   fsm.io.lpStateReq := io.fdi_lp_state_req
   fsm.io.lpLinkError := io.fdi_lp_linkerror
   fsm.io.internalLinkError := io.internal_linkerror
@@ -161,71 +243,102 @@ class AdapterLSM(
   fsm.io.rxDeactive := rxActive.io.rxDeactive
   val stallDone = fsm.io.stallReq && io.linkmgmt_stalldone
   fsm.io.stallDone := stallDone
-  fsm.io.initDone := initSM.io.initDone
+  fsm.io.stallBegun := io.linkmgmt_stallbegun
+  fsm.io.txShut := io.tx_path_shut
+  fsm.io.stallOver := io.linkmgmt_stallover
+  fsm.io.exchangeDone := initSM.io.fdiPlInbandPres
   fsm.io.activeEntryDone := activeEntryDone
   fsm.io.agreeLinkReset := agreeLinkReset
   fsm.io.agreeDisabled := agreeDisabled
+  fsm.io.disableDue := disableDue
+  fsm.io.downRequestOut := requester.io.downRequestOut
   fsm.io.activeReqEdge := activeReqEdgeReg
-  fsm.io.stallTrigger := io.rdi_pl_stallreq || io.sw_retrain ||
-    plAsksL1 || plAsksL2 || askLinkReset || askDisable ||
+  fsm.io.stallTrigger := io.rdi_pl_stallreq || rdiLeaving || io.sw_retrain ||
+    askLinkReset || askDisable ||
     responder.io.peerReqLinkReset || responder.io.peerReqDisable
 
-  // A PM response in either direction agrees PM. A received response counts
-  // only if this Protocol Layer also asks.
-  val pmAgree = state === FDIState.active && (
-    (requester.io.rcvdRspPm && (plAsksL1 || plAsksL2)) ||
-      responder.io.answeredPm
-  )
-  fsm.io.pmNak := requester.io.rcvdPmNak
-  fsm.io.pmAgree := pmAgree
-  fsm.io.pmAgreeL2 := plAsksL2
+  // L1 and L2 aren't built, so a request gets Active.PMNAK. The remote isn't
+  // asked, as it could agree. Its own requests get PMNAK from the responder.
+  fsm.io.pmNak := state === FDIState.active && (plAsksL1 || plAsksL2)
+  fsm.io.pmAgree := false.B
+  fsm.io.pmAgreeL2 := false.B
+  requester.io.reqL1 := false.B
+  requester.io.reqL2 := false.B
+  requester.io.peerAskedPm := false.B
   fsm.io.peerReqActive := responder.io.peerReqActive
 
-  // ===========================================================================
-  // Stage 3 sequencer
-  // ===========================================================================
-  initSM.io.rdiPlInbandPres := io.rdi_pl_inband_pres
+  // pl_inband_pres may still belong to the Link that just went down
+  initSM.io.rdiPlInbandPres := io.rdi_pl_inband_pres &&
+    (rdiUp || rdiIs(RDIState.reset))
   initSM.io.rdiActive := rdiActive
+  initSM.io.fdiClocksOn := io.fdi_clocks_on
   initSM.io.transitionToActive := activeReqEdgeReg
   initSM.io.peerReqActive := responder.io.peerReqActive
-  initSM.io.sentRspActive := responder.io.sentRspActive
-  initSM.io.rcvdRspActive := requester.io.rcvdRspActive
+  initSM.io.fdiActive := state === FDIState.active
   initSM.io.advCapPayload := io.adv_cap_payload
 
-  // Restart only on entry to a down state. RDI reaches Reset only through
-  // these, so each new link gets a fresh exchange. Retrain keeps the exchange,
-  // because it sends no new {AdvCap.Adapter}.
+  // Every new Link comes after a down state and needs a new exchange. A Retrain
+  // keeps the old one.
   initSM.io.restart := lsmDown && state =/= statePrev
   initSM.io.hold := lsmDown
+  initSM.io.remoteDown := remoteDown || linkUntrained
+  initSM.io.rdiUp := rdiUp
 
-  // The L2 exit returns through Reset with nothing renegotiated, so only part 3
-  // runs again
+  // Exit from L2 needs no new exchange
   initSM.io.resumeFdiBringup :=
     state === FDIState.reset && statePrev === FDIState.l2
 
   // ===========================================================================
   // Sideband
   // ===========================================================================
-  // Stage 3 and the Active negotiation wait for RDI Active. LinkReset and
-  // Disable need only RDI out of Reset.
   requester.io.activeAllowed := rdiActive
-  requester.io.downAllowed := !rdiIs(RDIState.reset)
+  requester.io.downAllowed := rdiUp && !leftDownState
   responder.io.activeAllowed := rdiActive
+  responder.io.downAllowed := rdiUp && !leftDownState
   initSM.io.txAllowed := rdiActive
 
-  // Every entry to Active runs the Active Entry Handshake, so the tracking
-  // clears when RDI leaves Active or PM is agreed
-  val leftDownState = state =/= statePrev &&
-    (statePrev === FDIState.linkReset || statePrev === FDIState.disabled ||
-      statePrev === FDIState.linkError)
-  requester.io.clearActive := !rdiActive || pmAgree
-  responder.io.clearActive := !rdiActive || pmAgree
-  requester.io.clearDown := leftDownState
-  responder.io.clearDown := leftDownState
+  // Each Active Entry needs a new handshake, which starts again when RDI leaves
+  // Active and ends with a down state. A request that has left stays open until
+  // its response arrives or RDI is down.
+  requester.io.clearActive := !rdiActive || lsmDown
+  requester.io.activeLost := !rdiUp
+  requester.io.lsmDown := lsmDown
 
-  // Only LinkError resets an outstanding PM handshake
-  requester.io.clearPm := state === FDIState.linkError
-  responder.io.clearPending := state === FDIState.linkError
+  // Once LinkReset or Disabled is agreed, the timeouts for Active must not turn
+  // it into LinkError. Our answer counts as soon as it is queued, as nothing
+  // removes it, and the remote's even in the cycle in which a timeout expires.
+  val goesDown = lsmDown || responder.io.answersDown ||
+    agreeLinkReset || agreeDisabled ||
+    fsm.io.linkResetAgreed || fsm.io.disabledAgreed
+  val activeTimesEnd = goesDown || requester.io.rspDownComes
+  requester.io.goesDown := goesDown
+  initSM.io.goesDown := activeTimesEnd
+
+  val rdiEntersRetrain = retrainStatus && rdiPrev =/= RDIState.retrain
+  requester.io.retrainStarts := rdiEntersRetrain
+  responder.io.retrainStarts := rdiEntersRetrain
+
+  // Remote doesn't repeat its request after a Retrain, so our answer counts
+  // until the LSM has been in Active. The next Retrain ends that.
+  val rdiBack = RegInit(true.B)
+  when(inActiveColumn) {
+    rdiBack := false.B
+  }.elsewhen(rdiActive) {
+    rdiBack := true.B
+  }
+  val activeAnswerOver = state === FDIState.retrain && !rdiBack && !rdiActive
+  responder.io.activeAnswerOver := activeAnswerOver
+  responder.io.clearActive := remoteDown || linkUntrained
+
+  // No response can come once RDI is down, so our request doesn't time out
+  requester.io.clearDown := leftDownState || !rdiUp
+
+  // Handshakes for power management and parity continue through a Retrain and
+  // end with their Link. A request before the next Link is trained is from the
+  // old one.
+  requester.io.clearPm := state === FDIState.linkError || !rdiUp
+  responder.io.clearPending := state === FDIState.linkError || remoteDown ||
+    linkUntrained
 
   requester.io.rx.valid := io.sb_rcv.valid
   requester.io.rx.bits := io.sb_rcv.bits
@@ -234,8 +347,7 @@ class AdapterLSM(
   initSM.io.rx.valid := io.sb_rcv.valid
   initSM.io.rx.bits := io.sb_rcv.bits
 
-  // Req.Active goes on lp_state_req Active. A PM exit uses the held Active with
-  // no NOP edge.
+  // Exit from power management needs no NOP before Active
   val pmExit = state === FDIState.l1 || state === FDIState.l2 ||
     (state === FDIState.retrain && fsm.io.retrainFromPm)
   requester.io.reqActive := io.fdi_lp_state_req === FDIStateReq.active && (
@@ -244,39 +356,25 @@ class AdapterLSM(
         initSM.io.state === LinkInitState.FDI_BRINGUP) ||
         state === FDIState.retrain))
   )
-  requester.io.reqLinkReset := askLinkReset
-  requester.io.reqDisable := askDisable
 
-  // Registered, so the stall logic from other modules does not add to the
-  // sideband transmit valid path.
+  requester.io.reqLinkReset := askLinkReset && !lsmDown &&
+    !fsm.io.linkResetAgreed
+  requester.io.reqDisable := askDisable &&
+    (!lsmDown || state === FDIState.linkReset) && !fsm.io.disabledAgreed
+
+  // Register, to break the path from the stall logic to the sideband
   val stallAcked = RegNext(stallDone, false.B)
 
-  // Both sides send a PM request in Streaming, so it stays owed in PM until it
-  // is sent
-  val inPm = state === FDIState.l1 || state === FDIState.l2
-  val pmOwed = RegInit(false.B)
-  val pmOwedL2 = RegInit(false.B)
-  val plAsksPm = plAsksL1 || plAsksL2
-  when(rose(requester.io.sentReqPm) || !(state === FDIState.active || inPm)) {
-    pmOwed := false.B
-  }.elsewhen(state === FDIState.active && plAsksPm && stallAcked) {
-    pmOwed := true.B
-    pmOwedL2 := plAsksL2
-  }
-  requester.io.reqL1 := pmOwed && !pmOwedL2
-  requester.io.reqL2 := pmOwed && pmOwedL2
-
-  // A remote request for the same state lifts the retry floor
-  requester.io.peerAskedPm := (plAsksL1 && responder.io.peerReqL1) ||
-    (plAsksL2 && responder.io.peerReqL2)
   responder.io.rxActiveReady := rxActive.io.rxActive
 
-  // Outside Active and Active.PMNAK no data path needs a stall
+  initSM.io.timeoutCycles := io.timeoutCycles
+  requester.io.timeoutCycles := io.timeoutCycles
+
+  // Only Active and Active.PMNAK need a stall
   responder.io.fdiStallDone := !inActiveColumn || stallAcked
   responder.io.lsmState := state
-  responder.io.plStateReq := io.fdi_lp_state_req
 
-  // Responses go first, because each one retires a remote transaction
+  // Responses go first, as each completes a request of the remote
   io.sb_snd.valid := responder.io.tx.valid || requester.io.tx.valid ||
     initSM.io.tx.valid
   io.sb_snd.bits := Mux(
@@ -288,39 +386,35 @@ class AdapterLSM(
   requester.io.tx.rdy := io.sb_rdy && !responder.io.tx.valid
   initSM.io.tx.rdy := io.sb_rdy && !responder.io.tx.valid &&
     !requester.io.tx.valid
+  for (tx <- Seq(responder.io.tx, requester.io.tx, initSM.io.tx)) {
+    tx.left := io.sb_left
+    tx.dropped := !io.rdi_pl_inband_pres
+    tx.next := io.sb_next
+  }
+  io.sb_drop := responder.io.tx.drop || requester.io.tx.drop ||
+    initSM.io.tx.drop
 
-  // ===========================================================================
-  // rx_active handshake
-  // ===========================================================================
-  // After this side answers LinkReset or Disable, the remote can still send. So
-  // receive stays open until an RDI stall, RDI leaving Active, the 8 ms bound
-  // or the remote's answer.
+  // Remote can send words after our answer, so the receiver stays open
+  // until RDI leaves Active, the remote answers or the timeout expires. A stall
+  // of RDI doesn't end this, as it can also lead to a Retrain.
   val rspHold = RegInit(false.B)
-  val rspHoldTimer = RegInit(
-    0.U(math.max(1, log2Ceil(sbParams.lsmRequestTimeoutCycles)).W)
-  )
   val rspHoldExpired = RegInit(false.B)
   when(
-    !inActiveColumn || !rdiActive || io.rdi_pl_stallreq || rspHoldExpired ||
+    !inActiveColumn || !rdiActive || rspHoldExpired ||
       requester.io.rcvdRspLinkReset || requester.io.rcvdRspDisable
   ) {
     rspHold := false.B
   }.elsewhen(answeredLinkReset || answeredDisable) {
     rspHold := true.B
   }
-  when(!rspHold) {
-    rspHoldTimer := 0.U
-  }.elsewhen(rspHoldTimer =/= (sbParams.lsmRequestTimeoutCycles - 1).U) {
-    rspHoldTimer := rspHoldTimer + 1.U
-  }
 
-  // Registered, so the wide compare does not add to a timing path. The spec has
-  // no error encoding for this wait, so nothing is logged.
+  // Spec has no error code for this wait, so nothing is logged. The
+  // register breaks a long path.
   rspHoldExpired := rspHold &&
-    rspHoldTimer === (sbParams.lsmRequestTimeoutCycles - 1).U
+    PhyTimers.expired(PhyTimers.cyclesWaited(rspHold), io.timeoutCycles)
 
-  // A PM agreement stops receive at once, because both Protocol Layers are
-  // already stalled
+  // Both Protocol Layers are already stalled for power management, so the
+  // receiver shuts at once
   val rxQuiesce = fsm.io.linkErrorQuiesce || fsm.io.pmAgreed ||
     ((fsm.io.linkResetAgreed || fsm.io.disabledAgreed) && !rspHold)
   rxActive.io.enable := Mux(
@@ -329,36 +423,39 @@ class AdapterLSM(
     !rxQuiesce && initSM.io.rxActiveReqEnable
   )
 
-  // The rising edge is allowed only in Reset, Retrain or Active
-  rxActive.io.stateAllowsAssert := state === FDIState.reset ||
-    state === FDIState.retrain || state === FDIState.active
+  // Only in Reset, Retrain or Active, as the spec forbids a rise in a down
+  // state, which comes next once agreed
+  rxActive.io.stateAllowsAssert := (state === FDIState.reset ||
+    state === FDIState.retrain || state === FDIState.active) &&
+    !fsm.io.linkResetAgreed && !fsm.io.disabledAgreed
   rxActive.io.lpRxActiveSts := io.fdi_lp_rx_active_sts
+  rxActive.io.pathShut := io.rx_path_shut
+  io.rx_path_wanted := rxActive.io.pathWanted
 
   // ===========================================================================
   // RDI state request
   // ===========================================================================
-  // The Protocol Layer may stop asking once it is stalled, so the Retrain
-  // request holds until RDI reports Retrain or LinkError.
+  // Holds until RDI shows Retrain, as the Protocol Layer may stop asking once
+  // it is stalled. It ends with its Link.
+  val linkOver = rdiDown || linkEnding
   val retrainHeld = RegInit(false.B)
-  when(
-    retrainStatus || io.rdi_pl_state_sts === RDIState.linkError ||
-      !inActiveColumn
-  ) {
+  when(retrainStatus || linkOver || !inActiveColumn) {
     retrainHeld := false.B
   }.elsewhen(retrainRequest) {
     retrainHeld := true.B
   }
+
   val rdiDesired = WireDefault(RDIStateReq.nop)
   switch(state) {
     is(FDIState.reset) {
       when(initSM.io.wantRdiActive) { rdiDesired := RDIStateReq.active }
     }
     is(FDIState.active, FDIState.activePmNak) {
-      // Ask only while RDI is Active. In any other RDI state the LSM is about
-      // to follow it, and RDI can't be asked out of Retrain.
+      // Only while RDI is Active. It can't be asked to leave Retrain, and in
+      // other states the LSM is about to follow it.
       when(rdiActive) {
         rdiDesired := Mux(
-          retrainRequest || retrainHeld,
+          (retrainRequest && !linkOver) || retrainHeld,
           RDIStateReq.retrain,
           RDIStateReq.active
         )
@@ -368,8 +465,7 @@ class AdapterLSM(
       when(activeReqEdgeReg) { rdiDesired := RDIStateReq.active }
     }
 
-    // RDI stays Active through FDI PM. RdiStateRequestSM adds the NOP if RDI
-    // goes to Retrain.
+    // RdiStateRequestSM adds the NOP if RDI goes to Retrain
     is(FDIState.l1, FDIState.l2) {
       rdiDesired := RDIStateReq.active
     }
@@ -377,8 +473,7 @@ class AdapterLSM(
       when(fsm.io.linkErrorRecoveryReady) { rdiDesired := RDIStateReq.active }
     }
 
-    // Once RDI reports the state the request is NOP, so an RDI that returns to
-    // Reset by itself is not asked back
+    // NOP afterwards, so an RDI that returns to Reset isn't asked back
     is(FDIState.disabled) {
       rdiDesired := Mux(fsm.io.rdiDone, RDIStateReq.nop, RDIStateReq.disabled)
     }
@@ -387,26 +482,23 @@ class AdapterLSM(
     }
   }
 
-  // An Active request can take RDI out of LinkReset or Disabled, so none goes
-  // out while the LSM still owes that state
-  val owesRdiDown = takeLinkReset || takeDisable || rdiLinkResetPending ||
-    rdiDisablePending || fsm.io.linkResetAgreed || fsm.io.disabledAgreed
-  when(
-    (rdiIs(RDIState.linkReset) || rdiIs(RDIState.disabled)) && owesRdiDown
-  ) {
+  // Active would take RDI out of LinkReset or Disabled, so it waits until the
+  // LSM has entered the down state that is due
+  val owesDownState = linkEnding || takeLinkReset || takeDisable ||
+    rdiLinkResetPending || rdiDisablePending || fsm.io.linkResetAgreed ||
+    fsm.io.disabledAgreed || linkResetLeftOpen || disableLeftOpen
+  when(!rdiUp && !lsmDown && owesDownState) {
     rdiDesired := RDIStateReq.nop
   }
   rdiRequest.io.desired := rdiDesired
   rdiRequest.io.plStateSts := io.rdi_pl_state_sts
 
-  // ===========================================================================
-  // FDI outputs
-  // ===========================================================================
-  // pl_inband_pres stays 1 until FDI moves to Active or LinkError, so a
-  // LinkError that is only requested does not clear it
+  // High until FDI enters Active or LinkError. It doesn't rise for a Link that
+  // went down as the exchange ended.
   val inbandPresReg = RegInit(false.B)
   when(state === FDIState.reset) {
-    inbandPresReg := initSM.io.fdiPlInbandPres
+    inbandPresReg := initSM.io.fdiPlInbandPres &&
+      (inbandPresReg || (rdiUp && !linkEnding))
   }.elsewhen(
     state === FDIState.linkError || state === FDIState.disabled ||
       state === FDIState.linkReset
@@ -418,37 +510,48 @@ class AdapterLSM(
 
   io.fdi_pl_state_sts := state
   io.fdi_pl_rx_active_req := rxActive.io.plRxActiveReq
-  io.fdi_pl_inband_pres := inbandPresReg
+
+  // Low at once in these states, as FDI can be in one for a single clock
+  io.fdi_pl_inband_pres := inbandPresReg && state =/= FDIState.linkError &&
+    state =/= FDIState.disabled && state =/= FDIState.linkReset
   io.rdi_lp_linkerror := fsm.io.rdiLpLinkError
   io.rdi_lp_state_req := rdiRequest.io.lpStateReq
   io.linkmgmt_stallreq := fsm.io.stallReq
   io.link_state := state
-  io.param_exch_success := initSM.io.paramExchSuccess
+  io.link_ending := linkEnding
+
+  // RDI can be up for the next Link before the LSM has followed
+  io.param_exch_success := initSM.io.paramExchSuccess && !linkOver
   io.adv_cap_sent := initSM.io.advCapSent
   io.invalid_param_exchange := initSM.io.invalidParamExchange
 
-  // ===========================================================================
-  // Timeouts
-  // ===========================================================================
-  // Error encoding 0011b. The remote answered our Active Request, but its own
-  // did not follow within 8 ms.
-  require(sbParams.lsmRequestTimeoutCycles > 1)
-  val activeTimerWidth =
-    math.max(1, log2Ceil(sbParams.lsmRequestTimeoutCycles))
-  val activeEntryTimer = RegInit(0.U(activeTimerWidth.W))
-  val awaitingPeerActiveReq = requester.io.sentReqActive &&
-    requester.io.rcvdRspActive && !responder.io.peerReqActive
-  val activeEntryTimedOut =
-    activeEntryTimer === (sbParams.lsmRequestTimeoutCycles - 1).U
-  when(!awaitingPeerActiveReq || !rdiActive || requester.io.stallSeen) {
-    activeEntryTimer := 0.U
-  }.elsewhen(!activeEntryTimedOut) {
-    activeEntryTimer := activeEntryTimer + 1.U
-  }
-  val activeEntryTimeout = awaitingPeerActiveReq && activeEntryTimedOut
+  // Error code 0011b means that the remote answered our Active request but
+  // didn't send its own within 8 ms. A Stall restarts the time. A late request
+  // from the old Link also counts as received.
+  val peerActiveComes = io.sb_rcv.valid &&
+    AdapterLinkMsg.isRegular(io.sb_rcv.bits, SBM.LINKMGMT_ADAPTER0_REQ_ACTIVE)
+  val peerActiveCame = RegInit(false.B)
+  peerActiveCame := (peerActiveCame &&
+    !(activeAnswerOver && responder.io.sentRspActive) || peerActiveComes) &&
+    !remoteDown && (rdiActive || !linkUntrained)
 
-  // The priority only picks which reason is logged, because every reason
-  // escalates the same way
+  // Stall after our answer doesn't extend the time
+  val peerActiveStalled = io.sb_rcv.valid && (
+    AdapterLinkMsg.isStall(
+      io.sb_rcv.bits,
+      SBM.LINKMGMT_ADAPTER0_REQ_ACTIVE
+    ) || !requester.io.rcvdRspActive && AdapterLinkMsg.isStall(
+      io.sb_rcv.bits,
+      SBM.LINKMGMT_ADAPTER0_RSP_ACTIVE
+    )
+  )
+  val peerActiveWaiting = requester.io.leftReqActive && !peerActiveCame &&
+    rdiActive && !peerActiveStalled && !activeTimesEnd
+  val peerActiveTimer = PhyTimers.cyclesWaited(peerActiveWaiting)
+  val activeEntryTimeout = peerActiveWaiting && requester.io.rcvdRspActive &&
+    PhyTimers.expired(peerActiveTimer, io.timeoutCycles)
+
+  // Order only selects the logged reason
   io.timeout.valid := initSM.io.paramExchTimeout || requester.io.timeout ||
     activeEntryTimeout
   io.timeout.bits.enc := Mux(
@@ -469,38 +572,4 @@ class AdapterLSM(
     ),
     Mux(activeEntryTimeout, "b001".U(3.W), 0.U(3.W))
   )
-
-  // ===========================================================================
-  // Verification
-  // ===========================================================================
-  block(Verification) {
-    when(
-      io.sb_snd.valid && (SBMsgCompare(io.sb_snd.bits, SBM.ADVCAP_ADAPTER) ||
-        SBMsgCompare(io.sb_snd.bits, SBM.LINKMGMT_ADAPTER0_REQ_ACTIVE) ||
-        SBMsgCompare(io.sb_snd.bits, SBM.LINKMGMT_ADAPTER0_RSP_ACTIVE))
-    ) {
-      assert(
-        rdiActive,
-        "AdvCap and the Active negotiation may not go out before RDI Active"
-      )
-    }
-
-    // The rx_active handshake comes before Rsp.Active
-    when(
-      io.sb_snd.valid &&
-        SBMsgCompare(io.sb_snd.bits, SBM.LINKMGMT_ADAPTER0_RSP_ACTIVE)
-    ) {
-      assert(
-        rxActive.io.rxActive,
-        "Rsp.Active was offered before the rx_active handshake completed"
-      )
-    }
-
-    // A PM request on RDI may go only after every FDI is in PM
-    assert(
-      io.rdi_lp_state_req =/= RDIStateReq.l1 &&
-        io.rdi_lp_state_req =/= RDIStateReq.l2,
-      "the Adapter must never request a PM state on RDI"
-    )
-  }
 }

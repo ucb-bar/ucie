@@ -1,33 +1,54 @@
-/*
-  Sends one sideband message and waits for one reference message
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
-import edu.berkeley.cs.uciedigital.sideband._
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.SidebandParams
+import edu.berkeley.cs.uciedigital.sideband._
 
-class SidebandMessageExchanger(sbParams: SidebandParams) extends Module {
+/** Sends one sideband message and waits for one from the remote, in either
+  * order.
+  *
+  *   - `req` has to stay high until the message is sent, or it may never leave.
+  *   - `exchDone` is high from the end of both until `clear`.
+  *   - Reply is valid for one cycle and has to be read then.
+  *   - Only the expected message is taken from the sideband. All others stay
+  *     for other modules.
+  *
+  * Parameters remove the ports for the reply and for the two halves of the
+  * exchange where they aren't used.
+  */
+class SidebandMessageExchanger(
+    sbParams: SidebandParams,
+    readsReply: Boolean = true,
+    readsSent: Boolean = true,
+    readsReceived: Boolean = true
+) extends Module {
   val io = IO(new Bundle {
     val req = Flipped(Valid(UInt(sbParams.sbNodeMsgWidth.W)))
     val rxRefBitPattern =
       Flipped(Valid(MixedVec(UInt(5.W), UInt(8.W), UInt(8.W))))
-    val resp = Valid((UInt(sbParams.sbNodeMsgWidth.W)))
-    val msgSent = Output(Bool())
-    val msgReceived = Output(Bool())
+    val resp =
+      Option.when(readsReply)(Valid(UInt(sbParams.sbNodeMsgWidth.W)))
+    val msgSent = Option.when(readsSent)(Output(Bool()))
+    val msgReceived = Option.when(readsReceived)(Output(Bool()))
     val exchDone = Output(Bool())
     val clear = Input(Bool())
     val sbLaneIo = new SidebandLaneIO(sbParams)
   })
 
+  // Reply is valid for one cycle. The other two stay high until `clear`.
+  def reply: Valid[UInt] = io.resp.get
+  def sent: Bool = io.msgSent.get
+  def received: Bool = io.msgReceived.get
+
   val msgSent = RegInit(false.B)
   val msgReceived = RegInit(false.B)
 
-  io.resp.bits := io.sbLaneIo.rx.bits.data
-  io.resp.valid := false.B
+  io.resp.foreach { resp =>
+    resp.bits := io.sbLaneIo.rx.bits.data
+    resp.valid := false.B
+  }
 
-  // Hold io.req.valid until msgSent, or the message can be lost
   io.sbLaneIo.tx.valid := !msgSent && io.req.valid
   io.sbLaneIo.tx.bits.data := io.req.bits
   io.sbLaneIo.rx.ready := false.B
@@ -43,9 +64,9 @@ class SidebandMessageExchanger(sbParams: SidebandParams) extends Module {
     io.sbLaneIo.rx.ready := true.B
     msgReceived := true.B
 
-    // Callers read resp.bits in this cycle, which is a long path from
-    // sbLaneIo.rx.bits.data. If it fails timing, register the reference first.
-    io.resp.valid := true.B
+    // Long path from sbLaneIo.rx.bits.data. If it fails timing, register the
+    // reference first.
+    io.resp.foreach(_.valid := true.B)
   }
 
   when(io.clear) {
@@ -53,15 +74,16 @@ class SidebandMessageExchanger(sbParams: SidebandParams) extends Module {
     msgReceived := false.B
   }
 
-  io.msgSent := msgSent
-  io.msgReceived := msgReceived
+  io.msgSent.foreach(_ := msgSent)
+  io.msgReceived.foreach(_ := msgReceived)
 
   io.exchDone := msgSent && msgReceived
 }
 
+/** Default inputs for an exchanger that isn't in use. */
 object SidebandMessageExchanger {
-  // A caller overrides this in the sub-state that uses the exchanger. The
-  // reference is derived from the port, so it cannot differ from the MixedVec.
+  // State that uses the exchanger overrides these. The reference takes its
+  // widths from the port, so they always match.
   def tieOff(x: SidebandMessageExchanger): Unit = {
     x.io.req.valid := false.B
     x.io.req.bits := 0.U

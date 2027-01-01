@@ -538,6 +538,7 @@ class CodegenSpec extends AnyFunSpec {
       )
       assert(result.contains("reg_write64(base + UCIE_RST, 0x0ULL);"))
       assert(result.contains("base + UCIE_REMOTE_RX_TERMINATED"))
+      assert(result.contains("base + UCIE_PART_CAP_RSVD"))
       assert(result.contains("base + UCIE_PHY_CAP_RSVD"))
       // The default bring-ups leave the clock mode and postamble at reset
       for (
@@ -548,6 +549,7 @@ class CodegenSpec extends AnyFunSpec {
         )
       ) {
         assert(!setup.contains("set_strobe_in_active"))
+        assert(!setup.contains("UCIE_PART_CAP_RSVD"))
         assert(!setup.contains("UCIE_PHY_CAP_RSVD"))
         assert(!setup.contains("UCIE_REMOTE_RX_TERMINATED"))
       }
@@ -580,8 +582,8 @@ class CodegenSpec extends AnyFunSpec {
               .sum
         }.get
       assert(
-        at("rx_clock_mode") - at(
-          "phy_cap_rsvd_2_0"
+        at("part_rx_clock_mode") - at(
+          "part_cap_rsvd_2_0"
         ) == Codegen.rxClockModeCapLsb
       )
       assert(

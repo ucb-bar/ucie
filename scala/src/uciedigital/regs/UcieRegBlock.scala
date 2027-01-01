@@ -1,14 +1,21 @@
-/*
-  The UCIe register block IO and map builder
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
+import freechips.rocketchip.diplomacy.SimpleDevice
 import freechips.rocketchip.regmapper.RegField
+import freechips.rocketchip.resources.{
+  Description,
+  ResourceBindings,
+  ResourceString
+}
 
+/** Signals between the registers and the layers. */
 class UcieRegBlockIO(params: UcieRegParams) extends Bundle {
   val linkReset = Input(Bool())
+
+  // Low while the controller is in reset. The registers keep their values then,
+  // so a bit that waits for the controller has to be cleared.
+  val controllerUp = Input(Bool())
   val adapterToRegs = Input(new AdapterToRegs)
   val regsToAdapter = Output(new RegsToAdapter)
   val phyToRegs = Input(new PhyToRegs(params.numModules))
@@ -17,6 +24,7 @@ class UcieRegBlockIO(params: UcieRegParams) extends Bundle {
   val regsToLink = Output(new RegsToLink)
   val mailboxSideband = new MailboxToSideband
   val sidebandRegTarget = new SidebandRegTargetIO
+
   val vendorToPhy =
     if (params.hasVendorPhyBlock)
       Some(Output(new VendorToPhy(params.slots)))
@@ -31,7 +39,9 @@ class UcieRegBlockIO(params: UcieRegParams) extends Bundle {
     if (params.hasVendorD2dBlock) Some(Input(new D2dToVendor)) else None
 }
 
-// A named set, so a new source does not change callers that ignore them
+/** The four interrupts, by name so that a new one doesn't change modules that
+  * don't use it.
+  */
 final case class UcieIrqs(
     linkEvent: Bool,
     linkError: Bool,
@@ -41,10 +51,37 @@ final case class UcieIrqs(
   def toSeq: Seq[Bool] = Seq(linkEvent, linkError, training, plError)
 }
 
+/** Names of the four interrupts. */
 object UcieIrqs {
-  val count = 4
+  // As in the device tree, in the order of `toSeq`
+  val names = Seq("link-event", "link-error", "training", "pl-error")
+  val count = names.size
 }
 
+/** Device tree entry of the registers. Software finds an interrupt by its name,
+  * not its position.
+  */
+class UcieRegDevice(devname: String, compatible: String, interrupts: Boolean)
+    extends SimpleDevice(devname, Seq(compatible)) {
+  override def describe(resources: ResourceBindings): Description = {
+    val Description(name, mapping) = super.describe(resources)
+    val names = Option.when(interrupts)(
+      "interrupt-names" -> UcieIrqs.names.map(ResourceString(_))
+    )
+    Description(name, mapping ++ names)
+  }
+}
+
+/** Register block with its ports, its register map and its interrupts.
+  *
+  * `build` creates the whole map, which the chip's bus and the remote both
+  * access. An interrupt is a level that stays high until software has handled
+  * its cause.
+  *
+  * Registers may keep running while the controller is reset, with
+  * `controllerUp` low. They may not be reset alone, or the status shows a
+  * change of the Link that never happened.
+  */
 object UcieRegBlock {
   def build(
       io: UcieRegBlockIO,
@@ -54,7 +91,7 @@ object UcieRegBlock {
   ): (Seq[RegField.Map], UcieIrqs) = {
     val alloc = params.allocation
     val (stickyReset, nonStickyReset) = UcieResets(implicitReset, io.linkReset)
-    val f = new RegFieldTypes(stickyReset, nonStickyReset)
+    val f = new RegFieldTypes(stickyReset, nonStickyReset, io.controllerUp)
 
     val dvsec = new UcieLinkDvsecRegs(
       f,
@@ -70,6 +107,10 @@ object UcieRegBlock {
       adapterMerged.headerLog1.bits := dvsec.mailboxHeaderLog1.bits
     }
     adapterMerged.headerLog1Rearm := dvsec.mailboxHeaderLog1Rearm
+
+    // Without a vendor block the capability is that of the build settings
+    val partCapability = Wire(new PhyCapabilityFields)
+    partCapability := PhyCapabilityFields.fromParams(params.phyCapability)
     val block =
       new D2DPhyRegisterBlock(
         f,
@@ -77,10 +118,11 @@ object UcieRegBlock {
         io.regsToAdapter,
         io.phyToRegs,
         io.regsToPhy,
+        partCapability,
         params
       )
 
-    // Kept in a val, because its interrupt output is used below
+    // Named, as its interrupt is used below
     val phyVendor: Option[(PhyVendorRegBlock, BigInt)] =
       alloc.phyVendorBase.map { b =>
         (
@@ -94,12 +136,15 @@ object UcieRegBlock {
         )
       }
 
+    phyVendor.foreach { case (v, _) => partCapability := v.partCapability }
+
     val d2dVendor: Option[(D2dVendorRegBlock, BigInt)] =
       alloc.d2dVendorBase.map { b =>
         (
           new D2dVendorRegBlock(
             f,
             params,
+            phyVendor.map(_._1.vendorId).getOrElse(params.vendorId.U(16.W)),
             io.d2dToVendor.get,
             io.vendorToD2d.get
           ),
@@ -116,7 +161,6 @@ object UcieRegBlock {
         base + alloc.d2dPhyBase
       ) ++ vendorEntries
 
-    // The vendor blocks give these two. A build without one drives it false.
     (
       entries,
       UcieIrqs(

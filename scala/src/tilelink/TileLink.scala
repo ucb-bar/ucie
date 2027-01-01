@@ -1,23 +1,25 @@
 package edu.berkeley.cs.uciedigital.tilelink
 
 import chisel3._
-import edu.berkeley.cs.uciedigital.logphy.DefaultTuner
 import chisel3.util._
-import freechips.rocketchip.prci._
-import org.chipsalliance.cde.config.Parameters
-import freechips.rocketchip.tilelink._
+import edu.berkeley.cs.uciedigital.logphy.DefaultTuner
 import edu.berkeley.cs.uciedigital.phy._
+import edu.berkeley.cs.uciedigital.phy.macros.SbSerialIO
 import edu.berkeley.cs.uciedigital.phytest._
-import edu.berkeley.cs.uciedigital.top.{UcieDigitalTopParams}
-import freechips.rocketchip.diplomacy.{SimpleDevice, AddressSet}
+import edu.berkeley.cs.uciedigital.utils.Sync3
+import freechips.rocketchip.diplomacy.{
+  AddressSet,
+  IdRange,
+  RegionType,
+  SimpleDevice,
+  TransferSizes
+}
+import freechips.rocketchip.prci._
+import freechips.rocketchip.tilelink._
+import freechips.rocketchip.util.AsyncQueue
+import org.chipsalliance.cde.config.Parameters
 import org.chipsalliance.diplomacy._
 import org.chipsalliance.diplomacy.lazymodule._
-import edu.berkeley.cs.uciedigital.phy.macros.SbSerialIO
-import edu.berkeley.cs.uciedigital.utils.Sync3
-import freechips.rocketchip.util.AsyncQueue
-import freechips.rocketchip.diplomacy.RegionType
-import freechips.rocketchip.diplomacy.TransferSizes
-import freechips.rocketchip.diplomacy.IdRange
 import testchipip.soc.ChipletIO
 
 class UcieBumpsIO(
@@ -190,61 +192,36 @@ class UcieTL(
   val analogRegsClockNode = ClockSourceNode(Seq(ClockSourceParameters()))
   val sidebandClockNode = ClockSourceNode(Seq(ClockSourceParameters()))
 
-  val defaultUcieDigitalParams = UcieDigitalTopParams.default()
-  // The digital stack is built to this instance's Lane count, not the default.
-  // Otherwise a narrower build fails on a Vec length mismatch at the mainband
-  // handover. maxLinkWidth follows (UcieDigitalTopParams.validate)
-  val ucieAfeParams =
-    defaultUcieDigitalParams.logPhy.afe.copy(mbLanes = params.numLanes)
+  // Digital stack is built to this instance's Lane count, so that a
+  // narrower build fits at the mainband handover.
+  val ucieSettings = params.settings.withLanes(params.numLanes)
+  val defaultUcieDigitalParams = ucieSettings.topParams
+  val ucieAfeParams = ucieSettings.afeParams
   // Rx termination per rate is the controller's to set (every leg on or off,
   // `PhySignalTranslation`), from the vendor block's `rx_term_at_rate`, which
-  // resets to `terminatedAtRate` and software can rewrite for its channel
-  // (sec 5.4.3: package, rate and reach decide). Out of reset every rate is
-  // terminated, as `setup_ucie` terminates every lane for PhyTest: the
-  // partner tri-states lanes between training patterns, which is exactly
-  // where the RX aligner looks for a burst start, and an unterminated bump
-  // reads x there in simulation (noise, on silicon).
-  // `ucieRxTermFromPhyTest` hands termination back to PhyTest's `RES_ON`.
+  // software can rewrite for its channel. `ucieRxTermFromPhyTest` hands
+  // termination back to PhyTest's `RES_ON`.
   val ucieRegParams = defaultUcieDigitalParams.regs
     .copy(
       baseAddress = params.ucieRegsBaseAddress,
-      numModules = 1,
-      maxLinkWidth = params.numLanes,
+      resetMinCycles = params.controllerSidebandParams.resetMinResidencyCycles,
+      linkErrorMinCycles =
+        params.controllerSidebandParams.linkErrorMinResidencyCycles,
       includeRegNode = false,
       includeInterruptNode = false,
-      phyCapability = defaultUcieDigitalParams.regs.phyCapability.copy(
-        terminatedAtRate =
-          edu.berkeley.cs.uciedigital.common.SpeedMode.gtsPerCode
-            .map(_ -> true)
-            .toMap,
-        // Out of reset this receiver asks its partner for a free-running
-        // forwarded clock in ACTIVE (MBINIT.PARAM clock mode). In strobe mode
-        // a TX parks the clock 16 UI after each burst, the spec's minimum,
-        // but the RX tile hands a word over only 31 UI after it ends, its
-        // handoff registers take it a word later, and everything after them,
-        // the aligner through the adapter, runs on the same divided clock. A
-        // parked clock would leave each burst's tail in that pipeline until the
-        // next burst, so a TileLink request waiting for its own response never
-        // gets it. The spec's high park
-        // also adds two edges, which move this RX's words 2 UI. Software
-        // that knows its partner sends a longer postamble, which keeps the
-        // edges (`remote_rx_postamble_words`), rewrites this field to allow
-        // strobe (`set_strobe_in_active`).
-        rxClockModeSupport = 0x2
-      ),
-      // TRAIN_TIMING resets to the controller's training timeout
-      trainTimeoutCycles = params.controllerSidebandParams.trainingTimeoutCycles
+      // Every 8 ms timer register resets to the controller's training timeout
+      trainTimeoutCycles =
+        params.controllerSidebandParams.trainingTimeoutCycles,
+      handshakeTimeoutCycles =
+        params.controllerSidebandParams.trainingTimeoutCycles,
+      adapterTimeoutCycles =
+        params.controllerSidebandParams.trainingTimeoutCycles
     )
-  // `Phy` derives txDivClk from the main clock and rxDivClk from the received
-  // forwarded clock, so the two mainband domains are separate here and the
-  // synchronisers are required. UcieDigitalTop keeps the single-lclk setup.
   val ucieDigitalParams = defaultUcieDigitalParams.copy(
     adapter = defaultUcieDigitalParams.adapter
       .copy(sideband = params.controllerSidebandParams),
     logPhy = defaultUcieDigitalParams.logPhy
       .copy(
-        afe = ucieAfeParams,
-        separateDivClocks = true,
         sideband = params.controllerSidebandParams
       ),
     regs = ucieRegParams
@@ -929,21 +906,24 @@ class UcieTL(
       // crossing rxDivClk -> childClock. Muxed with the tl-path ValidFramer
       // output by mode. The select is the copy synchronised into rxDivClk.
       val rxAQ = Module(
-        new AsyncQueue(
+        new UcieRxQueue(
           chiselTypeOf(ucieDigital.io.chipFacingIo.mainbandRx.bits),
           params.queueParams
         )
       )
-      rxAQ.io.enq.bits := ucieDigital.io.chipFacingIo.mainbandRx.bits
+      rxAQ.rxClock := digitalClkRst.rxDivClk
+      rxAQ.rxReset := digitalClkRst.rxDivRst
+      rxAQ.chipClock := childClock
+      rxAQ.chipReset := childReset
+      rxAQ.in.valid := ucieDigital.io.chipFacingIo.mainbandRx.valid && rxSelUcie
+      rxAQ.in.bits := ucieDigital.io.chipFacingIo.mainbandRx.bits
+      rxAQ.drop := ucieDigital.io.chipFacingIo.rxDrop
+      rxAQ.clear := ucieDigital.io.chipFacingIo.rxClear
+      rxAQ.out.ready := selUcie
       // sec 10.1.2 allows no back pressure in the receive direction, so
       // mainbandRx is Valid with no ready. The queue must absorb every beat, or
       // the beat is lost. Checked on the enqueue clock, rxDivClk.
-      withClockAndReset(digitalClkRst.rxDivClk, digitalClkRst.rxDivRst) {
-        assert(
-          !rxAQ.io.enq.valid || rxAQ.io.enq.ready,
-          "chipFacing RX queue overflowed: sec 10.1.2 forbids back pressure, so this beat is lost"
-        )
-      }
+      //
       // It can fill: credits bound how many frames the partner has
       // outstanding, not how fast they come, which is up to one per cycle of
       // the slower of the partner's chip clock and rxDivClk. A slower chip
@@ -952,25 +932,16 @@ class UcieTL(
       // controller as an uncorrectable error, which takes the link down, and
       // stops the frames after it, which would land out of step. Only the
       // controller's reset clears it.
-      val rxAQOverflow = withClockAndReset(
-        digitalClkRst.rxDivClk,
-        digitalClkRst.rxDivRst.asAsyncReset
-      ) {
-        val flag = RegInit(false.B)
-        when(rxAQ.io.enq.valid && !rxAQ.io.enq.ready) { flag := true.B }
-        flag
+      withClockAndReset(digitalClkRst.rxDivClk, digitalClkRst.rxDivRst) {
+        assert(
+          !rxAQ.overflow,
+          "chipFacing RX queue overflowed: sec 10.1.2 forbids back pressure, so this beat is lost"
+        )
       }
-      rxAQ.io.enq.valid := ucieDigital.io.chipFacingIo.mainbandRx.valid &&
-        rxSelUcie && !rxAQOverflow
       ucieDigital.io.chipFacingIo.rxOverflow :=
         withClockAndReset(phy.io.clkRst.sbClk, sbRst) {
-          Sync3(rxAQOverflow)
+          Sync3(rxAQ.overflow)
         }
-      rxAQ.io.enq_clock := digitalClkRst.rxDivClk
-      rxAQ.io.enq_reset := digitalClkRst.rxDivRst
-      rxAQ.io.deq_clock := childClock
-      rxAQ.io.deq_reset := childReset
-      rxAQ.io.deq.ready := selUcie
 
       // Sideband RX: like the mainband's ValidFramer, frames are taken as they
       // arrive. Credit flow keeps room in the A/D buffers for every frame the
@@ -982,14 +953,14 @@ class UcieTL(
         sbTl.io.rx.bits.pad(params.numLanes * Phy.SerdesRatio),
         Mux(
           selUcie,
-          rxAQ.io.deq.bits.data,
+          rxAQ.out.bits.data,
           validFramer.io.digital.bits.asUInt
         )
       )
       val framedValid = Mux(
         selSbTl,
         sbTl.io.rx.valid,
-        Mux(selUcie, rxAQ.io.deq.valid, validFramer.io.digital.valid)
+        Mux(selUcie, rxAQ.out.valid, validFramer.io.digital.valid)
       )
 
       protocolRx.valid := framedValid

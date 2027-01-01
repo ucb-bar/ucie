@@ -1,13 +1,10 @@
-/*
-  Sideband messages from the Logical PHY to the remote's Logical PHY
- */
-
 package edu.berkeley.cs.uciedigital.sideband
 
 import chisel3._
 import chisel3.util._
 import edu.berkeley.cs.uciedigital.sideband._
 
+/** Creates the messages between the two Physical Layers. */
 object PhyLinkMsg {
   def create(
       base: MixedVec[UInt],

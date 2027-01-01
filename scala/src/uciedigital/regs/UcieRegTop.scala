@@ -1,17 +1,13 @@
-/*
-  The diplomatic top of the UCIe register region
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
-import org.chipsalliance.cde.config.Parameters
-import org.chipsalliance.diplomacy.lazymodule._
-import freechips.rocketchip.prci.{ClockSinkDomain, ClockSinkParameters}
-import freechips.rocketchip.diplomacy.{AddressSet, SimpleDevice}
-import freechips.rocketchip.tilelink.TLRegisterNode
+import freechips.rocketchip.diplomacy.AddressSet
 import freechips.rocketchip.interrupts.{IntSourceNode, IntSourcePortSimple}
+import freechips.rocketchip.prci.{ClockSinkDomain, ClockSinkParameters}
+import freechips.rocketchip.tilelink.TLRegisterNode
+import org.chipsalliance.cde.config.Parameters
 
+/** Ports of the registers, with the interrupts. */
 class UcieRegTopIO(params: UcieRegParams) extends UcieRegBlockIO(params) {
   val linkEventIrq =
     if (params.includeInterruptNode) None else Some(Output(Bool()))
@@ -23,12 +19,20 @@ class UcieRegTopIO(params: UcieRegParams) extends UcieRegBlockIO(params) {
     if (params.includeInterruptNode) None else Some(Output(Bool()))
 }
 
+/** Register block on the chip's bus, with its interrupts. Both ports are
+  * optional. Without both, this module builds nothing, and the chip has to
+  * create the register map with `UcieRegBlock.build`.
+  */
 class UcieRegTop(val params: UcieRegParams, val beatBytes: Int = 4)(implicit
     p: Parameters
 ) extends ClockSinkDomain(ClockSinkParameters()) {
   val allocation = params.allocation
 
-  val device = new SimpleDevice("ucie-regs", Seq("ucbbar,ucie-regs"))
+  val device = new UcieRegDevice(
+    "ucie-regs",
+    "ucbbar,ucie-regs",
+    interrupts = params.includeInterruptNode
+  )
 
   val node: Option[TLRegisterNode] =
     if (params.includeRegNode) {
@@ -47,7 +51,13 @@ class UcieRegTop(val params: UcieRegParams, val beatBytes: Int = 4)(implicit
   val intNode: Option[IntSourceNode] =
     if (params.includeInterruptNode) {
       Some(
-        IntSourceNode(IntSourcePortSimple(num = 1, sources = UcieIrqs.count))
+        IntSourceNode(
+          IntSourcePortSimple(
+            num = 1,
+            sources = UcieIrqs.count,
+            resources = device.int
+          )
+        )
       )
     } else None
 
@@ -57,7 +67,6 @@ class UcieRegTop(val params: UcieRegParams, val beatBytes: Int = 4)(implicit
 
     val regMapEntries: Seq[freechips.rocketchip.regmapper.RegField.Map] =
       withClockAndReset(clock, reset) {
-        // With no node, the caller builds the map with UcieRegBlock.build
         if (node.isDefined || intNode.isDefined) {
           val (entries, irqs) = UcieRegBlock.build(io, reset, params)
           node.foreach { n =>

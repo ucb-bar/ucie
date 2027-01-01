@@ -1,12 +1,12 @@
-/*
-  A skid buffer. On a stall it holds the beat in dataReg and drops in.ready.
- */
-
 package edu.berkeley.cs.uciedigital.utils
 
 import chisel3._
 import chisel3.util._
 
+/** Buffer for one word, so that a stall reaches the sender one cycle later. An
+  * empty buffer passes a word on in the same cycle. The sender must not be
+  * valid in reset, as the word would show at the output.
+  */
 class SkidBuffer(dataWidth: Int) extends Module {
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(UInt(dataWidth.W)))

@@ -1,20 +1,33 @@
-/*
-  The PHY vendor register block (Block ID 3h) for software training
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
 import chisel3.util._
 import edu.berkeley.cs.uciedigital.common._
+import edu.berkeley.cs.uciedigital.config.{AfeParams, UcieTiming}
 import edu.berkeley.cs.uciedigital.logphy.{
   LogPhyTrainerParams,
   MainbandClockWaveform,
-  TxClockPhase,
-  TrainingTestType
+  TrainingTestType,
+  TxClockPhase
 }
 import freechips.rocketchip.regmapper.RegField
 
+/** Offsets of the vendor registers that other files use. */
+object PhyVendorOffsets {
+  val PartCapability = 0x98
+  val PhyWords = 0xa0
+  val VendorId = 0xb0
+}
+
+/** Physical Layer's vendor registers. Through them software trains the Link
+  * itself, recalibrates in Active and sets the timers and the capabilities of
+  * the part.
+  *
+  *   - Job is held until the trainer takes it. A command bit acts once and
+  *     reads 0 again. Each result stays until software discards it.
+  *   - Timers reset to the spec's values for a control clock of 800 MHz.
+  *     Another clock needs other values from the build or from software.
+  */
 class PhyVendorRegBlock(
     f: RegFieldTypes,
     params: UcieRegParams,
@@ -26,25 +39,44 @@ class PhyVendorRegBlock(
 
   def customRegs: Seq[(Int, Seq[RegField])] = Seq.empty
 
-  val headerRows: Seq[(Int, Seq[RegField])] =
-    VendorBlockHeader.rows(f, params.vendorId, BlockId, blockLength, "PHY")
+  // Vendor of these blocks. A chip maker with its own ID writes it here,
+  // and both vendor blocks show it. The remote can only read it.
+  private val vendorIdField = f.RWSLocal(
+    16,
+    params.vendorId,
+    "chip_vendor_id",
+    "VENDOR_ID ID in the headers of the vendor register blocks"
+  )
+  val vendorId: UInt = vendorIdField.reg
+  val vendorIdRows: Seq[(Int, Seq[RegField])] = Seq(
+    PhyVendorOffsets.VendorId -> Seq(
+      vendorIdField.field,
+      f.RsvdP(16, "vendor_id_rsvd_31_16")
+    )
+  )
 
-  // ===========================================================================
-  // Sizing and helpers
-  // ===========================================================================
+  val headerRows: Seq[(Int, Seq[RegField])] = VendorBlockHeader.rows(
+    f,
+    vendorId,
+    params.vendorId,
+    BlockId,
+    blockLength,
+    "PHY"
+  )
+
   val slots = params.slots
 
-  // Every built-in row sits below this
-  val FirstCustom: Int = 0x80
+  // All registers defined here are below this offset
+  val FirstCustom: Int = 0x100
 
-  // Four bits, because duplicates only have to outnumber an eight-deep queue
+  // Four bits, as `seq` only has to outnumber a queue of eight entries
   val SeqW = vIn.trainer.result.bits.seq.getWidth
 
-  // The low bits of the high half stay reserved where the code tags were, so no
-  // field moved when they went
+  // First flag in the high half of the result. The bits below are reserved.
   val ResultHiFlagLsb = 13
 
-  // seq tops both result halves, so software compares them for a torn read
+  // `seq` is on top of both halves, so software can detect that two reads
+  // belong to different results
   val resultLoUsed = slots.count + SeqW
   val resultHiUsed = ResultHiFlagLsb + 4 + SeqW
   require(
@@ -58,21 +90,19 @@ class PhyVendorRegBlock(
       s"${SeqW}-bit seq"
   )
 
-  // The bus can hold valid, so use the rising edge. It is one cycle late,
-  // because the payload registers change a cycle after the write.
-  def writePulse(fire: Bool): Bool = {
-    val d1 = RegNext(fire, false.B)
-    val d2 = RegNext(d1, false.B)
-    d1 && !d2
-  }
+  // Delayed by one cycle, as the payload registers change a cycle after the
+  // write. The mapper shows each write for one cycle, so two in a row are two
+  // commands.
+  def writePulse(fire: Bool): Bool = RegNext(fire, false.B)
 
-  // A zero-width RegField is illegal, and some widths can be zero
+  // RegField doesn't allow a width of zero
   def rsvdPTail(used: Int, name: String): Seq[RegField] =
     if (used >= 32) Seq.empty else Seq(f.RsvdP(32 - used, name))
   def rsvdZTail(used: Int, name: String): Seq[RegField] =
     if (used >= 32) Seq.empty else Seq(f.RsvdZ(32 - used, name))
 
-  // Set wins over the clear, because a refusal in the clear cycle is new
+  // Set has priority over the clear, as a refusal in the same cycle is a new
+  // one
   val clearFlags = WireDefault(false.B)
   def sticky(set: Bool): Bool = {
     val r = RegInit(false.B)
@@ -87,46 +117,47 @@ class PhyVendorRegBlock(
   // LINK_INTEGRATION (0x38), LINK_TERMINATION (0x3C) and TRAIN_MODE (0x40)
   // ===========================================================================
   val linkRows: Seq[(Int, Seq[RegField])] = {
-    val remoteTerm = f.RW(
+    // Software has to set this, as the sideband doesn't tell how the remote
+    // terminates. It can only disable what the table per rate below enables.
+    // Sticky, as a setting for the channel.
+    val remoteTerm = f.RWS(
       1,
-      0,
+      1,
       "remote_rx_terminated",
-      "LINK_INTEGRATION Remote partner's Rx termination (0 unterminated, 1 terminated)"
+      "LINK_INTEGRATION 0 if the remote's Receiver is never terminated, 1 " +
+        "if the table of rates counts"
     )
-
-    // The spec leaves this to the implementation, so it is a vendor row
     vOut.remoteRxTerminated := remoteTerm.reg.asBool
 
-    // The spec's postamble is a minimum. A partner Receiver that needs more
-    // to hand on a burst's last word gets it here, for strobe mode in
-    // Active and in the training that follows the clock mode. Sticky, as
-    // policy.
+    // For a remote Receiver that needs more edges than the spec's minimum to
+    // pass on the last word of a burst. Applies in strobe mode, in Active and
+    // in training with the negotiated clock mode. Sticky, as a setting for the
+    // remote.
     val postambleWidth = MainbandClockWaveform.postambleWordsWidth
     val remotePostamble = f.RWS(
       postambleWidth,
       0,
       "remote_rx_postamble_words",
-      "LINK_INTEGRATION Forwarded clock postamble our Transmitter sends after each burst in strobe mode, in Active and in MBTRAIN from VALTRAINCENTER through LINKSPEED, in whole mainband words (serializer ratio UI each); 0 for the spec's 16 UI (32 UI at quarter rate)"
+      "LINK_INTEGRATION Words of clock after each burst, for the remote's " +
+        "Receiver. 0 is the 16 UI of the spec, or 32 UI at quarter rate. " +
+        "Don't change it while a burst is on its way"
     )
     vOut.remoteRxPostambleWords := remotePostamble.reg
 
-    // The spec alternates a strobe-mode park between high and low. A
-    // fallback in case a high park misbehaves: park low in every gap.
+    // In strobe mode the spec parks the clock alternately high and low. This
+    // parks it low in every pause, in case a high level causes problems.
     val parkLow = f.RWS(
       1,
       0,
       "tx_clk_park_low",
-      "LINK_INTEGRATION 1: our Transmitter parks the forwarded clock low in every clock-gated gap in Active instead of alternating high and low (not per the spec; a fallback); 0: alternate, per the spec"
+      "LINK_INTEGRATION Parks a stopped clock low each time. Not per the spec"
     )
     vOut.txClkParkLow := parkLow.reg.asBool
 
-    // This die's Rx termination at each rate, bit i for SpeedMode code i
-    // (Table 9-8 order, 4 GT/s in bit 0). The PHY terminates at the
-    // operating rate when its bit and PHY Control's Rx Terminated Control
-    // are both set, as Rx Termination Status reports. Sec 5.4.3 makes the
-    // choice a matter of package, rate and channel reach, so software sets
-    // it for its channel; it resets to the integration's `terminatedAtRate`.
-    // Sticky, as policy, so a Link reset keeps it.
+    // Rx termination at each rate, bit i for SpeedMode code i, used only with
+    // Rx Terminated Control. Rx Termination Status shows the result. Software
+    // sets it, as the spec's choice depends on package, rate and channel reach.
+    // Sticky, as a setting for the channel.
     val rates = SpeedMode.all.length
     val termAtRate = f.RWS(
       rates,
@@ -135,6 +166,17 @@ class PhyVendorRegBlock(
       "LINK_TERMINATION Rx termination per data rate, bit i for rate code i (1 terminated)"
     )
     vOut.rxTermAtRate := termAtRate.reg
+
+    // Remote's termination, which decides the idle level of our data Lanes
+    // and Track. Resets to our own, as the remote is most often another chip of
+    // this build.
+    val remoteTermAtRate = f.RWS(
+      rates,
+      UcieRegParams.rxTermAtRateBits(params.phyCapability),
+      "remote_rx_term_at_rate",
+      "LINK_TERMINATION Remote partner's Rx termination per data rate, bit i for rate code i (1 terminated)"
+    )
+    vOut.remoteRxTermAtRate := remoteTermAtRate.reg
 
     Seq(
       0x38 -> Seq(
@@ -148,35 +190,39 @@ class PhyVendorRegBlock(
       ),
       0x3c -> Seq(
         termAtRate.field,
-        f.RsvdP(32 - rates, s"link_termination_rsvd_31_$rates")
+        remoteTermAtRate.field,
+        f.RsvdP(32 - 2 * rates, s"link_termination_rsvd_31_${2 * rates}")
       )
     )
   }
 
-  // Sticky, like TRAIN_TIMING, because they are policy
+  // Sticky, like TRAIN_TIMING, as these are settings and not commands
   val swJobsEn = f.RWS(
     1,
     0,
     "train_sw_jobs_en",
-    "TRAIN_MODE Software drives the jobs (0: the hardware side finishes each sub-state at once). Read only in RESET, see train_sts_sw_active"
+    "TRAIN_MODE Software tunes in training. Taken over in RESET"
   )
   val hwFullRate = f.RWS(
     1,
     0,
     "train_hw_full_rate",
-    "TRAIN_MODE The hardware side advertises Target Link Speed (0: 4 GT/s, as its reset codes hold only there). For software that has set the PHY up for every rate up to it. Read only in RESET"
+    "TRAIN_MODE Trains to the target speed with nobody tuning, so set the " +
+      "PHY up for every rate up to it first. 0 stays at 4 GT/s. Taken over in " +
+      "RESET"
   )
   val autoFinishEn = f.RWS(
     1,
     0,
     "train_auto_finish_en",
-    "TRAIN_MODE Finish a sub-state in hardware once the sec 4.5 residency falls below the watermark"
+    "TRAIN_MODE Hardware finishes a state once its time left is below the " +
+      "watermark"
   )
   val tsOverride = f.RWS(
     1,
     0,
     "train_ts_override_en",
-    "TRAIN_MODE Take a link operation's pattern and counts from Training Setup 1/2 rather than sec 4.5.1's per-state constants"
+    "TRAIN_MODE Tests take pattern and counts from Training Setup 1 and 2"
   )
   val irqEn = f.RWS(
     1,
@@ -188,7 +234,7 @@ class PhyVendorRegBlock(
     LogPhyTrainerParams.residencyWidth,
     0,
     "train_finish_watermark",
-    "TRAIN_MODE Control-clock cycles of margin to keep in front of sec 4.5's deadline"
+    "TRAIN_MODE Clocks to keep in hand before the state's timeout"
   )
 
   vOut.tsOverrideEnable := tsOverride.reg.asBool
@@ -197,32 +243,31 @@ class PhyVendorRegBlock(
   tCtrl.autoFinishEn := autoFinishEn.reg.asBool
   tCtrl.finishWatermark := finishWatermark.reg
 
-  // includeInterruptNode sends this to a diplomatic node or to a raw port
   val trainingIrq: Bool = irqEn.reg.asBool && (tSts.fifoLevel =/= 0.U)
 
   // ===========================================================================
-  // TRAIN_JOB (0x4c)
+  // TRAIN_JOB (0x4c) to TRAIN_TIMING (0x6c)
   // ===========================================================================
   val jobTestKind = f.RW(
     1,
     0,
     "train_job_test_kind",
-    "TRAIN_JOB 0: sec 4.5.1.1/4.5.1.3 point test, 1: sec 4.5.1.2/4.5.1.4 eye width sweep"
+    "TRAIN_JOB 0 is a point test, 1 an eye width sweep"
   )
   val jobPhase = f.RW(
     2,
     0,
     "train_job_clock_phase",
-    "TRAIN_JOB Table 4-5 phase: 0 Center, 1 Left, 2 Right"
+    "TRAIN_JOB 0 center, 1 left, 2 right"
   )
   val jobSubstate = f.RW(
     LTSMState().getWidth,
     0,
     "train_job_substate",
-    "TRAIN_JOB The sec 9.5.3.34 sub-state code this job was built for; a job naming a different one is refused"
+    "TRAIN_JOB State this job is for. A job for another one is refused"
   )
 
-  // Held until taken, because the trainer takes jobs only in one window
+  // Held until taken, as the trainer accepts jobs only at certain times
   val jobGo = f.W1SPending(
     tSts.jobTaken,
     "train_job_go",
@@ -245,17 +290,15 @@ class PhyVendorRegBlock(
     )
   )
 
-  // An undefined LTSMState encoding matches no state, so it is refused
+  // Undefined code of LTSMState matches no state, so the job is refused
   tCtrl.job.bits.substate := LTSMState.safe(jobSubstate.reg)._1
 
-  // ===========================================================================
-  // TRAIN_CTRL (0x50), TRAIN_STS (0x54) and TRAIN_RESIDENCY (0x58)
-  // ===========================================================================
   val ctrlFinish = f.RWautoClear(
     true.B,
     false.B,
     "train_ctrl_finish",
-    "TRAIN_CTRL Leave this sub-state now (W1S)"
+    "TRAIN_CTRL Leave this sub-state now, or end the remote's sweep if it " +
+      "waits for that, and then the sub-state goes on (W1S)"
   )
   val ctrlAbort = f.RWautoClear(
     true.B,
@@ -285,7 +328,7 @@ class PhyVendorRegBlock(
     true.B,
     false.B,
     "train_ctrl_phase_done",
-    "TRAIN_CTRL The clock phase train_sts_phase asks for is set (W1S)"
+    "TRAIN_CTRL Clock phase train_sts_phase asks for is set (W1S)"
   )
   val ctrlClear = f.RWautoClear(
     true.B,
@@ -305,11 +348,8 @@ class PhyVendorRegBlock(
   val refusedFlag = sticky(tSts.refused)
   val overflowFlag = sticky(tSts.overflow)
 
-  // ===========================================================================
-  // TRAIN_EDGES (0x68) and TRAIN_TIMING (0x6c)
-  // ===========================================================================
-  // Our Transmitter's edges, which the remote's Rx eye sweep is told. The
-  // spec gives them no unit, so they are whatever software found.
+  // Eye edges of our Transmitter, reported to the remote's Rx eye sweep.
+  // The spec defines no unit, so software writes its own measurement.
   val edgesLeft = f.RWS(
     8,
     0,
@@ -325,19 +365,232 @@ class PhyVendorRegBlock(
   tCtrl.ourEdges.left := edgesLeft.reg
   tCtrl.ourEdges.right := edgesRight.reg
 
-  // Bring up may stretch or drop the 8 ms, though only 8 to 12 ms complies
+  // Software may extend or disable the 8 ms during bring-up, but only 8 to 12
+  // ms complies with the spec
   val timeoutCycles = f.RWS(
     LogPhyTrainerParams.residencyWidth,
     params.trainTimeoutCycles,
     "train_timeout_cycles",
-    "TRAIN_TIMING Residency timeout of each training state in sideband clock cycles, 0 for none"
+    "TRAIN_TIMING Residency timeout of each training state in control clock " +
+      "cycles, 0 for none"
   )
   tCtrl.timeoutCycles := timeoutCycles.reg
 
   // ===========================================================================
-  // CAL_CTRL (0x70) and CAL_STATUS (0x74)
+  // Timers, HANDSHAKE_TIMING (0x80) to ADAPTER_TIMING (0x8c)
   // ===========================================================================
-  // Software completes the MBINIT.CAL, TXSELFCAL and RXCLKCAL calibrations
+  // Reset to the spec's times at 800 MHz. Sticky, as they depend on the clock
+  // of the part and not on one training.
+  val handshakeTimeout = f.RWS(
+    UcieTiming.timerWidth,
+    params.handshakeTimeoutCycles,
+    "handshake_timeout_cycles",
+    "HANDSHAKE_TIMING Timeout of each sideband and RDI handshake in control " +
+      "clock cycles, 0 for none"
+  )
+  val resetMin = f.RWS(
+    UcieTiming.timerWidth,
+    params.resetMinCycles,
+    "reset_min_cycles",
+    "RESET_TIMING Shortest stay in RESET in control clock cycles"
+  )
+  val linkErrorMin = f.RWS(
+    UcieTiming.timerWidth,
+    params.linkErrorMinCycles,
+    "link_error_min_cycles",
+    "LINKERROR_TIMING Shortest stay of RDI in LinkError in control clock " +
+      "cycles. Keep it above the 8 ms that both dies may need to go down."
+  )
+
+  // Separate from the Physical Layer's timeout, so that one can be disabled
+  // while the other still ends an access that the remote never answers
+  val adapterTimeout = f.RWS(
+    UcieTiming.timerWidth,
+    params.adapterTimeoutCycles,
+    "adapter_timeout_cycles",
+    "ADAPTER_TIMING Timeout of the parameter exchange, each Adapter " +
+      "handshake and each remote register access in control clock cycles, " +
+      "0 for none"
+  )
+  vOut.adapterTimeout := adapterTimeout.reg
+  vOut.timers.handshakeTimeout := handshakeTimeout.reg
+  vOut.timers.resetMin := resetMin.reg
+  vOut.timers.linkErrorMin := linkErrorMin.reg
+
+  val timerRows: Seq[(Int, Seq[RegField])] = Seq(
+    0x80 -> Seq(
+      handshakeTimeout.field,
+      f.RsvdP(32 - UcieTiming.timerWidth, "handshake_timing_rsvd")
+    ),
+    0x84 -> Seq(
+      resetMin.field,
+      f.RsvdP(32 - UcieTiming.timerWidth, "reset_timing_rsvd")
+    ),
+    0x88 -> Seq(
+      linkErrorMin.field,
+      f.RsvdP(32 - UcieTiming.timerWidth, "linkerror_timing_rsvd")
+    ),
+    0x8c -> Seq(
+      adapterTimeout.field,
+      f.RsvdP(32 - UcieTiming.timerWidth, "adapter_timing_rsvd")
+    )
+  )
+
+  // Each bit stays set from its fault until the next reset
+  val faultRows: Seq[(Int, Seq[RegField])] = {
+    val faults = Seq(
+      (
+        vIn.sidebandFaults.routeFromAdapter,
+        "sb_fault_route_adapter",
+        "Adapter sent a packet with a sender or destination that the " +
+          "spec doesn't define"
+      ),
+      (
+        vIn.sidebandFaults.routeFromPhy,
+        "sb_fault_route_phy",
+        "PHY sent a packet with a sender or destination that the spec " +
+          "doesn't define"
+      ),
+      (
+        vIn.sidebandFaults.routeFromRemote,
+        "sb_fault_route_remote",
+        "Remote sent a packet with a sender or destination that the " +
+          "spec doesn't define"
+      ),
+      (
+        vIn.sidebandFaults.unhandledMessage,
+        "sb_fault_unhandled",
+        "Remote sent the PHY a message that it had no use for"
+      ),
+      (
+        vIn.sidebandFaults.rxQueueFull,
+        "sb_fault_rx_queue_full",
+        "Received packet found its queue full, and it or a later one may " +
+          "be lost"
+      ),
+      (
+        vIn.sidebandFaults.parity,
+        "sb_fault_parity",
+        "Received packet had a parity error"
+      ),
+      (
+        vIn.sidebandFaults.packetLost,
+        "sb_fault_rx_packet_lost",
+        "Received packet stopped before its end"
+      )
+    )
+    Seq(
+      0x90 -> (faults.map { case (seen, name, desc) =>
+        f.RO(1, seen, name, s"SIDEBAND_FAULTS $desc")
+      } :+ f.RsvdZ(32 - faults.length, "sideband_faults_rsvd"))
+    )
+  }
+
+  // ===========================================================================
+  // PART_CAPABILITY (0x98) and PHY_WORDS (0xa0)
+  // ===========================================================================
+  // PHY Capability is read only, so firmware describes the part here, with the
+  // same bits. Only local software may write it, or the remote could change
+  // what this die offers. Used in RESET, so it has to be set before training.
+  val partCapability: PhyCapabilityFields = Wire(new PhyCapabilityFields)
+  val partRows: Seq[(Int, Seq[RegField])] = {
+    val pc = params.phyCapability
+    def flag(x: Boolean): Int = if (x) 1 else 0
+    val terminated = f.RWSLocal(
+      1,
+      flag(pc.terminatedLink),
+      "part_terminated_link",
+      "PART_CAPABILITY Terminated Link, as PHY Capability shows it"
+    )
+    val txEq = f.RWSLocal(
+      1,
+      flag(pc.txEqSupport),
+      "part_txeq_support",
+      "PART_CAPABILITY TXEQ supported"
+    )
+    val vswing = f.RWSLocal(
+      5,
+      pc.txVswingCode,
+      "part_tx_vswing",
+      "PART_CAPABILITY Supported Tx Vswing encoding"
+    )
+    val clockMode = f.RWSLocal(
+      2,
+      pc.rxClockModeSupport,
+      "part_rx_clock_mode",
+      "PART_CAPABILITY Rx Clock Mode support <=32 GT/s"
+    )
+    val clockPhase = f.RWSLocal(
+      2,
+      pc.rxClockPhaseSupport,
+      "part_rx_clock_phase",
+      "PART_CAPABILITY Rx Clock Phase support <=32 GT/s"
+    )
+    val tarr = f.RWSLocal(
+      1,
+      flag(pc.tarrSupport),
+      "part_tarr_support",
+      "PART_CAPABILITY TARR support"
+    )
+    partCapability.terminatedLink := terminated.reg.asBool
+    partCapability.txEqSupport := txEq.reg.asBool
+    partCapability.txVswingCode := vswing.reg
+    partCapability.rxClockMode := clockMode.reg
+    partCapability.rxClockPhase := clockPhase.reg
+    partCapability.tarrSupport := tarr.reg.asBool
+
+    Seq(
+      PhyVendorOffsets.PartCapability -> Seq(
+        f.RsvdP(3, "part_cap_rsvd_2_0"),
+        terminated.field,
+        txEq.field,
+        vswing.field,
+        f.RsvdP(1, "part_cap_rsvd_10"),
+        clockMode.field,
+        clockPhase.field,
+        f.RsvdP(2, "part_cap_rsvd_16_15"),
+        tarr.field,
+        f.RsvdP(14, "part_cap_rsvd_31_18")
+      )
+    )
+  }
+
+  // Words that our own PHY can hold, as calculated by the build. Software
+  // corrects them before training if the chip holds more. Only this die's
+  // software may write them, as they decide which of our own tests pass.
+  val wordsRows: Seq[(Int, Seq[RegField])] = {
+    val width = AfeParams.wordsInPhyWidth
+    val txWords = f.RWSLocal(
+      width,
+      params.txWordsInPhy,
+      "tx_words_in_phy",
+      "PHY_WORDS Edges our PHY needs at most to send a word it took. Our Lanes " +
+        "stay on for as long after a pattern"
+    )
+    val rxWords = f.RWSLocal(
+      width,
+      params.rxWordsInPhy,
+      "rx_words_in_phy",
+      "PHY_WORDS Words our PHY can still hold once the remote's clock has " +
+        "stopped. A test may miss as many at its end and still pass"
+    )
+    vOut.txWordsInPhy := txWords.reg
+    vOut.rxWordsInPhy := rxWords.reg
+
+    Seq(
+      PhyVendorOffsets.PhyWords -> Seq(
+        txWords.field,
+        f.RsvdP(8 - width, s"phy_words_rsvd_7_$width"),
+        rxWords.field,
+        f.RsvdP(24 - width, s"phy_words_rsvd_31_${8 + width}")
+      )
+    )
+  }
+
+  // ===========================================================================
+  // Calibration, CAL_CTRL (0x70) and RECAL_CTRL (0x44)
+  // ===========================================================================
+  // Software completes the calibrations of MBINIT.CAL, TXSELFCAL and RXCLKCAL
   val swCalDone = f.RWautoClear(
     true.B,
     false.B,
@@ -356,22 +609,21 @@ class PhyVendorRegBlock(
         1,
         tSts.calPending,
         "cal_pending",
-        "CAL_STATUS A calibration has been asked for and is waiting to be answered"
+        "CAL_STATUS Calibration has been asked for and is waiting to be answered"
       ),
 
-      // No cal_kind, because TRAIN_STS.substate names the calibration.
-      // cal_pending exists because the sub-state starts before the request.
+      // TRAIN_STS.substate shows which calibration is meant. cal_pending is
+      // needed as the state starts before the request.
       f.RsvdZ(31, "cal_status_rsvd_31_1")
     ),
 
-    // There is no remote Tx Vswing register in the spec, so this is a vendor
-    // row
+    // Spec has no register for the remote's Tx Vswing
     0x78 -> Seq(
       f.RO(
         5,
         tSts.remoteSwing.bits,
         "param_partner_tx_vswing",
-        "PARAM_STATUS The partner's advertised Tx voltage swing from {MBINIT.PARAM configuration req} Data[8:4]"
+        "PARAM_STATUS Tx voltage swing that the remote advertised"
       ),
       f.RsvdZ(2, "param_status_rsvd_6_5"),
       f.RO(
@@ -383,36 +635,33 @@ class PhyVendorRegBlock(
       f.RsvdZ(24, "param_status_rsvd_31_8")
     ),
 
-    // The remote's eye edge report, so it is read-only
+    // Eye edges that the remote reported
     0x7c -> Seq(
       f.RO(
         8,
         tSts.remoteEdges.bits.left,
         "partner_eye_left",
-        "PARTNER_EYE sec 4.5.1.4 step 7 Data[7:0], the partner's reported left edge in its own PI phase code steps"
+        "PARTNER_EYE Left edge the remote measured, in its own phase steps"
       ),
       f.RO(
         8,
         tSts.remoteEdges.bits.right,
         "partner_eye_right",
-        "PARTNER_EYE sec 4.5.1.4 step 7 Data[15:8]; right minus left is the margin the partner measured"
+        "PARTNER_EYE Right edge the remote measured, in its own phase steps"
       ),
       f.RO(
         1,
         tSts.remoteEdges.valid,
         "partner_eye_valid",
-        "PARTNER_EYE A sweep has reported since the last teardown, so the edges above describe something"
+        "PARTNER_EYE Sweep has reported since the last teardown, so the edges above describe something"
       ),
       f.RsvdZ(15, "partner_eye_rsvd_31_17")
     )
   )
 
-  // ===========================================================================
-  // RECAL_CTRL (0x44) and RECAL_STATUS (0x48)
-  // ===========================================================================
-  // Our Receiver's runtime recalibration. Software starts it in Active,
-  // calibrates while the remote sends Track, may ask the remote to adjust its
-  // Transmitter, and finishes it.
+  // Runtime recalibration of our Receiver. Software starts it in Active,
+  // calibrates while the remote sends Track, can ask the remote to adjust its
+  // Transmitter, and ends it.
   val rCtrl = vOut.rxRecal
   val rSts = vIn.rxRecal
   val recalEnable = f.RW(
@@ -443,7 +692,8 @@ class PhyVendorRegBlock(
     9,
     0,
     "recal_rx_adjust_value",
-    "RECAL_CTRL Table 7-9 MsgInfo[8:0] of the adjust req, [8] the direction and [7:0] the delay in 1/64 UI"
+    "RECAL_CTRL Bits 7 to 0 are a delay in 1/64 UI. Bit 8 is 0 for more " +
+      "clock delay or less data delay, and 1 for the opposite"
   )
 
   rCtrl.enable := recalEnable.reg.asBool
@@ -467,38 +717,38 @@ class PhyVendorRegBlock(
         1,
         rSts.busy,
         "recal_rx_busy",
-        "RECAL_STATUS A recalibration started by software has not ended"
+        "RECAL_STATUS Recalibration started by software has not ended"
       ),
       f.RO(
         1,
         rSts.tracking,
         "recal_rx_tracking",
-        "RECAL_STATUS The remote answered the init req and sends Track, so our Receiver may calibrate"
+        "RECAL_STATUS Remote answered the init req and sends Track, so our Receiver may calibrate"
       ),
       f.RO(
         1,
         rSts.adjustPending,
         "recal_rx_adjust_pending",
-        "RECAL_STATUS An adjust req waits for its resp"
+        "RECAL_STATUS Adjust req waits for its resp"
       ),
       f.RO(
         2,
         rSts.lastStatus,
         "recal_rx_adjust_status",
-        "RECAL_STATUS Table 7-9 MsgInfo[1:0] of the last adjust resp, 01b compensated, 10b not, 11b Stall"
+        "RECAL_STATUS Remote's answer, 1 compensated, 2 not, 3 Stall"
       ),
       f.RO(
         1,
         rSts.timedOut,
         "recal_rx_timed_out",
-        "RECAL_STATUS The last adjust req got no resp in time, so the recalibration was finished"
+        "RECAL_STATUS Last adjust req got no resp in time, so the recalibration was finished"
       ),
       f.RsvdZ(26, "recal_status_rsvd_31_6")
     )
   )
 
   // ===========================================================================
-  // The rows themselves
+  // Rows of the training registers
   // ===========================================================================
   val trainerRows: Seq[(Int, Seq[RegField])] = Seq(
     0x40 -> Seq(
@@ -527,7 +777,7 @@ class PhyVendorRegBlock(
       f.RsvdP(25, "train_ctrl_rsvd_31_7")
     ),
     0x54 -> Seq(
-      f.RO(1, tSts.jobBusy, "train_sts_job_busy", "An operation is in flight"),
+      f.RO(1, tSts.jobBusy, "train_sts_job_busy", "Operation is in flight"),
       f.RO(
         1,
         tSts.waitingForJob,
@@ -539,13 +789,13 @@ class PhyVendorRegBlock(
         1,
         refusedFlag,
         "train_sts_refused",
-        "Sticky: the last job or command was rejected"
+        "Job or command was refused since this was last cleared"
       ),
       f.RO(
         1,
         overflowFlag,
         "train_sts_overflow",
-        "Sticky: a partner result was dropped with the queue full"
+        "Result from the remote was lost, as the queue was full"
       ),
       f.RsvdZ(1, "train_sts_rsvd_5"),
       f.RO(
@@ -558,7 +808,7 @@ class PhyVendorRegBlock(
         LTSMState().getWidth,
         tSts.substate.asUInt,
         "train_sts_substate",
-        "sec 9.5.3.34's code for the sub-state the LTSM is in"
+        "Training state now"
       ),
       f.RO(
         1,
@@ -570,19 +820,19 @@ class PhyVendorRegBlock(
         1,
         tSts.txHold,
         "train_sts_tx_hold",
-        "A test on our Transmitter runs, so no Tx timing parameter may move"
+        "Test on our Transmitter runs, so no Tx timing parameter may move"
       ),
       f.RO(
         1,
         tSts.rxHold,
         "train_sts_rx_hold",
-        "A test on our Receiver runs, so no Rx timing parameter may move"
+        "Test on our Receiver runs, so no Rx timing parameter may move"
       ),
       f.RO(
         1,
         tSts.phaseReq.valid,
         "train_sts_phase_req",
-        "The remote's Rx point test waits for the clock phase in train_sts_phase"
+        "Remote's Rx point test waits for the clock phase in train_sts_phase"
       ),
       f.RO(
         2,
@@ -594,7 +844,7 @@ class PhyVendorRegBlock(
         1,
         tSts.sweepWaiting,
         "train_sts_sweep_waiting",
-        "The remote's Rx eye sweep waits for train_ctrl_finish or train_ctrl_repeat"
+        "Remote's Rx eye sweep waits for train_ctrl_finish or train_ctrl_repeat"
       ),
       f.RsvdZ(
         32 - (13 + tSts.fifoLevel.getWidth + LTSMState().getWidth),
@@ -606,18 +856,19 @@ class PhyVendorRegBlock(
         LogPhyTrainerParams.residencyWidth,
         tSts.residencyLeft,
         "train_residency_left",
-        "sec 4.5's per-sub-state deadline counting down in control-clock cycles"
+        "Clocks left until the state's timeout"
       ),
       f.RsvdZ(32 - LogPhyTrainerParams.residencyWidth, "train_residency_rsvd")
     ),
 
-    // An aligned pair, with seq in both halves to detect a torn 64-bit read
+    // Both halves contain `seq`, so that two 32 bit reads can be checked
     0x60 -> (Seq(
       f.RO(
         slots.count,
         tSts.result.bits.passVec,
         "train_result_pass_vec",
-        "One bit per slot; at x16 bit 16 is Valid, 17 Track, 18/19 the clock pair"
+        "One bit for each Lane, then Valid, Track and the two clocks. Track " +
+          "and the clocks are 1 in every entry"
       )
     ) ++ rsvdZTail(resultLoUsed, "train_result_lo_rsvd") :+ f.RO(
       SeqW,
@@ -631,13 +882,13 @@ class PhyVendorRegBlock(
         1,
         tSts.result.bits.aggregatePass,
         "train_result_aggregate_pass",
-        "Every slot passed"
+        "Valid and the data Lanes in use passed, each or all together as the test compared them"
       ),
       f.RO(
         1,
         tSts.result.bits.isRemote,
         "train_result_is_remote",
-        "The partner measured this about our transmitter"
+        "Partner measured this about our transmitter"
       ),
       f.RsvdZ(1, "train_result_hi_rsvd_15"),
       f.RO(
@@ -665,7 +916,8 @@ class PhyVendorRegBlock(
 
   def entries(base: BigInt): Seq[RegField.Map] = {
     val builtIn =
-      headerRows ++ linkRows ++ trainerRows ++ calRows ++ recalRows
+      headerRows ++ linkRows ++ trainerRows ++ calRows ++ recalRows ++
+        timerRows ++ faultRows ++ partRows ++ wordsRows ++ vendorIdRows
     val occupied = builtIn.map(_._1).toSet
     require(
       builtIn.forall(_._1 < FirstCustom),

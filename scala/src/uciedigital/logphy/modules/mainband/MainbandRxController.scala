@@ -1,15 +1,23 @@
-/*
-  The mainband receive path from the Lanes to RDI
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
-import edu.berkeley.cs.uciedigital.rdi._
-import edu.berkeley.cs.uciedigital.common._
-import edu.berkeley.cs.uciedigital.utils._
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.config.{AfeParams, RdiParams}
+import edu.berkeley.cs.uciedigital.utils._
 
+/** Mainband receive path from the Lanes to RDI, on the receive word clock. It
+  * assembles the groups of a transfer and checks the framing of Valid.
+  *
+  *   - Transfer reaches RDI in the cycle in which its last UI arrives, wherever
+  *     its groups of 8 UI are in the words. There is no back pressure.
+  *   - Damaged Valid frame causes pl_error with its word, and pl_valid stays
+  *     low from there until LINKINIT.
+  *   - Outside Active nothing reaches RDI, and the training patterns go to the
+  *     pattern reader.
+  *
+  * Clock may stop after any burst. So the PHY has to deliver each word with an
+  * edge of its own, or the end of a burst waits for the next one.
+  */
 class MainbandRxController(
     afeParams: AfeParams,
     rdiParams: RdiParams,
@@ -37,7 +45,7 @@ class MainbandRxController(
   val nBytes = rdiParams.nBytes
   val nLanes = afeParams.mbLanes
   val serRatio = afeParams.mbSerializerRatio
-  val bytesPerLane = serRatio / 8 // bytes per Lane per word
+  val bytesPerLane = serRatio / 8 // bytes per Lane and word
 
   require(
     nLanes == 8 || nLanes == 16,
@@ -49,7 +57,8 @@ class MainbandRxController(
   val byteMap = new MainbandByteMap(nLanes, serRatio, nBytes)
   val widthMaps = byteMap.widths
   val groupsPerWord = bytesPerLane
-  // So at most one transfer ends in a word, and pl_valid has one to report
+
+  // At most one transfer ends in each word, so one pl_valid is enough
   require(nBytes / nLanes >= groupsPerWord, "a transfer must fill a word")
 
   val code = io.ctrl.localRxFunctionalLanes
@@ -59,15 +68,11 @@ class MainbandRxController(
     widthMaps.map(w => w.codeBits.U(3.W) -> (nBytes / w.active).U(idxW.W))
   )
 
-  // ===========================================================================
-  // Group gather
-  // ===========================================================================
-  // A transfer may start or end on any 8-UI group, so bytes are
-  // placed by data group, not by word
+  // Transfer may start or end at any group of 8 UI. So the bytes are placed
+  // by data group and not by word, and idle groups don't count.
   val rxGroupCtr = RegInit(0.U(idxW.W))
   val rxDataAccum = Reg(Vec(nBytes, UInt(8.W)))
 
-  // An idle group must not advance the group counter
   val rxWordBad = ValidFraming.isBad(io.lanes.bits.valid, serRatio)
   val rxWordHasData = ValidFraming.hasData(io.lanes.bits.valid, serRatio)
   val rxAccepting =
@@ -79,7 +84,8 @@ class MainbandRxController(
       .groups(rxBundle.valid, serRatio)
       .map(_ === ValidFraming.DataGroup.U(ValidFraming.GroupUI.W))
   )
-  // Where each group falls in the transfer, counting on into the next one
+
+  // Position of each group within the transfer, continuing into the next one
   val slotIdx =
     Seq.tabulate(groupsPerWord)(g => rxGroupCtr + PopCount(slotData.take(g)))
   val rxComplete = (0 until groupsPerWord)
@@ -98,8 +104,8 @@ class MainbandRxController(
     )
   }
 
-  // Byte i rides group i / active on the (i % active)th active Lane. A group
-  // past the end of this transfer goes to the same byte of the next one.
+  // Byte i is in group i / active, on active Lane i % active. A group after the
+  // end of this transfer goes to the same byte of the next one.
   val currentRxData = Wire(Vec(nBytes, UInt(8.W)))
   for (i <- 0 until nBytes) {
     val srcs = for (w <- widthMaps; g <- 0 until groupsPerWord) yield {
@@ -119,22 +125,20 @@ class MainbandRxController(
     }
   }
 
-  // The receive data path allows no back pressure
+  // Receive data path has no back pressure
   io.lanes.ready := true.B
 
-  // The PHY may squash pl_valid for a corrupt word
+  // PHY may suppress pl_valid for a damaged word
   io.rdi.plValid := rxAccepting && rxComplete && !rxWordBad
   io.rdi.plData := currentRxData.asUInt
 
-  // ===========================================================================
-  // Framing errors
-  // ===========================================================================
   val currentFramingError = io.lanes.valid && rxWordBad
 
-  // Only the LINKINIT reset clears it, so it lasts through its own retrain
+  // Only the reset in LINKINIT clears this, so it stays set through the Retrain
+  // that it causes
   val stickyError =
     if (asyncHistoryClear) {
-      // No flit arrives in LINKINIT, so the async release is safe
+      // No flit arrives in LINKINIT, so the asynchronous release is safe
       val sticky = withReset(
         (reset.asBool || io.ctrl.clearFramingHistory).asAsyncReset
       )(RegInit(false.B))
@@ -145,7 +149,8 @@ class MainbandRxController(
     } else {
       val sticky = RegInit(false.B)
 
-      // Set wins, because a corrupt word as the Link returns is a new error
+      // Set has priority, as a damaged word while the Link returns is a new
+      // error
       when(currentFramingError) {
         sticky := true.B
       }.elsewhen(io.ctrl.clearFramingHistory) {
@@ -154,28 +159,35 @@ class MainbandRxController(
       sticky
     }
 
-  // Sync3 needs a clean source, so the divided build crosses only the flop
+  // Sync3 needs a source without glitches, so with separate clocks only the
+  // flop crosses
   io.ctrl.validFramingError :=
     (if (asyncHistoryClear) stickyError else currentFramingError || stickyError)
 
-  // The error event is a rising edge, so this is the unlatched error
+  // Not stored, as the error event is the rising edge
   io.ctrl.framingErrorEvent := currentFramingError
 }
 
+/** Controls and status of the receive path. */
 class MainbandRxDomainCtrlIO(numMbLanes: Int) extends Bundle {
+  // From MainbandRxGate, which reads the echo
   val mainbandActive = Input(Bool())
+  val activeParked = Input(Bool())
+  val activeEcho = Output(Bool())
   val localRxFunctionalLanes = Input(UInt(3.W))
   val laneMaskRx = Input(UInt(numMbLanes.W))
   val linkInitReset = Input(Bool())
   val validFramingError = Output(Bool())
 }
 
-// rxDivClk can stop, so signals leaving this domain are levels.
-// All RDI receive signals are here, so pl_error arrives with its data.
+/** Complete receive path on its word clock. rxDivClk can stop, so signals that
+  * leave this domain are levels. All receive signals of RDI are created here,
+  * so pl_error arrives with its data.
+  */
 class MainbandRxDomain(
     afeParams: AfeParams,
     rdiParams: RdiParams,
-    separateDivClocks: Boolean = false
+    separateDivClocks: Boolean
 ) extends Module {
   val io = IO(new Bundle {
     val rdi = new Bundle {
@@ -194,26 +206,19 @@ class MainbandRxDomain(
 
   val bypass = !separateDivClocks
 
-  // Opens with no rxDivClk edge, because the clock can be parked.
-  // While parked it closes with no edge too, since the words that restart
-  // the clock are a retrain's patterns.
-  val mainbandActive =
-    if (bypass) io.ctrl.mainbandActive
-    else
-      Mux(
-        io.patternCross.rxParked,
-        io.ctrl.mainbandActive,
-        Sync3.setAsync(io.ctrl.mainbandActive)
-      )
+  val gate = MainbandRxGate.device(
+    io.ctrl.mainbandActive,
+    io.ctrl.activeParked,
+    bypass
+  )
+  val mainbandActive = gate.open
+  io.ctrl.activeEcho := gate.echo
   val localRxFunctionalLanes =
     Sync3.word(io.ctrl.localRxFunctionalLanes, bypass)
 
-  // Written while the Link is down, so a word crossing is safe
+  // Changes only while the Link is down, so it can cross as a word
   val laneMaskRx = Sync3.word(io.ctrl.laneMaskRx, bypass)
 
-  // ===========================================================================
-  // Modules
-  // ===========================================================================
   val rxController = Module(
     new MainbandRxController(afeParams, rdiParams, asyncHistoryClear = !bypass)
   )
@@ -221,7 +226,7 @@ class MainbandRxDomain(
   val patternReader =
     Module(new PatternReader(afeParams, restartOnRequest = true))
 
-  // Held at the seed through LINKINIT, so the first edge sees the seed
+  // Held at the seed during LINKINIT, so the first edge uses the seed
   val descrambler =
     if (bypass) Module(new MainbandRxDescrambler(afeParams))
     else {
@@ -235,24 +240,34 @@ class MainbandRxDomain(
   patternCross.io.cross <> io.patternCross
   patternCross.io.engine <> patternReader.io.interfaceIo
 
+  // No test runs in Active, and a start there would reset the descrambler
+  // during data. A request that wasn't served in training can still arrive
+  // here.
+  patternReader.io.interfaceIo.req.valid :=
+    patternCross.io.engine.req.valid && !mainbandActive
+
   val aligner = Module(new MainbandRxAligner(afeParams))
   aligner.io.in := io.analogRx.bits
   aligner.io.inValid := io.analogRx.valid
   aligner.io.active := mainbandActive
   val rxLaneBits = aligner.io.out
 
-  // ===========================================================================
-  // Receive path
-  // ===========================================================================
   patternReader.io.laneMaskRx := laneMaskRx
+  patternReader.io.wordsInPhy := patternCross.io.wordsInPhy
   patternReader.io.mbRxLaneIo := Mux(
     io.analogRx.valid,
     rxLaneBits,
     0.U.asTypeOf(chiselTypeOf(rxLaneBits))
   )
   patternReader.io.mbRxValid := io.analogRx.valid
+  patternReader.io.mbRxRawValid := io.analogRx.bits.valid
+  patternReader.io.mbRxWordStart := aligner.io.wordStart
+  patternReader.io.mbRxStartCrowded := aligner.io.startCrowded
+  patternReader.io.mbRxWordMoved := aligner.io.wordMoved
+  aligner.io.test := patternReader.io.testGrid
 
-  // Wait for a burst start, because a parked clock can deliver a stale word
+  // Parked clock can deliver an old word, so nothing counts before a burst
+  // starts
   val heldWord =
     if (bypass) false.B
     else {
@@ -265,21 +280,22 @@ class MainbandRxDomain(
       awaitBurst && !aligner.io.burstStart
     }
 
-  // Idle groups don't step it, judged on the aligned Valid Lane
+  // Idle groups don't advance it, as the aligned Valid Lane shows
   descrambler.io.in := rxLaneBits
   descrambler.io.advance :=
     io.analogRx.valid && io.analogRx.ready && mainbandActive && !heldWord
   descrambler.io.advanceWord :=
     !mainbandActive && patternReader.io.rxLfsrCtrl.increment
+  descrambler.io.wordGroups := patternReader.io.rxLfsrCtrl.groups
   patternReader.io.rxLfsrCtrl.pattern := descrambler.io.lfsrOutput
 
-  // The divided build applies the LINKINIT reset as the async hold above
+  // With separate clocks the reset in LINKINIT is the asynchronous hold above
   val readerReset = patternReader.io.rxLfsrCtrl.resetLfsr
   val descramblerReset =
     if (bypass) io.ctrl.linkInitReset || readerReset else readerReset
   descrambler.io.resetLfsr := descramblerReset
 
-  // No Lane mask, because the byte gather reads only functional Lanes
+  // Without a Lane mask, as the bytes are taken only from Lanes in use
   val descrambledRxBits = descrambler.io.out
 
   rxController.io.lanes.valid :=
@@ -287,7 +303,6 @@ class MainbandRxDomain(
   rxController.io.lanes.bits := descrambledRxBits
   rxController.io.ctrl.clear := !mainbandActive
 
-  // LINKINIT clears the framing history and the pl_valid squash
   rxController.io.ctrl.clearFramingHistory := io.ctrl.linkInitReset
   rxController.io.ctrl.localRxFunctionalLanes := localRxFunctionalLanes
   io.analogRx.ready := Mux(
@@ -297,7 +312,6 @@ class MainbandRxDomain(
   )
   io.ctrl.validFramingError := rxController.io.ctrl.validFramingError
 
-  // One pl_error pulse for each corrupt word
   val plErrorPulse =
     mainbandActive && rxController.io.ctrl.framingErrorEvent
   val suppressPlValidAfterError =

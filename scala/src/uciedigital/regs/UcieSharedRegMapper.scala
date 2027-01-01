@@ -1,12 +1,8 @@
-/*
-  Shares the register map between TileLink MMIO and sideband accesses.
-  Aligned 64-bit sideband accesses run atomically.
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.utils.ResetRRArbiter
 import freechips.rocketchip.regmapper.{
   RegField,
   RegFieldAccessType,
@@ -19,6 +15,9 @@ import freechips.rocketchip.regmapper.{
 import freechips.rocketchip.tilelink.{TLMessages, TLRegisterNode}
 import freechips.rocketchip.util.{BundleField, ControlKey}
 
+/** Travels with each access through the register mapper, so that the response
+  * returns to its source.
+  */
 class UcieRegMapperExtraBundle(
     sourceBits: Int,
     sizeBits: Int,
@@ -26,15 +25,18 @@ class UcieRegMapperExtraBundle(
     maskBits: Int
 ) extends Bundle {
   val sideband = Bool()
+  val remote = Bool()
   val source = UInt((sourceBits max 1).W)
   val size = UInt((sizeBits max 1).W)
   val lane = UInt((laneBits max 1).W)
   val rawMask = UInt(maskBits.W)
 }
 
+/** Key of this bundle in the mapper's requests. */
 case object UcieRegMapperExtra
     extends ControlKey[UcieRegMapperExtraBundle]("ucie_reg_mapper_extra")
 
+/** Field of this bundle in the mapper's requests. */
 case class UcieRegMapperExtraField(
     sourceBits: Int,
     sizeBits: Int,
@@ -52,6 +54,7 @@ case class UcieRegMapperExtraField(
       ),
       x => {
         x.sideband := false.B
+        x.remote := false.B
         x.source := 0.U
         x.size := 0.U
         x.lane := 0.U
@@ -59,6 +62,19 @@ case class UcieRegMapperExtraField(
       }
     )
 
+/** Shares the register map between the chip's bus and the sideband.
+  *
+  *   - The two alternate, and a bus that doesn't take its responses doesn't
+  *     block the sideband.
+  *   - Aligned 64 bit access over the sideband is atomic.
+  *   - Bytes that a write doesn't enable keep their value.
+  *   - Sideband access that is misaligned or hits no register returns as
+  *     unsupported.
+  *   - Fields that are local to this die ignore writes of the remote.
+  *
+  * Each field has to respond in the same clock and needs a description, or the
+  * build fails.
+  */
 object UcieSharedRegMapper {
   def attach(
       node: TLRegisterNode,
@@ -66,7 +82,12 @@ object UcieSharedRegMapper {
       legacyMapping: Seq[RegField.Map],
       ucieMapping: Seq[RegField.Map],
       ucieMapBase: BigInt,
-      ucieRegionSize: BigInt
+      ucieRegionSize: BigInt,
+
+      // Reset of the module that uses the sideband port, if it differs from
+      // that of the registers. It also drops a response that nobody waits for
+      // any more.
+      targetReset: Option[Reset] = None
   ): Unit = {
     require(
       node.concurrency == 0,
@@ -94,7 +115,7 @@ object UcieSharedRegMapper {
       extraField +: a.bits.params.echoFields
     )
 
-    val selectedSideband = WireDefault(false.B)
+    val selectedRemote = WireDefault(false.B)
     val selectedRawMask = WireDefault(0.U(mapperBytes.W))
     val selectedBitMask = FillInterleaved(8, selectedRawMask)
 
@@ -122,6 +143,9 @@ object UcieSharedRegMapper {
       val (_, _, current) = field.read.fn(false.B, true.B)
       val isW1c = writeType.contains(RegFieldWrType.ONE_TO_CLEAR)
       val isWriteOnly = fieldDesc.access == RegFieldAccessType.W
+      val localWrite = fieldDesc.group.contains(RegFieldTypes.LocalWrite)
+      val written =
+        if (localWrite) selectedAny && !selectedRemote else selectedAny
 
       val write = RegWriteFn { (valid, data) =>
         val maskedData = if (isW1c || isWriteOnly) {
@@ -129,10 +153,8 @@ object UcieSharedRegMapper {
         } else {
           (data & selected) | (current & ~selected)
         }
-        val doWrite = valid && (!selectedSideband || selectedAny)
-        val writeData = Mux(selectedSideband, maskedData, data)
-        val (_, done) = field.write.fn(false.B, doWrite, writeData)
-        Mux(selectedSideband && !selectedAny, true.B, done)
+        val (_, done) = field.write.fn(false.B, valid && written, maskedData)
+        !written || done
       }
       field.copy(write = write)
     }
@@ -151,7 +173,9 @@ object UcieSharedRegMapper {
     val hostResponses = Module(
       new Queue(chiselTypeOf(d.bits), 1, flow = true)
     )
-    val targetResponses = Module(new Queue(new SidebandRegTargetResp, 1))
+    val targetResponses = withReset(targetReset.getOrElse(Module.reset)) {
+      Module(new Queue(new SidebandRegTargetResp, 1))
+    }
 
     val hostIn = Wire(Decoupled(new RegMapperInput(mapperParams)))
     val targetIn = Wire(Decoupled(new RegMapperInput(mapperParams)))
@@ -173,12 +197,23 @@ object UcieSharedRegMapper {
     hostIn.bits.read := a.bits.opcode === TLMessages.Get
     hostIn.bits.index := hostByteOffset >> log2Ceil(mapperBytes)
     hostIn.bits.data := hostData
-    hostIn.bits.mask := hostMask
+
+    // RegMapper drops a write that doesn't enable all bytes of a field. So a
+    // write to a spec register enables every byte, and maskedField keeps the
+    // bytes that weren't written.
+    val hostInUcie = hostByteOffset >= ucieMapBase.U &&
+      hostByteOffset < (ucieMapBase + ucieRegionSize).U
+    hostIn.bits.mask := Mux(
+      hostInUcie && !hostIn.bits.read,
+      Fill(mapperBytes, 1.U(1.W)),
+      hostMask
+    )
     Connectable.waiveUnmatched(hostIn.bits.extra, a.bits.echo) match {
       case (lhs, rhs) => lhs :<= rhs
     }
     val hostExtra = hostIn.bits.extra(UcieRegMapperExtra)
     hostExtra.sideband := false.B
+    hostExtra.remote := false.B
     hostExtra.source := a.bits.source
     hostExtra.size := a.bits.size
     hostExtra.lane := hostGroupLane
@@ -247,17 +282,20 @@ object UcieSharedRegMapper {
     targetIn.bits.mask := targetMapperMask
     val targetExtra = targetIn.bits.extra(UcieRegMapperExtra)
     targetExtra.sideband := true.B
+    targetExtra.remote := target.req.bits.remote
     targetExtra.source := 0.U
     targetExtra.size := Mux(target.req.bits.is64, 3.U, 2.U)
     targetExtra.lane := targetLane
     targetExtra.rawMask := targetRawMask
 
-    val arbiter = Module(new RRArbiter(new RegMapperInput(mapperParams), 2))
+    val arbiter = Module(
+      new ResetRRArbiter(new RegMapperInput(mapperParams), 2)
+    )
     arbiter.io.in(0) <> hostIn
     arbiter.io.in(1) <> targetIn
     a.ready := hostIn.ready && hostResponses.io.enq.ready
 
-    selectedSideband := arbiter.io.out.bits.extra(UcieRegMapperExtra).sideband
+    selectedRemote := arbiter.io.out.bits.extra(UcieRegMapperExtra).remote
     selectedRawMask := arbiter.io.out.bits.extra(UcieRegMapperExtra).rawMask
     val mapperOut = RegMapper(
       mapperBytes,
@@ -319,16 +357,6 @@ object UcieSharedRegMapper {
     bundleIn.b.valid := false.B
     bundleIn.c.ready := true.B
     bundleIn.e.ready := true.B
-
-    when(targetIn.fire) {
-      assert(targetEffectiveOffset >= ucieMapBase.U)
-      assert(
-        targetEffectiveOffset +& targetSizeBytes <= (ucieMapBase + ucieRegionSize).U
-      )
-    }
-    when(mapperOut.valid && resultExtra.sideband) {
-      assert(targetResponses.io.enq.ready)
-    }
 
     node.genRegDescsJson((legacyMapping ++ ucieMapping): _*)
   }

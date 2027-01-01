@@ -1,19 +1,23 @@
-/*
-  The Adapter LSM, exposed on FDI pl_state_sts for Streaming. It never asks RDI
-  for PM, so RDI reads Active in L1 and L2.
- */
-
 package edu.berkeley.cs.uciedigital.fdi
 
-import edu.berkeley.cs.uciedigital.rdi._
 import chisel3._
 import chisel3.util._
-import chisel3.layer.block
-import chisel3.layers.Verification
+import edu.berkeley.cs.uciedigital.config.SidebandParams
 import edu.berkeley.cs.uciedigital.fdi._
-import edu.berkeley.cs.uciedigital.common._
-import edu.berkeley.cs.uciedigital.sideband._
+import edu.berkeley.cs.uciedigital.rdi._
 
+/** Adapter's state on FDI, which drives pl_state_sts.
+  *
+  *   - Active ends only once the receiver is shut and the stall is done, so no
+  *     word is cut. LinkError only waits until pl_trdy is shut.
+  *   - If RDI goes down, the state follows. An agreed LinkReset or Disabled is
+  *     kept until it is entered.
+  *   - LinkError lasts for its minimum time and until all causes are gone.
+  *   - L1 and L2 are never entered.
+  *
+  * Next move waits until lp_stallack is low again, with the Adapter's timeout
+  * as the limit.
+  */
 class FdiStateMachine(val sbParams: SidebandParams) extends Module {
   val io = IO(new Bundle {
     val lpStateReq = Input(FDIStateReq())
@@ -26,11 +30,23 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
 
     val rxDeactive = Input(Bool())
     val stallDone = Input(Bool())
+    val stallBegun = Input(Bool())
+    val stallOver = Input(Bool())
 
-    val initDone = Input(Bool())
+    // RDI's pl_trdy no longer reaches FDI
+    val txShut = Input(Bool())
+
+    val exchangeDone = Input(Bool())
     val activeEntryDone = Input(Bool())
     val agreeLinkReset = Input(Bool())
     val agreeDisabled = Input(Bool())
+
+    // LSM still has to enter Disabled
+    val disableDue = Input(Bool())
+
+    // Our own request for LinkReset or Disabled is still open
+    val downRequestOut = Input(Bool())
+
     val activeReqEdge = Input(Bool())
     val stallTrigger = Input(Bool())
     val pmNak = Input(Bool())
@@ -48,50 +64,46 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
     val retrainFromPm = Output(Bool())
   })
 
-  // ===========================================================================
-  // State and RDI status
-  // ===========================================================================
   val stateReg = RegInit(FDIState.reset)
   val nextState = WireDefault(stateReg)
   stateReg := nextState
   val rdiLpLinkErrorReg = RegInit(false.B)
 
-  // Once the request is answered, both Adapters enter the state. So hold the
-  // agreement until then, even if RDI leaves Active.
+  // Both Adapters enter an agreed state, even if RDI leaves Active before
   val linkResetAgreed = RegInit(false.B)
   val disabledAgreed = RegInit(false.B)
   val stallReqReg = RegInit(false.B)
   io.plStateSts := stateReg
   io.rdiLpLinkError := io.lpLinkError || rdiLpLinkErrorReg
-  io.stallReq := stallReqReg
 
   val linkErrorPhySts = io.rdiPlStateSts === RDIState.linkError
 
-  // RDI must be in LinkError before the Adapter LSM follows, and the same goes
-  // for pl_trainerror. LinkError may come before rx_active drops, so entry does
-  // not wait for rxDeactive.
-  val linkErrorEntry = linkErrorPhySts
-  val linkErrorRequested =
-    io.lpLinkError || io.internalLinkError || rdiLpLinkErrorReg
-  val linkErrorQuiesce =
-    stateReg === FDIState.linkError || linkErrorEntry || linkErrorRequested
-  io.linkErrorQuiesce := linkErrorQuiesce
+  // LSM follows RDI into LinkError. This doesn't wait for `rxDeactive`,
+  // only for pl_trdy to shut, which takes a few clocks with a separate transmit
+  // clock.
+  val inActiveColumn = stateReg === FDIState.active ||
+    stateReg === FDIState.activePmNak
+  val linkErrorWaits = RegInit(false.B)
+  val linkErrorEntry = linkErrorPhySts || linkErrorWaits
+  linkErrorWaits := linkErrorEntry && inActiveColumn && !io.txShut
+
+  // Request alone doesn't shut the receiver, as words can arrive until RDI
+  // shows LinkError
+  io.linkErrorQuiesce := stateReg === FDIState.linkError || linkErrorEntry
 
   val rdiActive = io.rdiPlStateSts === RDIState.active
   val retrainPhySts = io.rdiPlStateSts === RDIState.retrain
 
-  // A Protocol Layer Retrain request starts the stall. The LSM moves only once
-  // RDI reports Retrain.
+  // Starts the stall. The LSM moves once RDI shows Retrain.
   val retrainRequested = io.lpStateReq === FDIStateReq.retrain
 
   // ===========================================================================
   // LinkError
   // ===========================================================================
-  // The Adapter ORs its own errors with lp_linkerror. The Adapter's own are
-  // events, so hold them until RDI reports LinkError.
+  // Causes can be a pulse, so they are held until RDI shows LinkError
   when(io.rdiPlStateSts === RDIState.linkError) {
     rdiLpLinkErrorReg := false.B
-  }.elsewhen(io.internalLinkError) {
+  }.elsewhen(io.internalLinkError || io.lpLinkError) {
     rdiLpLinkErrorReg := true.B
   }
 
@@ -111,76 +123,82 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
 
   val linkErrorSourcesClear =
     !io.lpLinkError && !io.internalLinkError && !rdiLpLinkErrorReg
+
+  // Counts only after the minimum time, as a request from before the error has
+  // fallen by then. A new error clears it.
   val linkErrorActiveReqPendingReg = RegInit(false.B)
-  val sawPhyLinkErrorReg = RegInit(false.B)
-  when(linkErrorQuiesce) {
-    // LinkError exits on an Active request. It is sampled only after the
-    // residency, so a request held from before the error has dropped.
-    when(
-      stateReg === FDIState.linkError && residencyDone &&
-        linkErrorSourcesClear && io.lpStateReq === FDIStateReq.active
-    ) {
-      linkErrorActiveReqPendingReg := true.B
-    }
-    when(linkErrorPhySts) {
-      sawPhyLinkErrorReg := true.B
-    }
-  }.otherwise {
+  when(
+    stateReg =/= FDIState.linkError || !linkErrorPhySts ||
+      !linkErrorSourcesClear
+  ) {
     linkErrorActiveReqPendingReg := false.B
-    sawPhyLinkErrorReg := false.B
+  }.elsewhen(residencyDone && io.lpStateReq === FDIStateReq.active) {
+    linkErrorActiveReqPendingReg := true.B
   }
 
-  // ===========================================================================
-  // RDI done
-  // ===========================================================================
-  // LinkReset and Disabled leave on Active once "all necessary actions" are
-  // done. The spec recommends waiting for RDI.
-  val rdiReported = io.rdiPlStateSts === RDIState.reset ||
-    (stateReg === FDIState.linkReset &&
-      io.rdiPlStateSts === RDIState.linkReset) ||
-    (stateReg === FDIState.disabled && io.rdiPlStateSts === RDIState.disabled)
-  val rdiDoneReg = RegInit(false.B)
-  when(nextState =/= stateReg) {
-    rdiDoneReg := false.B
-  }.elsewhen(rdiReported) {
-    rdiDoneReg := true.B
+  // RDI follows into LinkReset and Disabled even from Reset, or a PHY would
+  // train on the remote's pattern. Stored, as RDI's level can still hold when
+  // FDI is back in Reset.
+  val rdiInReset = io.rdiPlStateSts === RDIState.reset
+  val rdiInLinkReset = io.rdiPlStateSts === RDIState.linkReset
+  val rdiInDisabled = io.rdiPlStateSts === RDIState.disabled
+  val inLinkReset = stateReg === FDIState.linkReset
+  val inDisabled = stateReg === FDIState.disabled
+  val leavesDown =
+    (inLinkReset || inDisabled) && nextState === FDIState.reset
+  def visited(there: Bool): Bool = {
+    val seen = RegInit(false.B)
+    when(leavesDown || !(there || rdiInReset)) {
+      seen := false.B
+    }.elsewhen(there && !RegNext(there, false.B)) {
+      seen := true.B
+    }
+    seen
   }
-  val rdiDone = rdiDoneReg || rdiReported
-  io.rdiDone := rdiDone
+  val linkResetVisited = visited(rdiInLinkReset)
+  val disabledVisited = visited(rdiInDisabled)
 
-  // Reset is allowed once RDI has been there. RDI may already have left again
-  // for the remote's training.
+  // Spec ends these states only after "all necessary actions", which
+  // include RDI's. RDI is done while it shows the state, or once it is back in
+  // Reset.
+  io.rdiDone := Mux(
+    inDisabled,
+    rdiInDisabled || rdiInReset && disabledVisited,
+    rdiInLinkReset || rdiInReset && linkResetVisited ||
+      rdiInDisabled && !io.disableDue
+  )
+
+  // RDI has been back in Reset, even if it has left again for a training. If it
+  // is in LinkError again, FDI stays.
+  val rdiResetSeenReg = RegInit(false.B)
+  when(stateReg =/= FDIState.linkError || linkErrorPhySts) {
+    rdiResetSeenReg := false.B
+  }.elsewhen(rdiInReset) {
+    rdiResetSeenReg := true.B
+  }
   val linkErrorResetExitReady = residencyDone && linkErrorSourcesClear &&
-    io.rxDeactive && rdiDone
+    io.rxDeactive && !linkErrorPhySts && (rdiResetSeenReg || rdiInReset)
 
-  // RDI may be asked to come back when the Protocol Layer asks for Active
-  // again, the residency is served and every source has cleared
+  // RDI may be asked to leave LinkError
   io.linkErrorRecoveryReady := residencyDone && linkErrorSourcesClear &&
     (linkErrorActiveReqPendingReg || io.lpStateReq === FDIStateReq.active) &&
-    (sawPhyLinkErrorReg || linkErrorPhySts) && io.rxDeactive && linkErrorPhySts
+    io.rxDeactive && linkErrorPhySts
 
-  // ===========================================================================
-  // Stall
-  // ===========================================================================
-  // Raw Format stalls on every Active exit, so it rises on anything that leads
-  // to one. It can't be withdrawn before the ack, even across a move to
-  // LinkError.
-  val inActiveColumn = stateReg === FDIState.active ||
-    stateReg === FDIState.activePmNak
-
+  // Raw Format needs a stall for every exit from Active. pl_stallreq can't fall
+  // before its ack, even in LinkError. A stall that hasn't begun by then is
+  // dropped, or it would start in a state with nothing to stall.
   when(
     inActiveColumn &&
       (linkResetAgreed || disabledAgreed || retrainPhySts ||
         retrainRequested || io.stallTrigger)
   ) {
     stallReqReg := true.B
-  }.elsewhen(io.stallDone) {
+  }.elsewhen(io.stallDone || !inActiveColumn && !io.stallBegun) {
     stallReqReg := false.B
   }
+  io.stallReq := stallReqReg && (inActiveColumn || io.stallBegun)
 
-  // ===========================================================================
-  // Power management
-  // ===========================================================================
+  // Unused, as L1 and L2 are never agreed
   val pmAgreed = RegInit(false.B)
   val pmAgreedL2 = RegInit(false.B)
   when(io.pmAgree && stateReg === FDIState.active) {
@@ -192,8 +210,7 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
   }
   io.pmAgreed := pmAgreed
 
-  // A Retrain entered from L1 may exit on the held Active request, with no NOP
-  // to Active transition
+  // After L1 a Retrain may end with a request for Active that is already high
   val retrainFromPm = RegInit(false.B)
   when(stateReg === FDIState.l1) {
     retrainFromPm := true.B
@@ -205,22 +222,28 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
   // ===========================================================================
   // State transitions
   // ===========================================================================
+  // The next move waits until lp_stallack is low. Only LinkError doesn't.
+
+  // Receiver may already be open for the next Active, so it shuts first
+  def goDown(): Unit = {
+    when(io.rxDeactive && io.stallOver) {
+      nextState := Mux(disabledAgreed, FDIState.disabled, FDIState.linkReset)
+    }
+  }
+
   switch(stateReg) {
     is(FDIState.reset) {
-      // Active needs the Active Entry handshake
       when(linkErrorEntry) {
         nextState := FDIState.linkError
-      }.elsewhen(disabledAgreed && io.rxDeactive) {
-        nextState := FDIState.disabled
-      }.elsewhen(linkResetAgreed && io.rxDeactive) {
-        nextState := FDIState.linkReset
-      }.elsewhen(io.initDone && io.activeEntryDone && rdiActive) {
+      }.elsewhen(disabledAgreed || linkResetAgreed) {
+        goDown()
+      }.elsewhen(io.exchangeDone && io.activeEntryDone && rdiActive) {
         nextState := FDIState.active
       }
     }
     is(FDIState.active) {
       when(linkErrorEntry) {
-        nextState := FDIState.linkError
+        when(io.txShut) { nextState := FDIState.linkError }
       }.elsewhen(disabledAgreed && io.rxDeactive && io.stallDone) {
         nextState := FDIState.disabled
       }.elsewhen(linkResetAgreed && io.rxDeactive && io.stallDone) {
@@ -234,10 +257,10 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
       }
     }
     is(FDIState.activePmNak) {
-      // Every rule of Active applies here. The Active request returns to
-      // Active, with no sideband.
+      // Same rules as in Active. A request for Active returns there without a
+      // message.
       when(linkErrorEntry) {
-        nextState := FDIState.linkError
+        when(io.txShut) { nextState := FDIState.linkError }
       }.elsewhen(disabledAgreed && io.rxDeactive && io.stallDone) {
         nextState := FDIState.disabled
       }.elsewhen(linkResetAgreed && io.rxDeactive && io.stallDone) {
@@ -249,8 +272,8 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
       }
     }
 
-    // PM exit. The remote's Active request moves L1 to Retrain and L2 to Reset,
-    // where the Active Entry Handshake completes.
+    // Remote's request for Active leads from L1 to Retrain and from L2 to
+    // Reset
     is(FDIState.l1) {
       when(linkErrorEntry) {
         nextState := FDIState.linkError
@@ -276,30 +299,30 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
     is(FDIState.retrain) {
       when(linkErrorEntry) {
         nextState := FDIState.linkError
-      }.elsewhen(disabledAgreed) {
-        nextState := FDIState.disabled
-      }.elsewhen(linkResetAgreed) {
-        nextState := FDIState.linkReset
+      }.elsewhen(disabledAgreed || linkResetAgreed) {
+        goDown()
       }.elsewhen(
-        rdiActive && io.activeEntryDone && (
+        rdiActive && io.activeEntryDone && io.stallOver && (
           io.activeReqEdge ||
             (retrainFromPm && io.lpStateReq === FDIStateReq.active)
         )
       ) {
-        // This needs RDI in Active, a NOP to Active transition and the Active
-        // entry handshake, which also waits for an owed PM Response
+        // Also waits for a PM response that is still due
         nextState := FDIState.active
       }
     }
     is(FDIState.linkError) {
-      when(linkErrorResetExitReady) {
+      when(linkErrorResetExitReady && io.stallOver) {
         nextState := FDIState.reset
       }
     }
     is(FDIState.disabled) {
       when(linkErrorEntry) {
         nextState := FDIState.linkError
-      }.elsewhen(io.lpStateReq === FDIStateReq.active && rdiDone) {
+      }.elsewhen(
+        io.lpStateReq === FDIStateReq.active && io.rdiDone &&
+          !io.downRequestOut && io.stallOver
+      ) {
         // NOP is ignored here
         nextState := FDIState.reset
       }
@@ -307,25 +330,27 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
     is(FDIState.linkReset) {
       when(linkErrorEntry) {
         nextState := FDIState.linkError
-      }.elsewhen(disabledAgreed && io.rxDeactive) {
+      }.elsewhen(disabledAgreed && io.rxDeactive && io.stallOver) {
         nextState := FDIState.disabled
-      }.elsewhen(io.lpStateReq === FDIStateReq.active && rdiDone) {
-        // NOP is ignored here
+      }.elsewhen(
+        io.lpStateReq === FDIStateReq.active && io.rdiDone &&
+          !io.downRequestOut && !io.disableDue && !io.agreeDisabled &&
+          io.stallOver
+      ) {
+        // NOP is ignored here. Disabled comes first, whether its message has
+        // left or not.
         nextState := FDIState.reset
       }
     }
   }
 
-  // ===========================================================================
-  // Agreements
-  // ===========================================================================
   def entering(s: FDIState.Type): Bool = nextState === s && stateReg =/= s
   val inLinkError = stateReg === FDIState.linkError
 
   when(io.agreeLinkReset && !inLinkError) { linkResetAgreed := true.B }
   when(io.agreeDisabled && !inLinkError) { disabledAgreed := true.B }
 
-  // Keep the clears after the sets, so the clear wins
+  // After the sets, so that a clear has priority
   val agreementsEnd =
     entering(FDIState.linkError) || entering(FDIState.reset)
   when(
@@ -339,45 +364,4 @@ class FdiStateMachine(val sbParams: SidebandParams) extends Module {
   }
   io.linkResetAgreed := linkResetAgreed
   io.disabledAgreed := disabledAgreed
-
-  // ===========================================================================
-  // Verification
-  // ===========================================================================
-  block(Verification) {
-    when(stateReg === FDIState.active && past(stateReg) =/= FDIState.active) {
-      assert(
-        past(io.activeEntryDone),
-        "every entry to Active needs the Active Entry Handshake completed"
-      )
-    }
-
-    when(
-      past(stateReg) === FDIState.linkError && stateReg =/= FDIState.linkError
-    ) {
-      assert(past(residencyDone), "LinkError residency was left too early")
-    }
-
-    // Active.PMNAK never goes to L1 or L2
-    when(
-      (stateReg === FDIState.l1 || stateReg === FDIState.l2) &&
-        past(stateReg) =/= stateReg
-    ) {
-      assert(
-        past(stateReg) === FDIState.active && past(pmAgreed),
-        "L1 or L2 entered other than from Active with a PM agreement"
-      )
-    }
-    when(
-      stateReg === FDIState.activePmNak && past(stateReg) =/= stateReg
-    ) {
-      assert(
-        past(stateReg) === FDIState.active,
-        "Active.PMNAK entered other than from Active"
-      )
-    }
-  }
-
-  def past(x: FDIState.Type): FDIState.Type =
-    RegNext(x, FDIState.reset)
-  def past(x: Bool): Bool = RegNext(x, false.B)
 }

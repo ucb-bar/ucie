@@ -1,7 +1,3 @@
-/*
-  The per-module PHY registers
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
@@ -13,6 +9,10 @@ import freechips.rocketchip.regmapper.{
   RegWriteFn
 }
 
+/** Physical Layer's registers for each module, with the test patterns, the
+  * current Lane map and the error logs. If hardware and software write the Lane
+  * map in the same clock, hardware's value is stored.
+  */
 class LogPhyRegsPerModule(
     f: RegFieldTypes,
     params: UcieRegParams,
@@ -47,8 +47,12 @@ class LogPhyRegsPerModule(
   def moduleEntries(base: BigInt, m: Int): Seq[RegField.Map] = {
     def at(off: Int, stride: Int): Int = (base + off + stride * m).toInt
 
-    val ts1Data =
-      f.RW(3, 0, s"ts1_data_pattern_m$m", "Training Setup 1 Data pattern")
+    val ts1Data = f.RW(
+      3,
+      0,
+      s"ts1_data_pattern_m$m",
+      "Training Setup 1 Data pattern (0 LFSR, 1 Per-Lane ID, others not built)"
+    )
     val ts1Valid =
       f.RW(3, 0, s"ts1_valid_pattern_m$m", "Training Setup 1 Valid pattern")
     val ts1ClkPhase =
@@ -59,8 +63,14 @@ class LogPhyRegsPerModule(
       s"ts1_training_mode_m$m",
       "Training Setup 1 Training mode (0 continuous, 1 burst)"
     )
-    val ts1Burst =
-      f.RW(16, 0x4, s"ts1_burst_count_m$m", "Training Setup 1 Burst Count")
+    val ts1Burst = f.RW(
+      16,
+      0x4,
+      s"ts1_burst_count_m$m",
+      "Training Setup 1 Burst Count in UI, a multiple of 8, or of 16 for " +
+        "Lane IDs. The reset value 4 is neither, so set it before the " +
+        "override"
+    )
     phyOut.ts1(m) := Cat(
       0.U(5.W),
       ts1Burst.reg,
@@ -79,7 +89,7 @@ class LogPhyRegsPerModule(
     )
 
     val ts2Idle =
-      f.RW(16, 0x4, s"ts2_idle_count_m$m", "Training Setup 2 Idle count")
+      f.RW(16, 0x4, s"ts2_idle_count_m$m", "Training Setup 2 Idle count in UI")
     val ts2Iters =
       f.RW(16, 0x4, s"ts2_iterations_m$m", "Training Setup 2 Iterations")
     phyOut.ts2(m) := Cat(ts2Iters.reg, ts2Idle.reg)
@@ -107,7 +117,8 @@ class LogPhyRegsPerModule(
       16,
       0,
       s"ts4_max_err_aggregate_m$m",
-      "Training Setup 4 Max error threshold aggregate"
+      "Training Setup 4 Max error threshold aggregate, only stored, as the " +
+        "tests compare per Lane"
     )
     phyOut.ts4(m) := Cat(ts4Aggr.reg, ts4PerLane.reg, ts4Repair.reg)
     val ts4Fields = Seq(ts4Repair.field, ts4PerLane.field, ts4Aggr.field)
@@ -137,20 +148,29 @@ class LogPhyRegsPerModule(
       4,
       phyIn.errLog1Set(m).asUInt,
       s"err_log1_flags_m$m",
-      "Error Log 1 State Timeout / Sideband Timeout / Remote LinkError / Internal Error"
+      "Lowest bit first, state timeout, sideband timeout, remote LinkError, " +
+        "internal error"
     )
 
-    // Bit 10 as a level. Its clear ends the remote's LinkError.
+    // Bit 10 as a level. Clearing it ends a LinkError that the remote
+    // requested.
     if (m == 0) phyOut.remoteLinkErrorLogged := el1Flags.reg(2)
 
+    // State N is the LTSM's current state, the others are the ones before it.
+    // Sticky, so a Link that goes down only adds one more state. Only a chip
+    // reset clears them.
     val elog = phyIn.errorLog(m)
-    when(elog.valid) {
-      el0StateN.reg := elog.bits.stateN
-      el0LaneRev.reg := elog.bits.laneReversal
-      el0WidthDeg.reg := elog.bits.widthDegrade
-      el0StateNm1.reg := elog.bits.stateNm1
-      el0StateNm2.reg := elog.bits.stateNm2
-      el1StateNm3.reg := elog.bits.stateNm3
+    when(elog.state =/= el0StateN.reg) {
+      el0StateN.reg := elog.state
+      el0StateNm1.reg := el0StateN.reg
+      el0StateNm2.reg := el0StateNm1.reg
+      el1StateNm3.reg := el0StateNm2.reg
+    }
+
+    // Holds once the Link is down, to describe the Link that failed
+    when(elog.linkValid) {
+      el0LaneRev.reg := elog.laneReversal
+      el0WidthDeg.reg := elog.widthDegrade
     }
 
     val errorLog0Fields = Seq(
@@ -167,48 +187,48 @@ class LogPhyRegsPerModule(
       f.RsvdZ(20, s"err_log1_rsvd_31_12_m$m")
     )
 
-    // No Lane is redundant, so read No Repair. 0 reads Repaired.
+    // No Lane is redundant, so this reads No Repair. A 0 would mean Repaired.
     val repairFields = Seq(
-      // Unlike the Advanced Package one, this register does not exclude
-      // Standard Package
+      // This register also applies to Standard Package, unlike the one for
+      // Advanced Package
       f.RO(
         4,
         0xf.U,
         "trdck_p_repair",
-        "Repair Address for TRDCK_P (Fh: No Repair)"
+        "Repair address of TRDCK_P, Fh for no repair"
       ),
       f.RO(
         4,
         0xf.U,
         "rrdck_p_repair",
-        "Repair Address for RRDCK_P (Fh: No Repair)"
+        "Repair address of RRDCK_P, Fh for no repair"
       ),
       f.RO(
         2,
         3.U,
         "trdvld_p_repair",
-        "Repair Address for TRDVLD_P (11b: No Repair)"
+        "Repair address of TRDVLD_P, 3 for no repair"
       ),
       f.RO(
         2,
         3.U,
         "rrdvld_p_repair",
-        "Repair Address for RRDVLD_P (11b: No Repair)"
+        "Repair address of RRDVLD_P, 3 for no repair"
       ),
       f.RsvdP(4, "ctv_repair_rsvd_15_12"),
 
-      // There are no sideband encodings, and they don't apply here
+      // Sideband encodings don't apply here
       f.RO(
         4,
         0.U,
         "sb_tx_repair",
-        "Sideband Transmitter repair result; no encoding is defined and sec 5.13 gives Standard Package no sideband repair"
+        "Sideband Transmitter repair. A Standard Package has none"
       ),
       f.RO(
         4,
         0.U,
         "sb_rx_repair",
-        "Sideband Receiver repair result; see sb_tx_repair"
+        "Sideband Receiver repair. A Standard Package has none"
       ),
       f.RsvdP(8, "ctv_repair_rsvd_31_24")
     )

@@ -1,14 +1,13 @@
-/*
-  The PHYRETRAIN exit state, from the local and remote encodings
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
 
+/** Our request in PHYRETRAIN, and the state that results from the requests of
+  * both sides.
+  */
 object RetrainResolution {
 
-  // A standard package repair is a width degrade
+  // In a Standard Package a repair is a width degrade
   def localEncoding(
       busyBit: Bool,
       repairNeeded: Bool,
@@ -24,7 +23,7 @@ object RetrainResolution {
       RetrainEncoding.TXSELFCAL
     )
 
-  // A pair with no row keeps the local encoding
+  // Pair without a row keeps the local encoding
   def rows: Seq[((UInt, UInt), UInt)] = Seq(
     (RetrainEncoding.TXSELFCAL, RetrainEncoding.TXSELFCAL) ->
       RetrainEncoding.TXSELFCAL,
@@ -55,7 +54,7 @@ object RetrainResolution {
   }
 }
 
-// The retrain encodings
+/** Encodings of the Retrain requests. */
 object RetrainEncoding {
   val TXSELFCAL = "b001".U(3.W)
   val SPEEDIDLE = "b010".U(3.W)

@@ -6,6 +6,7 @@ import freechips.rocketchip.subsystem.{BaseSubsystem, PBUS, SBUS}
 import org.chipsalliance.cde.config.{Parameters, Config}
 import freechips.rocketchip.tilelink._
 import freechips.rocketchip.diplomacy.AddressSet
+import freechips.rocketchip.interrupts.{IntSinkNode, IntSinkPortSimple}
 import org.chipsalliance.diplomacy.lazymodule._
 import freechips.rocketchip.diplomacy.BundleBridgeSource
 import testchipip.soc.{ChipletIO, ChipletLinkWrapper, OffchipSubsystemParams}
@@ -152,12 +153,18 @@ class RTLHarness(ucie: => UcieTL)(implicit p: Parameters) extends LazyModule {
   ucieTL.regNode := node
   ucieTL.managerNode := mbClientNode
   mbManagerNode := ucieTL.clientNode
+  val irqNode = ucieTL.intNode.map { irqs =>
+    val sink = IntSinkNode(IntSinkPortSimple())
+    sink := irqs
+    sink
+  }
 
   // Bring every diplomatic port out to the top level so that the logic behind them is not
   // optimized out of UcieTL.
   val io_reg = InModuleBody { node.makeIOs() }
   val io_mb_in = InModuleBody { mbClientNode.makeIOs() }
   val io_mb_out = InModuleBody { mbManagerNode.makeIOs() }
+  val io_irq = InModuleBody { irqNode.map(_.makeIOs()) }
 
   lazy val module = new Impl
   class Impl extends LazyModuleImp(this) {

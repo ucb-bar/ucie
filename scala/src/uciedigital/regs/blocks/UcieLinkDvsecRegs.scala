@@ -1,13 +1,10 @@
-/*
-  The UCIe Link DVSEC registers
- */
-
 package edu.berkeley.cs.uciedigital.regs
 
 import chisel3._
 import chisel3.util._
 import freechips.rocketchip.regmapper.RegField
 
+/** Offsets of the Link's registers in the DVSEC. */
 object DvsecOffsets {
   val ExtCapHeader = 0x00
   val DvsecHeader1 = 0x04
@@ -18,16 +15,16 @@ object DvsecOffsets {
   val Notification = 0x18
   val RegisterLocator0 = 0x1c
 
-  // A Reserved DWORD follows the last locator. After the mailbox Control and
-  // Status come the Requester ID and a Reserved DWORD.
+  // Reserved DWORD follows the last locator. The Requester ID and a Reserved
+  // DWORD follow the mailbox's Control and Status.
   def locatorsEnd(numLocators: Int): Int = RegisterLocator0 + 8 * numLocators
   def mailboxBase(numLocators: Int): Int = locatorsEnd(numLocators) + 4
   val MailboxSpan = 0x14
   def requesterId(numLocators: Int): Int =
     mailboxBase(numLocators) + MailboxSpan
 
-  // Length follows the spec's layout and examples. A Root Port ends after the
-  // last Reserved DWORD. Others end after the mailbox, if present.
+  // As in the layout and the examples of the spec. A Root Port ends after the
+  // last Reserved DWORD, all others after the mailbox if there is one.
   def lengthBytes(
       numLocators: Int,
       hasMailbox: Boolean,
@@ -37,6 +34,13 @@ object DvsecOffsets {
     else mailboxBase(numLocators) + (if (hasMailbox) MailboxSpan else 0)
 }
 
+/** Spec's DVSEC of the Link, with its capability, control and status, and the
+  * notification interrupts.
+  *
+  * Target width and speed follow the capability until software writes them, and
+  * never exceed it. The bits that start or retrain the Link clear themselves
+  * once that is over. The remote can't write the capability.
+  */
 class UcieLinkDvsecRegs(
     f: RegFieldTypes,
     linkIn: LinkToRegs,
@@ -49,9 +53,6 @@ class UcieLinkDvsecRegs(
   def b(x: Boolean): Int = if (x) 1 else 0
   def ctrlWidthEncoding(w: Int): Int = log2Ceil(w) - 2
 
-  // ===========================================================================
-  // Headers
-  // ===========================================================================
   val extCapHeaderFields = Seq(
     f.HWInit(
       16,
@@ -109,19 +110,39 @@ class UcieLinkDvsecRegs(
   val apmw = advancedPkg && params.maxLinkWidth == 32
   val spmw = !advancedPkg && params.maxLinkWidth == 8
 
-  // HWInit lets firmware write these. RWS keeps them across a Link Reset.
-  val maxLinkSpeedCap = f.RWS(
-    4,
-    UcieRegParams.speedEncoding(params.maxLinkSpeedGTs),
-    "max_link_speed",
-    "Link Capability Max Link Speeds"
-  )
-  val spmwCap = f.RWS(
-    1,
-    b(spmw),
-    "spmw",
-    "Link Capability SPMW (Standard Package Module Width)"
-  )
+  // HwInit registers, which this die's firmware may write, but not the remote.
+  // Sticky, so they survive a Link Reset. Firmware raises the speed here to run
+  // above the default of the build.
+  val maxLinkSpeedCap = f
+    .RWSUpTo(
+      4,
+      init = UcieRegParams.speedEncoding(params.maxLinkSpeedGTs),
+      max = UcieRegParams.speedEncoding(UcieRegParams.HighestSpeedGTs),
+      "max_link_speed",
+      "Link Capability Max Link Speeds"
+    )
+    .localOnly
+
+  // Module with eight Lanes is always x8. For a wider one, firmware sets this
+  // if its package connects only eight Lanes.
+  val spmwName = "spmw"
+  val spmwText = "Link Capability SPMW (Standard Package Module Width)"
+  val spmwCap =
+    if (spmw)
+      UcieRegField(f.HWInit(1, 1, spmwName, spmwText), 1.U(1.W))
+    else f.RWSLocal(1, 0, spmwName, spmwText)
+
+  val maxLinkWidthCap = f
+    .RWSOneOf(
+      3,
+      UcieRegParams.widthEncoding(params.maxLinkWidth),
+      codes = UcieRegParams.widthEncoding.toSeq.sorted.collect {
+        case (lanes, code) if lanes <= params.maxLinkWidth => BigInt(code)
+      },
+      "max_link_width",
+      "Link Capability Max Link Width"
+    )
+    .localOnly
 
   val linkCapFields = Seq(
     f.HWInit(
@@ -130,12 +151,7 @@ class UcieLinkDvsecRegs(
       "raw_format",
       "Link Capability Raw Format"
     ),
-    f.RWS(
-      3,
-      UcieRegParams.widthEncoding(params.maxLinkWidth),
-      "max_link_width",
-      "Link Capability Max Link Width"
-    ).field,
+    maxLinkWidthCap.field,
     maxLinkSpeedCap.field,
     f.RsvdP(1, "linkcap_retimer"),
     f.HWInit(
@@ -169,7 +185,7 @@ class UcieLinkDvsecRegs(
       "runtime_link_test_parity_cap",
       "Link Capability Runtime Link Testing Parity"
     ),
-    f.RWS(
+    f.RWSLocal(
       1,
       b(apmw),
       "apmw",
@@ -188,30 +204,39 @@ class UcieLinkDvsecRegs(
     f.RW(1, 0, "raw_format_enable", "Link Control Raw Format Enable")
   val multiProtoEn =
     f.RW(1, 0, "multi_protocol_enable", "Link Control Multi-protocol enable")
-  val targetWidth = f.RW(
-    4,
+
+  // Registers encode the widths differently. x16 is 0h in the capability
+  // and 2h here.
+  val maxWidthAsTarget = Mux(
+    maxLinkWidthCap.reg === UcieRegParams.widthEncoding(8).U,
+    ctrlWidthEncoding(8).U(4.W),
+    maxLinkWidthCap.reg +& ctrlWidthEncoding(16).U
+  )
+  val targetWidth = f.RWFollowing(
+    maxWidthAsTarget,
     ctrlWidthEncoding(params.maxLinkWidth),
     "target_link_width",
-    "Link Control Target Link Width"
+    "Link Control Target Link Width, 1h x8, 2h x16. Link Capability counts " +
+      "differently"
   )
-  val targetSpeed = f.RW(
-    4,
+  val targetSpeed = f.RWFollowing(
+    maxLinkSpeedCap.reg,
     UcieRegParams.speedEncoding(params.maxLinkSpeedGTs),
     "target_link_speed",
     "Link Control Target Link Speed"
   )
 
-  // The write is ignored only while a down Link trains
+  // Write is ignored only while a Link that is down trains
   val startTrain = f.RWautoClear(
     linkIn.trainingDone,
-    !linkIn.linkStatusUp && linkIn.linkTraining,
+    !linkIn.linkStatusUp && linkIn.phyTraining,
     "start_link_training",
     "Link Control Start UCIe Link training (auto-clear)"
   )
 
-  // Bit 11 does nothing only on a down Link, and a retraining Link reads up
+  // No effect while the Link is down. During a Retrain the Link reads as up.
   val retrain = f.RWautoClear(
-    linkIn.retrainDone,
+    linkIn.retrainDone || !f.controllerUp,
     !linkIn.linkStatusUp,
     "retrain_link",
     "Link Control Retrain UCIe Link (auto-clear)"
@@ -248,15 +273,20 @@ class UcieLinkDvsecRegs(
     f.RsvdP(8, "link_ctrl_rsvd_31_24")
   )
 
-  // Gate the RW enable on the Link Capability bit 0 capability
   linkOut.rawFormatEnable :=
     params.rawFormatCapable.B && rawFormatEnable.reg.asBool
 
-  // UCIe-S x8 is sent from SPMW, which package integration sets
+  // UCIe-S x8 is sent if SPMW is set, which the package integration decides
   linkOut.spmw := spmwCap.reg.asBool
-  linkOut.targetWidth := targetWidth.reg
 
-  // Max Link Speed caps the target, which the PARAM minimum alone cannot do
+  // Maximum values limit both targets, as the exchange with the remote
+  // doesn't check them. A target width of 0h is reserved and requests no
+  // particular width.
+  linkOut.targetWidth := Mux(
+    targetWidth.reg =/= 0.U && targetWidth.reg < maxWidthAsTarget,
+    targetWidth.reg,
+    maxWidthAsTarget
+  )
   linkOut.targetSpeed :=
     Mux(
       targetSpeed.reg < maxLinkSpeedCap.reg,
@@ -264,22 +294,29 @@ class UcieLinkDvsecRegs(
       maxLinkSpeedCap.reg
     )
 
-  // Use .pending, because the trigger may drop back to NOP
+  // .pending, as the trigger may return to NOP earlier
   linkOut.startTrainingPending := startTrain.pending
   linkOut.retrainPending := retrain.pending
 
   // ===========================================================================
-  // Link Status
+  // Link Status and Notification Control
   // ===========================================================================
+  // Compared here, as a reset of the controller takes the Link down but keeps
+  // these registers
+  val linkWasUp = f.stickyReg(1, 0)
+  linkWasUp := linkIn.linkStatusUp
+  val bwWasChanging = f.stickyReg(1, 0)
+  bwWasChanging := linkIn.bwChanging
+  val linkFalls = linkWasUp.asBool && !linkIn.linkStatusUp
   val statusChanged = f.RW1C(
     1,
-    linkIn.statusChanged.asUInt,
+    linkIn.linkStatusUp.asUInt ^ linkWasUp,
     "link_status_changed",
     "Link Status changed"
   )
   val bwChanged = f.RW1C(
     1,
-    linkIn.bwChanged.asUInt,
+    (linkIn.bwChanged || linkFalls && bwWasChanging.asBool).asUInt,
     "hw_auton_bw_changed",
     "Link Status HW autonomous BW changed"
   )
@@ -366,9 +403,6 @@ class UcieLinkDvsecRegs(
     f.RsvdZ(3, "link_status_rsvd_31_29")
   )
 
-  // ===========================================================================
-  // Notification Control
-  // ===========================================================================
   val statusChangedIntEn = f.RW(
     1,
     0,
@@ -440,9 +474,6 @@ class UcieLinkDvsecRegs(
       (uncorrNonFatal.reg.asBool && nonFatalIntEn.reg.asBool) ||
       (uncorrFatal.reg.asBool && fatalIntEn.reg.asBool)
 
-  // ===========================================================================
-  // Locators and mailbox
-  // ===========================================================================
   val locators: Seq[(Int, BigInt)] =
     alloc.locators.map { case (blockId, base, _) => (blockId, base) }
   def locatorLow(blockId: Int, off: BigInt, idx: Int): Seq[RegField] =
@@ -486,15 +517,12 @@ class UcieLinkDvsecRegs(
   val mailboxHeaderLog1Rearm: Bool =
     mailbox.map(_.headerLog1Rearm).getOrElse(false.B)
 
-  // Only a Root Port sends MSIs, so only it has this BDF field
+  // Only a Root Port sends MSIs, so only it has this field
   val requesterIdField: RegField =
     if (params.deviceType == UcieDeviceType.RP)
       f.RW(24, 0, "requester_id", "Requester ID (Segment/Bus/Dev/Fn)").field
     else f.RsvdP(24, "requester_id")
 
-  // ===========================================================================
-  // Register map
-  // ===========================================================================
   def entries(base: BigInt): Seq[RegField.Map] = {
     def at(off: Int): Int = (base + off).toInt
     val fixed = Seq(
@@ -509,7 +537,7 @@ class UcieLinkDvsecRegs(
     val locatorEntries = locators.zipWithIndex.flatMap {
       case ((blockId, off), idx) =>
         Seq(
-          // Offsets count from this DVSEC, so no base
+          // Offsets count from the start of this DVSEC
           at(RegisterLocator0 + 8 * idx) ->
             locatorLow(blockId, off - alloc.dvsecBase, idx),
           at(RegisterLocator0 + 8 * idx + 4) -> Seq(

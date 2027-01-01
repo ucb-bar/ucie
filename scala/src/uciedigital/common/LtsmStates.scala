@@ -1,18 +1,14 @@
-/*
-  The link training states. LTState is the coarse state the LTSM runs on, and
-  LTSMState is the encoding the error log reports. Both are in common because
-  the RDI rules name LTSM states.
- */
-
 package edu.berkeley.cs.uciedigital.common
 
 import chisel3._
 
+/** Top-level states of link training. */
 object LTState extends ChiselEnum {
   val sRESET, sSBINIT, sMBINIT, sMBTRAIN, sLINKINIT, sACTIVE, sPHYRETRAIN,
       sTRAINERROR, sL1_L2 = Value
 }
 
+/** Training states with their substates, encoded as in Error Log 0. */
 object LTSMState extends ChiselEnum {
   val sRESET = Value("h00".U)
   val sSBINIT = Value("h01".U)
@@ -41,8 +37,7 @@ object LTSMState extends ChiselEnum {
   val sTRAINERROR = Value("h18".U)
   val sL1_L2 = Value("h19".U)
 
-  // UcieRegBridge writes this enum straight into the Error Log, so each value
-  // must be its spec code
+  // Error Log shows this enum unchanged, so each value is the spec's code
   val specEncoding: Seq[(String, Int, Type)] = Seq(
     ("RESET", 0x00, sRESET),
     ("SBINIT", 0x01, sSBINIT),
@@ -57,7 +52,7 @@ object LTSMState extends ChiselEnum {
     ("MBTRAIN.SPEEDIDLE", 0x0a, sMBTRAIN_SPEEDIDLE),
     ("MBTRAIN.TXSELFCAL", 0x0b, sMBTRAIN_TXSELFCAL),
 
-    // The spec names 0Ch RXSELFCAL in error. The state is RXCLKCAL.
+    // Spec calls 0Ch RXSELFCAL by mistake
     ("MBTRAIN.RXCLKCAL", 0x0c, sMBTRAIN_RXCLKCAL),
     ("MBTRAIN.VALTRAINCENTER", 0x0d, sMBTRAIN_VALTRAINCENTER),
     ("MBTRAIN.VALTRAINVREF", 0x0e, sMBTRAIN_VALTRAINVREF),
@@ -82,8 +77,7 @@ object LTSMState extends ChiselEnum {
     )
   }
 
-  // A state added without a table row passes every row check, so check the
-  // count too.
+  // Finds a state without a row
   require(
     all.length == specEncoding.length,
     s"LTSMState has ${all.length} states and sec 9.5.3.34 defines " +

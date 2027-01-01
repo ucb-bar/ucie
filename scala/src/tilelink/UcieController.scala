@@ -1,23 +1,24 @@
 package edu.berkeley.cs.uciedigital.tilelink
 
 import chisel3._
-import freechips.rocketchip.prci._
-import org.chipsalliance.cde.config.Parameters
-import freechips.rocketchip.regmapper.{RegField, RegFieldDesc}
-import freechips.rocketchip.tilelink._
-import edu.berkeley.cs.uciedigital.top.{
-  UcieDigitalTop,
-  UcieDigitalTopChipIO,
-  UcieDigitalTopParams,
-  UcieDigitalTopPhyIO
-}
+import edu.berkeley.cs.uciedigital.config.UcieDigitalTopParams
 import edu.berkeley.cs.uciedigital.regs.{
   UcieIrqs,
   UcieRegBlock,
-  SidebandRegTargetResp
+  UcieRegDevice,
+  UcieSharedRegMapper
 }
-import freechips.rocketchip.diplomacy.{SimpleDevice, AddressSet}
+import edu.berkeley.cs.uciedigital.top.{
+  UcieDigitalTop,
+  UcieDigitalTopChipIO,
+  UcieDigitalTopPhyIO
+}
+import freechips.rocketchip.diplomacy.AddressSet
 import freechips.rocketchip.interrupts.{IntSourceNode, IntSourcePortSimple}
+import freechips.rocketchip.prci._
+import freechips.rocketchip.regmapper.{RegField, RegFieldDesc}
+import freechips.rocketchip.tilelink._
+import org.chipsalliance.cde.config.Parameters
 import org.chipsalliance.diplomacy.lazymodule._
 
 /** The UCIe controller and its registers (the spec-defined register block and
@@ -41,7 +42,11 @@ class UcieController(
   // `UcieTLParams.address`. With the D2D vendor block the spec registers take
   // 32 KB but specBase is 16 KB aligned, so one AddressSet cannot hold them.
   import UcieController.{ctrlBase, specBase}
-  val device = new SimpleDevice("ucie_controller", Seq("ucbbar,ucie"))
+  val device = new UcieRegDevice(
+    "ucie_controller",
+    "ucbbar,ucie",
+    interrupts = params.includeInterrupts
+  )
   val node = TLRegisterNode(
     AddressSet.misaligned(params.address + ctrlBase, specBase - ctrlBase) ++
       AddressSet.misaligned(
@@ -58,7 +63,13 @@ class UcieController(
   val intNode: Option[IntSourceNode] =
     if (params.includeInterrupts)
       Some(
-        IntSourceNode(IntSourcePortSimple(num = 1, sources = UcieIrqs.count))
+        IntSourceNode(
+          IntSourcePortSimple(
+            num = 1,
+            sources = UcieIrqs.count,
+            resources = device.int
+          )
+        )
       )
     else None
 
@@ -101,7 +112,8 @@ class UcieController(
       val controllerRst = RegInit(true.B)
       // Asynchronous, as this domain's reset is, so the controller's flops
       // reset before its clock runs
-      top.reset := (reset.asBool || controllerRst).asAsyncReset
+      val controllerInReset = (reset.asBool || controllerRst).asAsyncReset
+      top.reset := controllerInReset
 
       // MBINIT.REPAIRCLK reports every clock lane as passing without looking,
       // and asks the clock register block for no clock-detect switch, so the
@@ -135,51 +147,94 @@ class UcieController(
         val (ints, _) = n.out(0)
         ints.zip(irqs.toSeq).foreach { case (i, s) => i := s }
       }
-      // node.regmap, unlike UcieSharedRegMapper.attach, does not serve partner
-      // Register Access, so the target is tied off as in UcieRegTop. The
-      // partner times out, which sec 7.1 makes the completer's job to prevent.
-      regBlockIo.sidebandRegTarget.req.ready := false.B
-      regBlockIo.sidebandRegTarget.resp.valid := false.B
-      regBlockIo.sidebandRegTarget.resp.bits := 0.U.asTypeOf(
-        new SidebandRegTargetResp
-      )
-      spec ++ Seq(
+      def control(
+          width: Int,
+          reg: UInt,
+          name: String,
+          text: String,
+          init: BigInt
+      ) = RegField(width, reg, RegFieldDesc(name, text, reset = Some(init)))
+      val controls = Seq(
         ctrlBase -> Seq(
-          RegField(1, linkReset, RegFieldDesc("ucieLinkReset", ""))
+          control(
+            1,
+            linkReset,
+            "ucieLinkReset",
+            "Clears the registers that aren't sticky while 1. Don't set it " +
+              "during a training",
+            init = 0
+          )
         ),
         (ctrlBase + 8) -> Seq(
-          RegField(1, pwrGood, RegFieldDesc("uciePwrGood", ""))
+          control(
+            1,
+            pwrGood,
+            "uciePwrGood",
+            "Power is good. Training waits in RESET while 0",
+            init = 1
+          )
         ),
         (ctrlBase + 16) -> Seq(
-          RegField(
+          control(
             retryW,
             retryTrainingAmt,
-            RegFieldDesc("ucieRetryTrainingAmt", "")
+            "ucieRetryTrainingAmt",
+            "How often the hardware starts again after a failed training. " +
+              "A write has to cover all 10 bits or it is dropped",
+            init = 0
           )
         ),
         (ctrlBase + 24) -> Seq(
-          RegField(1, controllerRst, RegFieldDesc("ucieControllerRst", ""))
+          control(
+            1,
+            controllerRst,
+            "ucieControllerRst",
+            "Holds the controller in reset. The registers keep their values",
+            init = 1
+          )
         ),
         (ctrlBase + 32) -> Seq(
-          RegField(
+          control(
             1,
             repairClkBypass,
-            RegFieldDesc("ucieRepairClkBypass", "")
+            "ucieRepairClkBypass",
+            "Reports the clock and Track Lanes as good without a check. " +
+              "Write it with the controller in reset",
+            init = 0
           )
         ),
         (ctrlBase + 40) -> Seq(
-          RegField(
+          control(
             1,
             rxTermFromPhyTest,
-            RegFieldDesc("ucieRxTermFromPhyTest", "")
+            "ucieRxTermFromPhyTest",
+            "PHY tester sets the Rx termination and not the controller",
+            init = 0
           )
         ),
         (ctrlBase + 48) -> Seq(
-          RegField(1, txEqFromPhyTest, RegFieldDesc("ucieTxEqFromPhyTest", ""))
+          control(
+            1,
+            txEqFromPhyTest,
+            "ucieTxEqFromPhyTest",
+            "PHY tester sets the Tx equalization and not the controller",
+            init = 0
+          )
         )
       )
+      // Partner reads and writes the spec registers through its mailbox and
+      // has to get an answer. The controls above are out of its reach.
+      UcieSharedRegMapper.attach(
+        node = node,
+        target = regBlockIo.sidebandRegTarget,
+        legacyMapping = controls,
+        ucieMapping = spec,
+        ucieMapBase = specBase,
+        ucieRegionSize = regParams.allocation.regionSize,
+        targetReset = Some(controllerInReset)
+      )
+      spec ++ controls
     }
-    node.regmap(regmap: _*)
   }
 }
 

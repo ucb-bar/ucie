@@ -1,14 +1,9 @@
-/*
-  The Protocol Layer's control and status for its side of FDI. Software asks
-  for an FDI state through ctrl, and status reports the FDI state and the
-  negotiated protocol.
- */
-
 package edu.berkeley.cs.uciedigital.fdi
 
 import chisel3._
 import edu.berkeley.cs.uciedigital.common.{LinkWidth, SpeedMode}
 
+/** Chip's requests to the Protocol Layer, as levels. */
 class ProtocolLayerCtrlIO extends Bundle {
   val requestActive = Input(Bool())
   val requestRetrain = Input(Bool())
@@ -21,6 +16,7 @@ class ProtocolLayerCtrlIO extends Bundle {
   val fatalProtoReport = Input(Bool())
 }
 
+/** State of FDI and of the Link, for the chip. */
 class ProtocolLayerStatusIO extends Bundle {
   val linkState = Output(FDIState())
   val negotiatedProtocolValid = Output(Bool())
@@ -31,7 +27,7 @@ class ProtocolLayerStatusIO extends Bundle {
   val phyInRecenter = Output(Bool())
   val phyInL1 = Output(Bool())
   val phyInL2 = Output(Bool())
-  val speedmode = Output(SpeedMode())
+  val speedmode = Output(UInt(SpeedMode.pinWidth.W))
   val maxSpeedmode = Output(Bool())
   val lnkCfg = Output(LinkWidth())
 

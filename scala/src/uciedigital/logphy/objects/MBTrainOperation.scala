@@ -1,13 +1,11 @@
-/*
-  The MBTRAIN sub-states that run a link operation
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
-import edu.berkeley.cs.uciedigital.common._
 import chisel3._
 import chisel3.util._
+import edu.berkeley.cs.uciedigital.common._
 
+/** States of MBTRAIN that run a Data to Clock test, and which side starts it.
+  */
 object MBTrainOperation {
 
   case class Row(
@@ -19,7 +17,8 @@ object MBTrainOperation {
 
   import LTSMState._
 
-  // Fixed by the spec, so a PHY without a knob still runs centering
+  // From the spec. A state may skip its test if it isn't needed, which only the
+  // tuner knows.
   val table: Seq[Row] = Seq(
     Row(
       sMBTRAIN_VALVREF,
@@ -75,7 +74,7 @@ object MBTrainOperation {
         "Data-to-Clock eye width sweeps"
     ),
 
-    // DATACENTER2 below is the spec's own typo
+    // DATACENTER2 below is a typing error of the spec itself
     Row(
       sMBTRAIN_LINKSPEED,
       "4.5.3.4.12",
@@ -98,7 +97,7 @@ object MBTrainOperation {
     "an MBTRAIN sub-state appears twice in the operation table"
   )
 
-  // A new MBTRAIN sub-state fails elaboration until it is classified here
+  // Build fails if a new state of MBTRAIN isn't added here
   val mbTrainStates =
     LTSMState.specEncoding.filter(_._1.startsWith("MBTRAIN.")).map(_._3)
   require(
@@ -111,7 +110,7 @@ object MBTrainOperation {
   def hasOperation(state: LTSMState.Type): Bool =
     table.map(r => state === r.state).reduce(_ || _)
 
-  // Only a default, because software may skip any operation
+  // Our Transmitter starts the test of a state, not our Receiver
   def txInitiated(state: LTSMState.Type): Bool =
     MuxLookup(state.asUInt, false.B)(
       table.map(r => r.state.asUInt -> r.txInitiated.B)

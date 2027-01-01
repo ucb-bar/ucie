@@ -1,26 +1,28 @@
-/*
-  The hardware tuner a PHY with fixed codes uses. It skips every operation,
-  which the spec allows, so the link trains on the PHY's reset codes.
- */
-
 package edu.berkeley.cs.uciedigital.logphy
 
 import chisel3._
+import edu.berkeley.cs.uciedigital.config.AfeParams
 
-// No state, so it needs no clock and adds no cycle to any answer
+/** Hardware tuner for a PHY with fixed codes.
+  *
+  * It runs no test, which the spec allows if none is needed, and answers each
+  * request for a phase or a calibration at once. The Link is then limited to 4
+  * GT/s, unless software confirms that the codes are valid for every rate. It
+  * has no state, so it needs no clock and adds no cycle to any answer.
+  */
 class DefaultTuner(afeParams: AfeParams) extends RawModule {
   val io = IO(new TunerIO(afeParams))
 
-  // Every sub-state with an operation ends at once, and the remote's Rx eye
-  // sweep after one step. The trainer takes a finish only there, so it can
-  // stay up.
+  // Every state with a test ends at once, and the remote's Rx eye sweep after
+  // one step. The trainer takes a finish only in those cases, so this can stay
+  // high.
   io.finish := true.B
 
-  // The phase and the calibration are already as good as they get
+  // Codes are fixed, so there is nothing to change
   io.phaseDone := io.phaseReq.valid
   io.calDone := io.calPending
 
-  // No eye is learned, so the remote is told 0 and 0
+  // Eye isn't measured, so the remote is told 0 for both edges
   io.ourEdges := 0.U.asTypeOf(io.ourEdges)
 
   io.job.valid := false.B
