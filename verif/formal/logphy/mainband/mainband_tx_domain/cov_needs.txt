@@ -1,0 +1,2 @@
+mainband_tx_domain_training proofs
+mainband_tx_domain_trdy proofs
