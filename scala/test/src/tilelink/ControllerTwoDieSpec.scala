@@ -6,8 +6,11 @@ import edu.berkeley.cs.uciedigital.Utils
 import edu.berkeley.cs.uciedigital.logphy.MainbandClockWaveform
 import edu.berkeley.cs.uciedigital.phy.Phy
 import edu.berkeley.cs.uciedigital.phy.macros.{TxLane, TxLaneCtlIO}
-import edu.berkeley.cs.uciedigital.sideband.SidebandParams
-import edu.berkeley.cs.uciedigital.common.UcieTiming
+import edu.berkeley.cs.uciedigital.config.{
+  SidebandParams,
+  UcieSettings,
+  UcieTiming
+}
 
 /** One two-die bring-up of the UCIe controller over the real PHY, as the lab
   * runs it: both dies prepared under PhyTest, handed to their controllers,
@@ -896,7 +899,7 @@ endtask
   def topItems(numLanes: Int, refMhz: Double = 100.0): String = {
     val lanes = (numLanes - 1 to 0 by -1)
     def bits(d: String) =
-      lanes.map(i => s"`REQ_$d.resultReg_$i").mkString("{", ", ", "}")
+      lanes.map(i => s"`REQ_$d.resultReg_lanes_$i").mkString("{", ", ", "}")
     topItemsText
       .replace("`REQ_A.io_txInitPtTestResults_bits_SWEEP", bits("A"))
       .replace("`REQ_B.io_txInitPtTestResults_bits_SWEEP", bits("B")) +
@@ -1210,31 +1213,31 @@ always @(posedge `PR_A.clock) begin
   if (`PR_A.io_interfaceIo_req_valid) pr_words_a = 0;
   if (`PR_A.state == 2'd1 && `PR_A.io_mbRxValid && pr_words_a < 10 &&
       (`PR_A.patternTypeReg != 2'd0 || `PR_A.io_mbRxLaneIo_clkP != 0 || `PR_A.io_mbRxLaneIo_trk != 0)) begin
-    $display("  %0.3f us: A reader type %0d word %0d: clkP %h trk %h valid %h data0 %h lfsr0 %h (locked %0d, phase %0d, counts %0d %0d %0d)",
+    $display("  %0.3f us: A reader type %0d word %0d: clkP %h trk %h valid %h data0 %h lfsr0 %h (counts %0d %0d %0d)",
              $realtime / 1e6, `PR_A.patternTypeReg, pr_words_a, `PR_A.io_mbRxLaneIo_clkP, `PR_A.io_mbRxLaneIo_trk, `PR_A.io_mbRxLaneIo_valid,
              `PR_A.io_mbRxLaneIo_data_0, `PR_A.io_rxLfsrCtrl_pattern_0,
-             `PR_A.clkLocked, `PR_A.clkPhaseReg, `PR_A.patternCounterReg_0, `PR_A.patternCounterReg_1, `PR_A.patternCounterReg_2);
+             `PR_A.patternCounterReg_0, `PR_A.patternCounterReg_1, `PR_A.patternCounterReg_2);
     pr_words_a++;
   end
   if (`PR_A.io_interfaceIo_done && `PR_A.state == 2'd1)
-    $display("  %0.3f us: A reader done after %0d words: counts %0d %0d %0d, saw a burst %0d, locked %0d",
+    $display("  %0.3f us: A reader done after %0d words: counts %0d %0d %0d, saw a burst %0d",
              $realtime / 1e6, pr_words_a, `PR_A.patternCounterReg_0, `PR_A.patternCounterReg_1, `PR_A.patternCounterReg_2,
-             `PR_A.sawBurst, `PR_A.clkLocked);
+             `PR_A.sawBurst);
 end
 always @(posedge `PR_B.clock) begin
   if (`PR_B.io_interfaceIo_req_valid) pr_words_b = 0;
   if (`PR_B.state == 2'd1 && `PR_B.io_mbRxValid && pr_words_b < 10 &&
       (`PR_B.patternTypeReg != 2'd0 || `PR_B.io_mbRxLaneIo_clkP != 0 || `PR_B.io_mbRxLaneIo_trk != 0)) begin
-    $display("  %0.3f us: B reader type %0d word %0d: clkP %h trk %h valid %h data0 %h lfsr0 %h (locked %0d, phase %0d, counts %0d %0d %0d)",
+    $display("  %0.3f us: B reader type %0d word %0d: clkP %h trk %h valid %h data0 %h lfsr0 %h (counts %0d %0d %0d)",
              $realtime / 1e6, `PR_B.patternTypeReg, pr_words_b, `PR_B.io_mbRxLaneIo_clkP, `PR_B.io_mbRxLaneIo_trk, `PR_B.io_mbRxLaneIo_valid,
              `PR_B.io_mbRxLaneIo_data_0, `PR_B.io_rxLfsrCtrl_pattern_0,
-             `PR_B.clkLocked, `PR_B.clkPhaseReg, `PR_B.patternCounterReg_0, `PR_B.patternCounterReg_1, `PR_B.patternCounterReg_2);
+             `PR_B.patternCounterReg_0, `PR_B.patternCounterReg_1, `PR_B.patternCounterReg_2);
     pr_words_b++;
   end
   if (`PR_B.io_interfaceIo_done && `PR_B.state == 2'd1)
-    $display("  %0.3f us: B reader done after %0d words: counts %0d %0d %0d, saw a burst %0d, locked %0d",
+    $display("  %0.3f us: B reader done after %0d words: counts %0d %0d %0d, saw a burst %0d",
              $realtime / 1e6, pr_words_b, `PR_B.patternCounterReg_0, `PR_B.patternCounterReg_1, `PR_B.patternCounterReg_2,
-             `PR_B.sawBurst, `PR_B.clkLocked);
+             `PR_B.sawBurst);
 end
 // The RX aligner through MBINIT's pattern states on each die: every word the
 // reader takes from REPAIRVAL to REPAIRMB, with the aligner's input, output,
@@ -1305,17 +1308,17 @@ always @(posedge `RXV_A.clk)
 always @(posedge `LTSM_A.clock)
   if (`LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_valid)
     $display("  %0.3f us: A point test results: lanes 0..3 %0d%0d%0d%0d, 12..15 %0d%0d%0d%0d", $realtime / 1e6,
-             `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_0, `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_1,
-             `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_2, `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_3,
-             `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_12, `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_13,
-             `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_14, `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_15);
+             `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_0, `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_1,
+             `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_2, `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_3,
+             `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_12, `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_13,
+             `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_14, `LTSM_A.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_15);
 always @(posedge `LTSM_B.clock)
   if (`LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_valid)
     $display("  %0.3f us: B point test results: lanes 0..3 %0d%0d%0d%0d, 12..15 %0d%0d%0d%0d", $realtime / 1e6,
-             `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_0, `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_1,
-             `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_2, `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_3,
-             `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_12, `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_13,
-             `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_14, `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_15);
+             `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_0, `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_1,
+             `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_2, `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_3,
+             `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_12, `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_13,
+             `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_14, `LTSM_B.mbInitSM.requester.io_txPtTestReqInterfaceIo_ptTestResults_bits_lanes_15);
 always @(posedge `RESP_A.clock)
   if (`RESP_A.io_patternReaderIo_resp_valid && `RESP_A.io_patternReaderIo_verdictFinal && `RESP_A.io_patternReaderIo_resp_ready)
     $display("  %0.3f us: A responder takes verdict RCKP %0d RCKN %0d RTRK %0d (settled %0d)", $realtime / 1e6,
@@ -2778,18 +2781,14 @@ object ControllerTwoDieSpec {
     * factor, so that 8 ms becomes `us`. The PM timers, a few us, stay.
     */
   def scaledSidebandParams(us: Double): SidebandParams = {
-    val d = SidebandParams()
+    val d = UcieSettings().sidebandParams
     val scale = us * 1e-6 * UcieTiming.sidebandFreqHz / d.trainingTimeoutCycles
     def s(cycles: Int): Int = math.round(cycles * scale).toInt
     d.copy(
-      remoteRegAccessTimeoutCycles = s(d.remoteRegAccessTimeoutCycles),
-      paramExchTimeoutCycles = s(d.paramExchTimeoutCycles),
-      lsmRequestTimeoutCycles = s(d.lsmRequestTimeoutCycles),
       linkErrorMinResidencyCycles = s(d.linkErrorMinResidencyCycles),
-      stallTimeoutCycles = s(d.stallTimeoutCycles),
-      rdiHandshakeTimeoutCycles = s(d.rdiHandshakeTimeoutCycles),
-      clockHandshakeTimeoutCycles = s(d.clockHandshakeTimeoutCycles),
+      // Timer registers for the handshakes and the Adapter reset to it too
       trainingTimeoutCycles = s(d.trainingTimeoutCycles),
+      sbInitPhaseCycles = s(d.sbInitPhaseCycles),
       resetMinResidencyCycles = s(d.resetMinResidencyCycles)
     )
   }

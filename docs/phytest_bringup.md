@@ -480,7 +480,7 @@ let software decide instead:
 |---|---|---|---|
 | Chip reset | The SoC | The SoC | `UcieClkRegs` (with `ucieRst` = 1), **asynchronously**, so the clock controls and `ucieRst` hold their reset values before the chip clock runs. The clock meters. The bus side of the crossings. **Nothing else in the block.** |
 | `UCIE_RST` (`ucieRst`) | Reset value **1**, set asynchronously by the chip reset (so the UCIe domains are held from power-on), or software | Software writes 0 | Every UCIe domain, each through its own synchronizer: the PHY test domain (`UcieTLRegs`, the DCC controllers, PhyTest), the sideband domain (controller and its registers), and both datapaths. Both divider resets, in either clock mode. |
-| PHY test and sideband domain resets | `ucieRst`, asynchronously | 3 edges of that domain's clock after `ucieRst` = 0 | Everything PhyTest-side resets **asynchronously**, so it holds reset values from when `ucieRst` asserts, even with no clock: `UcieTLRegs` (lane, termination and DCC controls), the DCC controllers, PhyTest, the sideband tester, and the TX and RX datapaths with `TxClkGater`. PhyTest's software resets (`txFsmRst`, `rxFsmRst`, `txDebugFsmRst`, `trackCntRst`, and modes that hold an FSM) are one-cycle synchronous clears on top. They win over any other write in that cycle. The UCIe controller's registers reset **synchronously**, so only while the sideband clock runs. |
+| PHY test and sideband domain resets | `ucieRst`, asynchronously | 3 edges of that domain's clock after `ucieRst` = 0 | Everything PhyTest-side resets **asynchronously**, so it holds reset values from when `ucieRst` asserts, even with no clock: `UcieTLRegs` (lane, termination and DCC controls), the DCC controllers, PhyTest, the sideband tester, and the TX and RX datapaths with `TxClkGater`. PhyTest's software resets (`txFsmRst`, `rxFsmRst`, `txDebugFsmRst`, `trackCntRst`, and modes that hold an FSM) are one-cycle synchronous clears on top. They win over any other write in that cycle. The UCIe controller's registers reset **synchronously**, so only while the sideband clock runs. The controller behind them resets asynchronously. |
 | `UCIE_CONTROLLER_RST` | Reset value **1**. Set by every `ucieRst` (through the sideband domain reset), or by software. | Software writes 0. `setup_ucie_digital` does this once the controller has the lanes. | The UCIe controller: logical PHY, adapter, protocol layer. Not its registers. It keeps the controller from training on whatever it hears while it doesn't have the lanes. |
 | `UCIE_TX_DIVIDER_RST`, `UCIE_RX_DIVIDER_RST` | Software level, or `ucieRst` | Software level | TX: the global TX ÷16, every TX tile, PhyTest's TX debug and loopback TX lanes. RX: the global RX ÷16, every RX tile, PhyTest's loopback RX lane. |
 | `UCIE_TX_DATAPATH_RST`, `UCIE_RX_DATAPATH_RST` | Software strobe (held 8 PHY test cycles) | 3 edges of `txDivClk`/`rxDivClk` after the strobe ends. The UI-delay and hand-off registers release at once instead, with no synchronizer: they hold only data. | The PHY end of every queue in that direction, which empties it; `TxClkGater`; the underflow/overflow flags; PhyTest's lane queues; the UI-delay and hand-off registers, but not the TX clock lanes' hand-off registers, which `ucieRst` resets, so the forwarded clock keeps running. **Not** a divider, **not** an FSM. |
@@ -774,7 +774,8 @@ link built without the ZQ calibration (`hasZqCal`) they read 0 and drop writes.
 | `UCIE_RX_TERM_FROM_PHY_TEST`, `UCIE_TX_EQ_FROM_PHY_TEST` | `0x3C28`, `0x3C30` | 1 each | 0 | 1: PhyTest keeps that setting while the controller owns the lanes (step 12). | 12 |
 | `UCIE_RX_TERM_AT_RATE` | `0x703C` | 8 | `0xFF` | The controller's Rx termination per rate, bit i for rate code i (step 12). 32 bits, the upper half of the 8-byte pair at `UCIE_REMOTE_RX_TERMINATED` (`0x7038`). | 12 |
 | `UCIE_REMOTE_RX_TERMINATED` | `0x7038` | 64 | 0, `0xFF` above | LINK_INTEGRATION, with LINK_TERMINATION (`UCIE_RX_TERM_AT_RATE`) above it. Bits [5:1], `remote_rx_postamble_words`: the controller's TX postamble after each burst in ACTIVE and in training from MBTRAIN.VALTRAINCENTER through LINKSPEED, in whole words; 0 is the spec's 16 UI (section 8.3). Bit 6, `tx_clk_park_low`: 1 parks this die's forwarded clock low in every gap in ACTIVE instead of alternating (outside the spec, a fallback; section 8.3). | 12 |
-| `UCIE_PHY_CAP_RSVD` | `0x6000` | 64 | Rx Clock Mode Support 10b, Select 1 | PHY Capability, with PHY Control above it. Rx Clock Mode Support is bits [12:11], Rx Clock Mode Select bit 37 (Control bit 5). `set_strobe_in_active` clears both (section 8.3). | 12 |
+| `UCIE_PHY_CAP_RSVD` | `0x6000` | 64 | Rx Clock Mode Support 10b, Select 1 | PHY Capability, read-only, with PHY Control above it. Rx Clock Mode Support is bits [12:11], Rx Clock Mode Select bit 37 (Control bit 5). `set_strobe_in_active` clears Select (section 8.3). | 12 |
+| `UCIE_PART_CAP_RSVD` | `0x7098` | 32 | Rx Clock Mode Support 10b | PART_CAPABILITY, what PHY Capability shows, bit for bit. Only this die's software can write it, not the partner. `set_strobe_in_active` clears Rx Clock Mode Support, bits [12:11] (section 8.3). | 12 |
 | `UCIE_RAW_FORMAT_ENABLE`, `UCIE_RAW_FORMAT_ENABLED` | `0x4010`, `0x4014` | 32 | Per the UCIe spec, RO | Link control and status (`setup_ucie_digital`). | 12 |
 | `UCIE_ERR_LOG0_STATE_NM0`, `UCIE_ERR_LOG1_STATE_NM3_M0` | `0x6080`, `0x6090` | 32 | RO | Link-training state log. | 12 |
 
@@ -2363,12 +2364,13 @@ from MBTRAIN.VALTRAINCENTER through ACTIVE, so a partner must be able to run its
 `set_strobe_in_active(base, UCIE_STROBE_POSTAMBLE_WORDS)` on both dies before `setup_ucie_digital*`,
 which leave what it sets alone. On its die it:
 
-- Writes Rx Clock Mode Support to 00b (strobe and continuous) and Rx Clock Mode Select to 0, one
-  read-modify-write of the 8-byte pair at `UCIE_PHY_CAP_RSVD`. MBINIT.PARAM then asks the partner
-  for strobe mode (the request's Clock Mode bit), and the partner's TX parks its clock whenever it
-  has nothing to send. Support is RWS here, against the spec's RO, so firmware can describe its
-  part. Select is non-sticky: a link reset puts it back to 1, and the next training asks for a
-  free-running clock again.
+- Writes Rx Clock Mode Support to 00b (strobe and continuous) in PART_CAPABILITY
+  (`UCIE_PART_CAP_RSVD`) and Rx Clock Mode Select to 0 in PHY Control (the upper half of the pair at
+  `UCIE_PHY_CAP_RSVD`), each a read-modify-write. MBINIT.PARAM then asks the partner for strobe mode
+  (the request's Clock Mode bit), and the partner's TX parks its clock whenever it has nothing to
+  send. PHY Capability is read-only, as in the spec, and shows what PART_CAPABILITY holds. That
+  register is sticky. Select is non-sticky: a link reset puts it back to 1, and the next training
+  asks for a free-running clock again.
 - Sets `remote_rx_postamble_words` (the vendor block's LINK_INTEGRATION [5:1], RWS, reset 0, the
   pair at `UCIE_REMOTE_RX_TERMINATED`): the postamble this die's TX sends after each burst in
   ACTIVE and in training from MBTRAIN.VALTRAINCENTER through LINKSPEED, in whole words (32 UI), for
