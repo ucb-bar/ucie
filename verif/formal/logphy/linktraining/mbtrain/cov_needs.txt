@@ -1,0 +1,2 @@
+d2d_adapter_regs proofs
+link_training_sm proofs

@@ -1,2 +1,2 @@
-interfaces/PatternReaderHost_props.sv
-logphy/linktraining/d2c/tx_d2c_responder/TxD2CResponder_checker.sv
+interfaces/pattern_reader_host_props.sv
+logphy/linktraining/d2c/tx_d2c_responder/tx_d2c_responder_fv.sv
